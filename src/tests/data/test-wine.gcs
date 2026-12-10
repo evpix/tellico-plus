@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<collection type="GCwines" items="1" version="1.8.0">
+ <information>
+  <maxId>2</maxId>
+ </information>
+
+
+
+ <item
+  id="1"
+  name="designation vineyard 1990"
+  designation="designation"
+  vineyard="vineyard"
+  vintage="1990"
+  type="red"
+  soil="soil"
+  producer="producer"
+  country="australia"
+  volume="750"
+  alcohol="12"
+  quantity="1"
+  purchasedate="28/08/2010"
+  purchaseprice="12.99"
+  gift="yes"
+  bottlelabel="fb23724a101bd7100cd0360b8ad368bc.jpeg"
+  tasted="1"
+  rating="6"
+ >
+  <medal>distinction</medal>
+  <comments>comments</comments>
+  <tasting>description</tasting>
+  <grapes>
+   <line>
+    <col>grape1</col>
+   </line>
+   <line>
+    <col>grape2</col>
+   </line>
+  </grapes>
+ </item>
+</collection>

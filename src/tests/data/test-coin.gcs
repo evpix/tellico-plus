@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<collection type="GCcoins" items="1" version="1.8.0">
+ <information>
+  <maxId>2</maxId>
+ </information>
+
+
+
+ <item
+  gcsautoid="1"
+  name="0.05 USD 1974   "
+  country="australia"
+  year="1974"
+  value="0.05"
+  currency="USD"
+  type="coin"
+  diameter="12.7"
+  condition="65"
+  location="current"
+  added="29/08/2010"
+  estimate="5"
+ >
+  <comments>comments</comments>
+  <metal>
+   <line>
+    <col>metal1</col>
+   </line>
+   <line>
+    <col>metal2</col>
+   </line>
+  </metal>
+ </item>
+</collection>

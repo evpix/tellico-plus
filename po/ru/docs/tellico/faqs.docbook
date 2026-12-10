@@ -1,0 +1,123 @@
+<chapter id="faqs">
+<title
+>Вопросы и ответы</title>
+
+<!-- (OPTIONAL but recommended) This chapter should include all of the silly
+(and not-so-silly) newbie questions that fill up your mailbox. This chapter
+should be reserved for BRIEF questions and answers! If one question uses more
+than a page or so then it should probably be part of the
+"Using this Application" chapter instead. You should use links to
+cross-reference questions to the parts of your documentation that answer them.
+This is also a great place to provide pointers to other FAQ's if your users
+must do some complicated configuration on other programs in order for your
+application work. -->
+
+<qandaset id="faqlist">
+
+<qandaentry>
+<question>
+<para
+>Как ввести несколько авторов?</para>
+</question>
+<answer>
+
+<para
+>Имена авторов необходимо разделить с помощью точки с запятой, вот так: <userinput
+>А. С. Пушкин; Н. В. Гоголь</userinput
+>. Не включайте слово «и», даже если авторов двадцать. Если параметр автоматического форматирования включён, фамилия каждого автора автоматически будет показана первой.</para>
+
+<para
+>Для других свойств записи, которые позволяют использовать несколько значений (например, «genre» (жанр) и «keywords» (ключевые слова)), ввод выполняется таким же образом, с разделением значений точкой с запятой (;).</para>
+
+</answer>
+</qandaentry>
+
+<qandaentry>
+<question>
+<para
+>Как сгруппировать записи по свойству, которого нет в списке на панели инструментов?</para>
+</question>
+<answer>
+<para
+>Чтобы включить группировку по полю, для которого она не разрешена по умолчанию, откройте диалоговое окно «Поля коллекции» и установите для этого поля флажок «Разрешить группировку». </para>
+</answer>
+</qandaentry>
+
+<qandaentry>
+<question
+><para
+>Как изменить то, какие столбцы отображаются в программе?</para
+></question>
+<answer>
+<para
+>Щёлкните по строке заголовка правой кнопкой мыши. Заголовки также возможно перетаскивать, чтобы менять столбцы местами. При щелчке по заголовку левой кнопкой мыши будет выполнена сортировка по соответствующему полю.</para>
+</answer>
+</qandaentry>
+
+<qandaentry>
+<question
+><para
+>Как выполнить экспорт дополнительных полей BibTex?</para
+></question>
+<answer>
+<para
+>В &appname; для экспорта полей BibTeX используется свойство <emphasis
+>bibtex</emphasis
+> (оно позволяет указать такие поля). Если требуется добавить дополнительные поля, которые следует экспортировать, например, поле аннотации, откройте <interface
+>диалог «Поля коллекции»</interface
+> и нажмите кнопку <guibutton
+>Свойства...</guibutton
+>. Добавьте свойство <emphasis
+>bibtex</emphasis
+> со значением <emphasis
+>abstract</emphasis
+>. При последующем экспорте в формат BibTeX or Bibtexml это свойство будет использоваться для поля названия BibTeX.</para>
+</answer>
+</qandaentry>
+
+<qandaentry>
+<question>
+<para
+>Что означает название Tellico?</para>
+</question>
+
+<answer>
+<para
+>Существовало <ulink url="https://periapsis.org/renaming-bookcase/"
+>несколько других вариантов названия программы</ulink
+>, некоторые из них были связаны с коллекциями книг. Но Tellico поддерживает работу не только с книгами, кроме того, программа создавалась как хобби-проект, поэтому было выбрано красивое (на взгляд разработчика) слово — название небольшого города, рядом с которым он вырос.</para>
+</answer>
+</qandaentry>
+
+<qandaentry>
+<question>
+<para
+>Зачем в результатах поиска ссылки на Amazon.com?</para>
+</question>
+
+<answer>
+<para
+>Согласно <ulink url="http://www.amazon.com/gp/browse.html/002-0927720-5265623?node=3440661"
+>условиям соглашения о предоставлении доступа к веб-службам Amazon.com</ulink
+>, для всех полученных с помощью службы изображений необходимо создавать обратные ссылки на Amazon.com, а также дополнительную ссылку. Необходимо включать идентификатор партнёра Amazon.com для надлежащего получения реферальных платежей. </para>
+</answer>
+</qandaentry>
+
+<qandaentry>
+<question>
+<para
+>Почему не используется настоящая база данных?</para>
+</question>
+
+<answer>
+<para
+>Одной из задач, стоящих перед разработчиком &appname;, было изучение языка программирования C++. На тот момент он не владел языком SQL, а сейчас имеет лишь смутное представление о том, как его использовать. Проще говоря, приложение &appname; изначально не разрабатывалось как реляционная база данных и не станет ей, пока в будущем у разработчика не появится время и желание изучить SQL и изменить модель данных. </para>
+
+<para
+>Конечно же, в программу возможно внести любые необходимые изменения, изменив её исходный код. </para>
+</answer>
+</qandaentry>
+
+</qandaset>
+
+</chapter>

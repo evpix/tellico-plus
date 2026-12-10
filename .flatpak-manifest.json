@@ -1,0 +1,212 @@
+{
+    "id": "org.kde.tellico",
+    "command": "tellico",
+    "branch": "master",
+    "runtime": "org.kde.Platform",
+    "runtime-version": "6.11",
+    "base": "io.qt.qtwebengine.BaseApp",
+    "base-version": "6.11",
+    "sdk": "org.kde.Sdk",
+    "rename-icon": "tellico",
+    "tags": [
+        "nightly"
+    ],
+    "desktop-file-name-suffix": " (Nightly)",
+    "finish-args": [
+        "--device=dri",
+        "--filesystem=host",
+        "--share=ipc",
+        "--share=network",
+        "--socket=fallback-x11",
+        "--socket=wayland"
+    ],
+    "modules": [
+        {
+            "name": "poppler",
+            "config-opts": [
+                "-DENABLE_TESTING=OFF",
+                "-DENABLE_UNSTABLE_API_ABI_HEADERS=ON",
+                "-DENABLE_CPP=OFF",
+                "-DENABLE_GLIB=OFF",
+                "-DENABLE_GOBJECT_INTROSPECTION=OFF",
+                "-DENABLE_UTILS=OFF",
+                "-DENABLE_QT5=OFF",
+                "-DENABLE_QT6=ON"
+            ],
+            "buildsystem": "cmake-ninja",
+            "builddir": true,
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://poppler.freedesktop.org/poppler-26.08.0.tar.xz",
+                    "sha256": "dc906e68cea698109706ac6aa3d2c9d4512fcfcac42d90b8afcda486d1b9abd0",
+                    "x-checker-data": {
+                        "type": "anitya",
+                        "project-id": 3686,
+                        "stable-only": true,
+                        "url-template": "https://poppler.freedesktop.org/poppler-$version.tar.xz"
+                    }
+                }
+            ],
+            "modules": [
+                {
+                    "name": "boost",
+                    "buildsystem": "simple",
+                    "build-commands": [
+                        "./bootstrap.sh --prefix=/app --with-libraries=system",
+                        "./b2 -j $FLATPAK_BUILDER_N_JOBS install"
+                    ],
+                    "sources": [
+                        {
+                            "type": "archive",
+                            "url": "https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.bz2",
+                            "sha256": "5c1d40cb8e19adbf740a4ec2da35b3e58f3f5804b1dce44deb53df72193cbc6c",
+                            "x-checker-data": {
+                                "type": "anitya",
+                                "project-id": 6845,
+                                "stable-only": true,
+                                "url-template": "https://archives.boost.io/release/$version/source/boost_${major}_${minor}_${patch}.tar.bz2"
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "openjpeg2",
+                    "buildsystem": "cmake-ninja",
+                    "builddir": true,
+                    "sources": [
+                        {
+                            "type": "archive",
+                            "url": "https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz",
+                            "sha256": "a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a",
+                            "x-checker-data": {
+                                "type": "anitya",
+                                "project-id": 2550,
+                                "stable-only": true,
+                                "url-template": "https://github.com/uclouvain/openjpeg/archive/refs/tags/v$version.tar.gz"
+                            }
+                        }
+                    ],
+                    "cleanup": [
+                        "/bin",
+                        "/include",
+                        "/lib/openjpeg-*",
+                        "/lib/pkgconfig"
+                    ]
+                }
+            ],
+            "cleanup": [
+                "/include",
+                "/lib/pkgconfig"
+            ]
+        },
+        {
+            "name": "utfcpp",
+            "buildsystem": "cmake",
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://github.com/nemtrif/utfcpp/archive/refs/tags/v4.2.0.tar.gz",
+                    "sha256": "54a8e96ea835a7359e8e53d03e30e9833d51350cc4615ff53f8449ef19ee46ab",
+                    "x-checker-data": {
+                        "type": "anitya",
+                        "project-id": 20545,
+                        "stable-only": true,
+                        "url-template": "https://github.com/nemtrif/utfcpp/archive/refs/tags/v$version.tar.gz"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "taglib",
+            "buildsystem": "cmake-ninja",
+            "config-opts": [
+                "-DBUILD_SHARED_LIBS=ON"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://taglib.github.io/releases/taglib-2.3.2.tar.gz",
+                    "sha256": "3ca2d8afaa7f1cf7f6ed10e511ebc368bfacd6dcaa3dbfa690b89e502e8963dc",
+                    "x-checker-data": {
+                        "type": "anitya",
+                        "project-id": 1982,
+                        "stable-only": true,
+                        "url-template": "https://taglib.github.io/releases/taglib-$version.tar.gz"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "kcddb",
+            "buildsystem": "cmake-ninja",
+            "config-opts": [
+                "-DBUILD_TESTING=OFF",
+                "-DBUILD_WITH_QT6=ON"
+            ],
+            "sources": [
+                {
+                    "type": "git",
+                    "url": "https://invent.kde.org/multimedia/libkcddb.git"
+                }
+            ]
+        },
+        {
+            "name": "yaz",
+            "buildsystem": "autotools",
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://ftp.indexdata.com/pub/yaz/yaz-5.38.0.tar.gz",
+                    "sha256": "c35f3994d382b42c43954253c1f24d1c0f93f0cb960532b69efa399b31b39b10",
+                    "x-checker-data": {
+                        "type": "anitya",
+                        "project-id": 5287,
+                        "stable-only": true,
+                        "url-template": "https://ftp.indexdata.com/pub/yaz/yaz-$version.tar.gz"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "cdio",
+            "buildsystem": "autotools",
+            "config-opts": [
+                "--disable-static",
+                "--without-cdda-player",
+                "--without-iso-info",
+                "--without-iso-read",
+                "--without-cd-read",
+                "--without-cd-info",
+                "--without-cd-drive"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://github.com/libcdio/libcdio-C/releases/download/2.4.0/libcdio-2.4.0.tar.bz2",
+                    "sha256": "8e6a305f81e45a78b41ce696d34497cc208d97075469d7304c11a6d44bf006ac",
+                    "x-checker-data": {
+                        "type": "anitya",
+                        "project-id": 1573,
+                        "stable-only": true,
+                        "url-template": "https://github.com/libcdio/libcdio-C/releases/download/$version/libcdio-$version.tar.bz2"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "tellico",
+            "buildsystem": "cmake-ninja",
+            "config-opts": [
+                "-DBUILD_TESTING=FALSE",
+                "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+            ],
+            "sources": [
+                {
+                    "type": "dir",
+                    "path": "."
+                }
+            ]
+        }
+    ]
+}

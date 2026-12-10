@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: None
+# SPDX-License-Identifier: CC0-1.0
+
+Dependencies:
+- 'on': ['Linux', 'FreeBSD']
+  'require':
+    'frameworks/extra-cmake-modules': '@latest-kf6'
+    'frameworks/kconfig': '@latest-kf6'
+    'frameworks/kconfigwidgets': '@latest-kf6'
+    'frameworks/kdoctools': '@latest-kf6'
+    'frameworks/ki18n': '@latest-kf6'
+    'frameworks/kio': '@latest-kf6'
+    'frameworks/kwidgetsaddons': '@latest-kf6'
+    'frameworks/kfilemetadata': '@latest-kf6'
+    'frameworks/kiconthemes': '@latest-kf6'
+    'frameworks/kitemmodels': '@latest-kf6'
+    'frameworks/knewstuff': '@latest-kf6'
+    'frameworks/kcolorscheme': '@latest-kf6'
+    'frameworks/kcrash': '@latest-kf6'
+    'frameworks/solid': '@latest-kf6'
+    'network/kio-extras': '@latest-kf6'
+    'multimedia/libkcddb': '@latest-kf6'
+    'graphics/libksane': '@latest-kf6'
+
+Options:
+  run-tests: True
+  require-passing-tests-on: [ 'Linux', 'FreeBSD' ]
+  run-cppcheck: True
+  cppcheck-arguments: '--enable=warning,style,performance'
+  cppcheck-ignore-files:
+    - src/3rdparty/

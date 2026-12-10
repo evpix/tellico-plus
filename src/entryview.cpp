@@ -1,0 +1,436 @@
+/***************************************************************************
+    Copyright (C) 2003-2020 Robby Stephenson <robby@periapsis.org>
+ ***************************************************************************/
+
+/***************************************************************************
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or         *
+ *   modify it under the terms of the GNU General Public License as        *
+ *   published by the Free Software Foundation; either version 2 of        *
+ *   the License or (at your option) version 3 or any later version        *
+ *   accepted by the membership of KDE e.V. (or its successor approved     *
+ *   by the membership of KDE e.V.), which shall act as a proxy            *
+ *   defined in Section 14 of version 3 of the license.                    *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program.  If not, see <http://www.gnu.org/licenses/>. *
+ *                                                                         *
+ ***************************************************************************/
+
+#include "entryview.h"
+#include "entry.h"
+#include "field.h"
+#include "collection.h"
+#include "document.h"
+#include "translators/xslthandler.h"
+#include "translators/tellicoxmlexporter.h"
+#include "images/imagefactory.h"
+#include "images/imageinfo.h"
+#include "images/image.h"
+#include "images/image_utils.h"
+#include "utils/tellico_utils.h"
+#include "utils/datafileregistry.h"
+#include "utils/cursorsaver.h"
+#include "config/tellico_config.h"
+#include "tellico_debug.h"
+
+#include <KMessageBox>
+#include <KLocalizedString>
+#include <KStandardAction>
+#include <KColorScheme>
+
+#include <QFile>
+#include <QDir>
+#include <QTextStream>
+#include <QClipboard>
+#include <QDomDocument>
+#include <QTemporaryFile>
+#include <QApplication>
+#include <QDesktopServices>
+#include <QMenu>
+#include <QContextMenuEvent>
+
+#include <QWebEnginePage>
+#include <QWebEngineSettings>
+#include <QPrinter>
+#include <QPrinterInfo>
+#include <QPrintDialog>
+#include <QEventLoop>
+
+using Tellico::EntryViewPage;
+
+EntryViewPage::EntryViewPage(QWidget* parent)
+    : QWebEnginePage(parent) {
+  // The right way to do this should be to use a transparent color
+  // but for non-KDE sessions, QPalette and KColorScheme are not necessarily in-sync
+  // In such cases, parent->palette().window().color() would be more appropriate but
+  // that breaks on a Plasma session. Using KCOlorScheme is best compromise for now
+  setBackgroundColor(KColorScheme().background().color());
+//  setBackgroundColor(Qt::transparent);
+  settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, false);
+  settings()->setAttribute(QWebEngineSettings::PluginsEnabled, false);
+  settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, true);
+  settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, true);
+}
+
+bool EntryViewPage::acceptNavigationRequest(const QUrl& url_, QWebEnginePage::NavigationType type_, bool isMainFrame_) {
+  Q_UNUSED(isMainFrame_);
+
+  if(url_.scheme() == QLatin1String("tc")) {
+    // handle this internally
+    Q_EMIT signalTellicoAction(url_);
+    return false;
+  }
+
+  if(type_ == QWebEnginePage::NavigationTypeLinkClicked) {
+    // do not load this new url inside the entry view, return false
+    openExternalLink(url_);
+    return false;
+  }
+
+  return true;
+}
+
+// intercept window open commands, including target=_blank
+// see https://bugs.kde.org/show_bug.cgi?id=445871
+QWebEnginePage* EntryViewPage::createWindow(QWebEnginePage::WebWindowType type_) {
+  Q_UNUSED(type_);
+  auto page = new QWebEnginePage(this);
+  connect(page, &QWebEnginePage::urlChanged, this, [this](const QUrl& u) {
+    openExternalLink(u);
+    auto page = static_cast<QWebEnginePage*>(sender());
+    page->action(QWebEnginePage::Stop)->trigger(); // stop the loading, further is unnecessary
+    page->deleteLater();
+  });
+  return page;
+}
+
+void EntryViewPage::openExternalLink(const QUrl& url_) {
+  const QUrl finalUrl = Data::Document::self()->URL().resolved(url_);
+  QDesktopServices::openUrl(finalUrl);
+}
+
+using Tellico::EntryView;
+
+EntryView::EntryView(QWidget* parent_) : QWebEngineView(parent_)
+    , m_handler(nullptr)
+    , m_tempFile(nullptr)
+    , m_checkCommonFile(true) {
+  auto page = new EntryViewPage(this);
+  setPage(page);
+  if(m_printer.resolution() < 300) {
+    m_printer.setResolution(300);
+  }
+
+  connect(page, &EntryViewPage::signalTellicoAction,
+          this, &EntryView::signalTellicoAction);
+
+  clear(); // needed for initial layout
+}
+
+EntryView::~EntryView() {
+  delete m_handler;
+  m_handler = nullptr;
+  delete m_tempFile;
+  m_tempFile = nullptr;
+}
+
+void EntryView::clear() {
+  m_entry = nullptr;
+
+  // just clear the view
+  setUrl(QUrl());
+  if(!m_textToShow.isEmpty()) {
+    // the welcome page references local images, which won't load when passing HTML directly
+    // so the base Url needs to be set to file://
+    // see https://bugreports.qt.io/browse/QTBUG-55902#comment-335945
+    // passing "disable-web-security" to QApplication is another option
+    page()->setHtml(m_textToShow, QUrl(QStringLiteral("file://")));
+  }
+}
+
+void EntryView::showEntries(Tellico::Data::EntryList entries_) {
+  if(!entries_.isEmpty()) {
+    showEntry(entries_.first());
+  }
+}
+
+void EntryView::showEntry(Tellico::Data::EntryPtr entry_) {
+  if(!entry_ || !entry_->collection()) {
+    clear();
+    return;
+  }
+
+  m_textToShow.clear();
+  if(!m_handler || !m_handler->isValid()) {
+    setXSLTFile(m_xsltFile);
+  }
+  if(!m_handler || !m_handler->isValid()) {
+    myWarning() << "no xslt handler";
+    return;
+  }
+
+  m_entry = entry_;
+
+  Export::TellicoXMLExporter exporter(m_entry->collection(), Data::Document::self()->URL());
+  exporter.setEntries(Data::EntryList() << m_entry);
+  long opt = exporter.options();
+  // verify images for the view
+  opt |= Export::ExportVerifyImages;
+  opt |= Export::ExportComplete;
+  // use absolute links
+  opt |= Export::ExportAbsoluteLinks;
+  // for Bibtex entries, don't auto-format everything, just clean it
+  if(m_entry->collection()->type() == Data::Collection::Bibtex) {
+    opt |= Export::ExportClean;
+  }
+  exporter.setOptions(opt);
+  QDomDocument dom = exporter.exportXML();
+
+//  myDebug() << dom.toString();
+#if 0
+  myWarning() << "Debug writing for EntryView";
+  QFile f1(QLatin1String("/tmp/test.xml"));
+  if(f1.open(QIODevice::WriteOnly)) {
+    QTextStream t(&f1);
+    t << dom.toString();
+  }
+  f1.close();
+#endif
+
+  // write out image files
+  bool useTempDir = false; // assume everything is already local
+  QStringList imagesToWrite;
+  Data::FieldList fields = entry_->collection()->imageFields();
+  foreach(Data::FieldPtr field, fields) {
+    const QString id = entry_->field(field);
+    if(id.isEmpty() || ImageFactory::imageInfo(id).linkOnly) {
+      continue;
+    }
+    imagesToWrite.append(id);
+    if(!useTempDir && ImageFactory::hasImageInDir(id) == false) useTempDir = true;
+  }
+  if(useTempDir) {
+    m_handler->addStringParam("imgdir", ImageFactory::tempDir().toEncoded());
+  } else {
+    m_handler->addStringParam("imgdir", ImageFactory::imageDir().toEncoded());
+  }
+  for(const auto& id : imagesToWrite) {
+    ImageFactory::writeCachedImage(id,
+                                   useTempDir ?
+                                     ImageFactory::TempDir :
+                                     ImageFactory::cacheDir());
+  }
+
+  m_handler->addStringParam("title-name", m_entry->collection()->titleField().toUtf8());
+  const QString html = m_handler->applyStylesheet(dom.toString());
+#if 0
+  myWarning() << "EntryView::showEntry() - turn me off!";
+  QFile f2(QLatin1String("/tmp/test.html"));
+  if(f2.open(QIODevice::WriteOnly)) {
+    QTextStream t(&f2);
+    t << html;
+  }
+  f2.close();
+#endif
+
+  // limit is 2 MB after percent encoding, etc., so give some padding
+  if(html.size() > 1200000) {
+    delete m_tempFile;
+    m_tempFile = new QTemporaryFile(QDir::tempPath() + QLatin1String("/tellicoview_XXXXXX") + QLatin1String(".html"));
+    if(m_tempFile->open()) {
+      QTextStream ts(m_tempFile);
+      ts.setEncoding(QStringConverter::Utf8);
+      ts << html;
+      // TODO: need to handle relative links
+      page()->load(QUrl::fromLocalFile(m_tempFile->fileName()));
+    }
+  } else {
+    // by setting the xslt file as the URL, any images referenced in the xslt "theme" can be found
+    // by simply using a relative path in the xslt file
+    page()->setHtml(html, QUrl::fromLocalFile(m_xsltFile));
+  }
+}
+
+void EntryView::showText(const QString& text_) {
+  m_textToShow = text_;
+  clear(); // shows the default text
+}
+
+void EntryView::setXSLTFile(const QString& file_) {
+  if(file_.isEmpty()) {
+    myWarning() << "EntryView was given an empty xslt file name";
+    return;
+  }
+  QString oldFile = m_xsltFile;
+  // if starts with slash, then absolute path
+  if(file_.at(0) == QLatin1Char('/')) {
+    m_xsltFile = file_;
+  } else {
+    const QString templateDir = QStringLiteral("entry-templates/");
+    m_xsltFile = DataFileRegistry::self()->locate(templateDir + file_);
+    if(m_xsltFile.isEmpty()) {
+      myWarning() << "Unable to locate" << file_;
+      m_xsltFile = DataFileRegistry::self()->locate(templateDir + QLatin1String("Fancy.xsl"));
+      if(m_xsltFile.isEmpty()) {
+        QString str = QStringLiteral("<qt>");
+        str += i18n("Tellico is unable to locate the default entry stylesheet.");
+        str += QLatin1Char(' ');
+        str += i18n("Please check your installation.");
+        str += QLatin1String("</qt>");
+        KMessageBox::error(this, str);
+        clear();
+        return;
+      }
+    }
+  }
+
+  const int type = m_entry ? m_entry->collection()->type() : Data::Document::self()->collection()->type();
+
+  if(!m_handler || m_xsltFile != oldFile) {
+    delete m_handler;
+    // must read the file name to get proper context
+    m_handler = new XSLTHandler(QFile::encodeName(m_xsltFile));
+    if(m_checkCommonFile && !m_handler->isValid()) {
+      Tellico::checkCommonXSLFile();
+      m_checkCommonFile = false;
+      delete m_handler;
+      m_handler = new XSLTHandler(QFile::encodeName(m_xsltFile));
+    }
+    if(!m_handler->isValid()) {
+      myWarning() << "invalid xslt handler";
+      clear();
+      delete m_handler;
+      m_handler = nullptr;
+      return;
+    }
+  }
+
+  m_handler->addStringParam("font",     Config::templateFont(type).family().toLatin1());
+  m_handler->addStringParam("fontsize", QByteArray().setNum(Config::templateFont(type).pointSize()));
+  m_handler->addStringParam("bgcolor",  Config::templateBaseColor(type).name().toLatin1());
+  m_handler->addStringParam("fgcolor",  Config::templateTextColor(type).name().toLatin1());
+  m_handler->addStringParam("color1",   Config::templateHighlightedTextColor(type).name().toLatin1());
+  m_handler->addStringParam("color2",   Config::templateHighlightedBaseColor(type).name().toLatin1());
+  m_handler->addStringParam("linkcolor",Config::templateLinkColor(type).name().toLatin1());
+
+  // imgdir gets set when an entry is shown
+  m_handler->addStringParam("datadir", QUrl::fromLocalFile(Tellico::installationDir()).toEncoded());
+
+  const QImage bgImage = gradientImage(GradientBackground, type);
+  const QImage headerImage = gradientImage(GradientHeader, type);
+
+  const QString bg = QStringLiteral("'data:image/png;base64,%1'")
+                     .arg(Data::Image::byteArray(bgImage, "PNG").toBase64());
+  const QString hd = QStringLiteral("'data:image/png;base64,%1'")
+                     .arg(Data::Image::byteArray(headerImage, "PNG").toBase64());
+  m_handler->addStringParam("gradient_bg",     bg.toLatin1());
+  m_handler->addStringParam("gradient_header", hd.toLatin1());
+
+  showEntry(m_entry);
+}
+
+void EntryView::copy() {
+  pageAction(QWebEnginePage::Copy)->trigger();
+}
+
+void EntryView::slotRefresh() {
+  setXSLTFile(m_xsltFile);
+}
+
+void EntryView::changeEvent(QEvent* event_) {
+  // this will delete and reread the default colors, assuming they changed
+  if(event_->type() == QEvent::PaletteChange ||
+     event_->type() == QEvent::FontChange ||
+     event_->type() == QEvent::ApplicationFontChange) {
+    resetView();
+  }
+  QWebEngineView::changeEvent(event_);
+}
+
+void EntryView::slotReloadEntry() {
+  // this slot should only be connected in setXSLTFile()
+  // must disconnect the signal first, otherwise, get an infinite loop
+  disconnect(this, &EntryView::loadFinished, this, &EntryView::slotReloadEntry);
+  setUpdatesEnabled(true);
+
+  if(m_entry) {
+    showEntry(m_entry);
+  } else {
+    // setXSLTFile() writes some html to clear the image cache
+    // but we don't want to see that, so just clear everything
+    clear();
+  }
+  delete m_tempFile;
+  m_tempFile = nullptr;
+}
+
+void EntryView::addXSLTStringParam(const QByteArray& name_, const QByteArray& value_) {
+  if(!m_handler) {
+    return;
+  }
+  m_handler->addStringParam(name_, value_);
+}
+
+void EntryView::setXSLTOptions(const Tellico::StyleOptions& opt_) {
+  if(!m_handler) {
+    return;
+  }
+  m_handler->addStringParam("font",     opt_.fontFamily.toLatin1());
+  m_handler->addStringParam("fontsize", QByteArray().setNum(opt_.fontSize));
+  m_handler->addStringParam("bgcolor",  opt_.baseColor.name().toLatin1());
+  m_handler->addStringParam("fgcolor",  opt_.textColor.name().toLatin1());
+  m_handler->addStringParam("color1",   opt_.highlightedTextColor.name().toLatin1());
+  m_handler->addStringParam("color2",   opt_.highlightedBaseColor.name().toLatin1());
+  m_handler->addStringParam("linkcolor",opt_.linkColor.name().toLatin1());
+  m_handler->addStringParam("imgdir",   QFile::encodeName(opt_.imgDir));
+
+  const int collType = m_entry ? m_entry->collection()->type() : Data::Collection::Base;
+  const QImage bgImage = gradientImage(GradientBackground, collType, opt_);
+  const QImage headerImage = gradientImage(GradientHeader, collType, opt_);
+
+  const QString bg = QStringLiteral("'data:image/png;base64,%1'")
+                     .arg(Data::Image::byteArray(bgImage, "PNG").toBase64());
+  const QString hd = QStringLiteral("'data:image/png;base64,%1'")
+                     .arg(Data::Image::byteArray(headerImage, "PNG").toBase64());
+  m_handler->addStringParam("gradient_bg",     bg.toLatin1());
+  m_handler->addStringParam("gradient_header", hd.toLatin1());
+}
+
+void EntryView::resetView() {
+  delete m_handler;
+  m_handler = nullptr;
+  // Many of the template style parameters use default values. The only way that
+  // KConfigSkeleton can be updated is to delete the existing config object, which will then be recreated
+  delete Config::self();
+  slotRefresh();
+}
+
+void EntryView::contextMenuEvent(QContextMenuEvent* event_) {
+  QMenu menu(this);
+  // can't use the KStandardAction for copy since I don't know what the receiver or trigger target is
+  QAction* standardCopy = KStandardAction::copy(nullptr, nullptr, &menu);
+  QAction* pageCopyAction = pageAction(QWebEnginePage::Copy);
+  pageCopyAction->setIcon(standardCopy->icon());
+  menu.addAction(pageCopyAction);
+
+  QAction* printAction = KStandardAction::print(this, &EntryView::slotPrint, this);
+  // remove shortcut since this is specific to the view widget
+  printAction->setShortcut(QKeySequence());
+  menu.addAction(printAction);
+  menu.exec(event_->globalPos());
+}
+
+void EntryView::slotPrint() {
+  QPointer<QPrintDialog> dialog = new QPrintDialog(&m_printer, this);
+  if(dialog->exec() != QDialog::Accepted) {
+    return;
+  }
+  Tellico::GUI::CursorSaver cs(Qt::WaitCursor);
+  print(&m_printer);
+}
