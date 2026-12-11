@@ -69,6 +69,10 @@ Field::Field(const QString& name_, const QString& title_, Type type_/*=Line*/)
       m_flags = Derived;
       m_type = Line;
       break;
+    case Link:
+      // links are always multiple values, one entry id per link
+      m_flags = AllowMultiple;
+      break;
     default: // ssshhhhhhhh
       break;
   }
@@ -140,6 +144,10 @@ void Field::setType(Field::Type type_) {
       m_flags |= Derived;
       m_type = Line;
       break;
+    case Link:
+      // links are always multiple values, one entry id per link
+      m_flags |= AllowMultiple;
+      break;
     default: // ssshhhhhhhh
       break;
   }
@@ -158,6 +166,9 @@ void Field::setFlags(int flags_) {
   // tables always have multiple allowed
   if(m_type == Table) {
     m_flags = AllowMultiple | flags_;
+  } else if(m_type == Link) {
+    // links are always multiple values
+    m_flags = AllowMultiple | flags_;
   } else {
     m_flags = flags_;
   }
@@ -169,7 +180,7 @@ bool Field::hasFlag(FieldFlag flag_) const {
 
 void Field::setFormatType(FieldFormat::Type type_) {
   // Choice and Data fields are not allowed a format type
-  if(m_type != Choice && m_type != Date) {
+  if(m_type != Choice && m_type != Date && m_type != Link) {
     m_formatType = type_;
   }
 }
@@ -202,6 +213,7 @@ Field::FieldMap Field::typeMap() {
   map[Field::Image]     = i18n("Image");
   map[Field::Date]      = i18n("Date");
   map[Field::Rating]    = i18n("Rating");
+  map[Field::Link]      = i18n("Entry Link");
   return map;
 }
 
@@ -219,6 +231,7 @@ QStringList Field::typeTitles() {
   list.append(map[Field::Table]);
   list.append(map[Field::Image]);
   list.append(map[Field::Rating]);
+  list.append(map[Field::Link]);
   return list;
 }
 

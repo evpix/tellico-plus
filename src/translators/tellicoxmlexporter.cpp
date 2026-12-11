@@ -29,6 +29,8 @@
 #include "../utils/urlfieldlogic.h"
 #include "../entrygroup.h"
 #include "../collections/bibtexcollection.h"
+#include "../collection.h"
+#include "../entry.h"
 #include "../images/imagefactory.h"
 #include "../images/image.h"
 #include "../images/imageinfo.h"
@@ -326,6 +328,21 @@ void TellicoXMLExporter::exportEntryXML(QDomDocument& dom_, QDomElement& parent_
       for(QStringList::ConstIterator it = fields.constBegin(); it != fields.constEnd(); ++it) {
         // element for field value, child of either entryElem or ParentElem
         QDomElement fieldElem = dom_.createElement(fieldName);
+        // entry links are exported with an explicit id attribute, the text
+        // is kept for human readability of older Tellico versions
+        if(fIt->type() == Data::Field::Link) {
+          bool ok;
+          const int linkId = it->toInt(&ok);
+          if(ok) {
+            fieldElem.setAttribute(QStringLiteral("id"), *it);
+            Tellico::Data::EntryPtr linkedEntry = entry_->collection()->entryById(linkId);
+            if(linkedEntry) {
+              fieldElem.appendChild(dom_.createTextNode(removeControlCodes(linkedEntry->title())));
+            }
+            parElem.appendChild(fieldElem);
+          }
+          continue;
+        }
         fieldElem.appendChild(dom_.createTextNode(removeControlCodes(*it)));
         parElem.appendChild(fieldElem);
       }

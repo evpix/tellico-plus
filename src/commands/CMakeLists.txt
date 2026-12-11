@@ -13,6 +13,7 @@ set(commands_STAT_SRCS
     collectioncommand.cpp
     renamecollection.cpp
     updateentries.cpp
+    linksync.cpp
 )
 
 add_library(commands STATIC ${commands_STAT_SRCS})

@@ -590,6 +590,9 @@ void CollectionFieldsDialog::slotTypeChanged(const QString& type_) {
   m_multiple->setEnabled(type == Data::Field::Line ||
                          type == Data::Field::Number ||
                          type == Data::Field::Choice);
+  // links are always multiple, the user can't change that
+  m_multiple->setChecked(type != Data::Field::Link ?
+                         m_multiple->isChecked() : true);
 
   // completion is only applicable for simple text, number, and URL
   m_complete->setEnabled(type == Data::Field::Line ||
@@ -598,7 +601,13 @@ void CollectionFieldsDialog::slotTypeChanged(const QString& type_) {
 
   // grouping is not possible with paragraphs or images
   m_grouped->setEnabled(type != Data::Field::Para &&
-                        type != Data::Field::Image);
+                        type != Data::Field::Image &&
+                        type != Data::Field::Link);
+
+  // formatting is not applicable for links either, force it off
+  if(type == Data::Field::Link) {
+    m_formatCombo->setCurrentIndex(m_formatCombo->findData(FieldFormat::FormatNone));
+  }
 }
 
 void CollectionFieldsDialog::slotHighlightedChanged(int index_) {
@@ -1045,6 +1054,7 @@ QStringList CollectionFieldsDialog::newTypesAllowed(int type_ /*=0*/) {
       newTypes += fieldMap[Data::Field::Number];
       newTypes += fieldMap[Data::Field::URL];
       newTypes += fieldMap[Data::Field::Table];
+      newTypes += fieldMap[Data::Field::Link];
       break;
 
     case Data::Field::Date:
@@ -1069,6 +1079,7 @@ QStringList CollectionFieldsDialog::newTypesAllowed(int type_ /*=0*/) {
       newTypes += fieldMap[Data::Field::URL];
       newTypes += fieldMap[Data::Field::Table];
       newTypes += fieldMap[Data::Field::Rating];
+      newTypes += fieldMap[Data::Field::Link];
       break;
 
     case Data::Field::Table: // not really a good idea since the row delimiter will be exposed, but allow it
@@ -1086,6 +1097,11 @@ QStringList CollectionFieldsDialog::newTypesAllowed(int type_ /*=0*/) {
     case Data::Field::Rating:
       newTypes += fieldMap[Data::Field::Choice];
       newTypes += fieldMap[Data::Field::Rating];
+      break;
+
+    // entry links can never be changed to another type
+    case Data::Field::Link:
+      newTypes += fieldMap[Data::Field::Link];
       break;
 
     // these can never be changed

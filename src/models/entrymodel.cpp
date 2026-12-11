@@ -27,6 +27,7 @@
 #include "../collection.h"
 #include "../entry.h"
 #include "../field.h"
+#include "../fieldformat.h"
 #include "../images/image.h"
 #include "../images/imagefactory.h"
 #include "../constants.h"
@@ -115,6 +116,17 @@ QVariant EntryModel::data(const QModelIndex& index_, int role_) const {
       entry = this->entry(index_);
       if(!entry) {
         return QVariant();
+      }
+      if(field->type() == Data::Field::Link) {
+        // show the titles of the linked entries instead of their ids
+        QStringList titles;
+        Data::CollPtr coll = entry->collection();
+        foreach(const QString& idStr, FieldFormat::splitValue(entry->field(field))) {
+          bool ok;
+          Data::EntryPtr linkedEntry = coll ? coll->entryById(idStr.toInt(&ok)) : Data::EntryPtr();
+          titles << (linkedEntry ? linkedEntry->title() : QString());
+        }
+        return titles.join(FieldFormat::delimiterString());
       }
       value = entry->formattedField(field);
       return value.isEmpty() ? QVariant() : value;

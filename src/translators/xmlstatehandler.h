@@ -238,6 +238,7 @@ private:
   virtual StateHandler* nextHandlerImpl(QStringView, QStringView) override;
   bool m_i18n;
   bool m_formatISBN;
+  QString m_linkId;
 };
 
 class DateValueHandler : public StateHandler {

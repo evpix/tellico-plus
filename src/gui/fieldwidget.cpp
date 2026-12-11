@@ -73,7 +73,8 @@ FieldWidget::FieldWidget(Tellico::Data::FieldPtr field_, QWidget* parent_)
                || type == Data::Field::Table
                || type == Data::Field::Table2
                || type == Data::Field::Image
-               || type == Data::Field::Date);
+               || type == Data::Field::Date
+               || type == Data::Field::Link);
 
   m_editMultiple = new QCheckBox(this);
   m_editMultiple->setChecked(true);

@@ -71,9 +71,12 @@ public:
     Dependent  = 11, // deprecated in favor of FieldFlags::Derived
     Date       = 12,
     // Michael Zimmermann used 13 for his Keyword field, so go ahead and skip it
-    Rating     = 14 // similar to a Choice field, but allowed values are numbers only
+    Rating     = 14, // similar to a Choice field, but allowed values are numbers only
     // if you add your own field type, best to start at a high number
     // say 100, to ensure uniqueness
+    // Link is a cross-reference to other entries in the same collection,
+    // stored as a list of entry ids in the order they were added
+    Link       = 100
   };
   typedef QMap<Field::Type, QString> FieldMap;
 

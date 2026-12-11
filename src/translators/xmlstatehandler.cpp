@@ -592,6 +592,8 @@ bool FieldValueHandler::start(QStringView, QStringView localName_, const QXmlStr
   m_formatISBN = d->formatISBN &&
                  localName_ == "isbn"_L1 &&
                  atts_.value("format"_L1) != "false"_L1;
+  // entry link values are saved with an explicit id attribute
+  m_linkId = atts_.value("id"_L1).toString();
   return true;
 }
 
@@ -611,7 +613,11 @@ bool FieldValueHandler::end(QStringView, QStringView localName_) {
   }
 
   QString fieldValue = d->text;
-  if(d->syntaxVersion < 4 && f->type() == Data::Field::Bool) {
+  if(f->type() == Data::Field::Link && !m_linkId.isEmpty()) {
+    // the id attribute of a link element is authoritative, the text
+    // only contains the linked entry title for readability
+    fieldValue = m_linkId;
+  } else if(d->syntaxVersion < 4 && f->type() == Data::Field::Bool) {
     // in version 3 and prior, checkbox attributes had no text(), set it to "true"
     fieldValue = QStringLiteral("true");
   } else if(d->syntaxVersion < 8 && f->type() == Data::Field::Rating) {
@@ -685,6 +691,7 @@ bool FieldValueHandler::end(QStringView, QStringView localName_) {
     // ignore success of setting field value
     entry->setField(fieldName, fieldValue, false /* no modified date update */);
   }
+  m_linkId.clear();
   // always return true to continue processing
   return true;
 }

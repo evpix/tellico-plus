@@ -174,6 +174,22 @@ public:
    */
   bool isOwned();
   /**
+   * Returns the list of entries linked to this entry through a
+   * link field, in the order in which the links were added.
+   *
+   * @param fieldName The name of the link field
+   * @return The list of linked entries
+   */
+  EntryList links(const QString& fieldName) const;
+  /**
+   * Returns the list of entry ids contained in a link field,
+   * in the order in which the links were added.
+   *
+   * @param fieldName The name of the link field
+   * @return The list of entry ids
+   */
+  QList<ID> linkIds(const QString& fieldName) const;
+  /**
    * Removes the formatted value of the field from the map. This should be used when
    * the field's format flag has changed.
    *

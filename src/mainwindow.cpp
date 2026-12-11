@@ -2486,6 +2486,27 @@ void MainWindow::slotURLAction(const QUrl& url_) {
     m_entryView->showText(QString());
     return; // done
   }
+  // tc:link/<entryid> is a clickable cross-reference to another entry,
+  // shown in the entry view; open the linked entry for viewing.
+  // the path may be "link/<id>" or "/link/<id>", depending on how the
+  // URL was written in the entry template
+  QString linkPath = url_.path();
+  while(linkPath.startsWith(QLatin1Char('/'))) {
+    linkPath.removeFirst();
+  }
+  if(linkPath.startsWith(QLatin1String("link/"))) {
+    bool ok;
+    const Data::ID id = linkPath.mid(QStringLiteral("link/").size()).toInt(&ok);
+    Data::EntryPtr entry = ok ? Data::Document::self()->collection()->entryById(id) : Data::EntryPtr();
+    if(entry) {
+      // selecting the entry in the detailed view updates the entry view,
+      // the edit dialog contents, and the controller selection
+      m_detailedView->setEntriesSelected(Data::EntryList() << entry);
+    } else {
+      myWarning() << "no entry with id:" << id;
+    }
+    return;
+  }
   QAction* action = this->action(actionName);
   if(action) {
     action->activate(QAction::Trigger);

@@ -34,6 +34,7 @@
 #include "datefieldwidget.h"
 #include "tablefieldwidget.h"
 #include "ratingfieldwidget.h"
+#include "linkfieldwidget.h"
 #include "../tellico_debug.h"
 
 Tellico::GUI::FieldWidget* Tellico::GUI::FieldWidgetFactory::create(Tellico::Data::FieldPtr field_, QWidget* parent_) {
@@ -73,6 +74,9 @@ Tellico::GUI::FieldWidget* Tellico::GUI::FieldWidgetFactory::create(Tellico::Dat
 
     case Data::Field::Rating:
       return new RatingFieldWidget(field_, parent_);
+
+    case Data::Field::Link:
+      return new GUI::LinkFieldWidget(field_, parent_);
 
     default:
       myWarning() << "unknown field type = " << field_->type();

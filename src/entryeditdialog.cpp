@@ -24,6 +24,7 @@
 
 #include "entryeditdialog.h"
 #include "gui/fieldwidgetfactory.h"
+#include "gui/linkfieldwidget.h"
 #include "gui/tabwidget.h"
 #include "collection.h"
 #include "controller.h"
@@ -482,6 +483,12 @@ void EntryEditDialog::setContents(Tellico::Data::EntryList entries_) {
     }
     widget->editMultiple(true);
 
+    // when editing multiple entries there is no single "current" entry,
+    // so allow linking to any entry in the collection
+    if(fIt->type() == Data::Field::Link) {
+      static_cast<GUI::LinkFieldWidget*>(widget)->setCurrentEntry(Data::EntryPtr());
+    }
+
     QString value = entries_[0]->field(fIt);
     for(int i = 1; i < entries_.count(); ++i) {  // skip checking the first one
       if(entries_[i]->field(fIt) != value) {
@@ -532,6 +539,11 @@ void EntryEditDialog::setEntry(Tellico::Data::EntryPtr entry_) {
       continue;
     }
 
+    // link widgets need to know the entry being edited to avoid self-links
+    // and to show the current titles of the linked entries
+    if(field->type() == Data::Field::Link) {
+      static_cast<GUI::LinkFieldWidget*>(widget)->setCurrentEntry(entry_);
+    }
     widget->setText(entry_->field(field));
     widget->setEditEnabled(true);
     widget->editMultiple(false);

@@ -24,6 +24,7 @@
  ***************************************************************************/
 
 #include "modifyentries.h"
+#include "linksync.h"
 #include "../collection.h"
 #include "../controller.h"
 #include "../tellico_debug.h"
@@ -49,6 +50,9 @@ ModifyEntries::ModifyEntries(Tellico::Data::CollPtr coll_, const Tellico::Data::
   if(!m_entries.isEmpty()) {
     setText(m_entries.count() > 1 ? i18n("Modify Entries")
                                   : i18nc("Modify (Entry Title)", "Modify %1", m_entries[0]->title()));
+    // keep back-references of entry link fields in sync, as a child
+    // command so it gets undone and redone together with this one
+    new LinkSync(coll_, oldEntries_, newEntries_, modifiedFields_, this);
   }
 }
 
@@ -69,6 +73,9 @@ ModifyEntries::ModifyEntries(QUndoCommand* parent, Tellico::Data::CollPtr coll_,
   if(!m_entries.isEmpty()) {
     setText(m_entries.count() > 1 ? i18n("Modify Entries")
                                   : i18nc("Modify (Entry Title)", "Modify %1", m_entries[0]->title()));
+    // keep back-references of entry link fields in sync, as a child
+    // command so it gets undone and redone together with this one
+    new LinkSync(coll_, oldEntries_, newEntries_, modifiedFields_, this);
   }
 }
 
@@ -97,6 +104,8 @@ void ModifyEntries::redo() {
   }
   m_coll->updateDicts(m_entries, m_modifiedFields);
   Controller::self()->modifiedEntries(m_entries);
+  // run child commands (e.g. link back-reference synchronization)
+  QUndoCommand::redo();
 }
 
 void ModifyEntries::undo() {
@@ -107,6 +116,8 @@ void ModifyEntries::undo() {
   m_needToSwap = true;
   m_coll->updateDicts(m_entries, m_modifiedFields);
   Controller::self()->modifiedEntries(m_entries);
+  // undo child commands (e.g. link back-reference synchronization)
+  QUndoCommand::undo();
   //TODO: need to tell edit dialog that it's not modified
 }
 

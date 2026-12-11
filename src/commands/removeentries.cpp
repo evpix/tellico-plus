@@ -24,6 +24,7 @@
 
 #include "removeentries.h"
 #include "removeloans.h"
+#include "linksync.h"
 #include "../collection.h"
 #include "../controller.h"
 #include "../tellico_debug.h"
@@ -55,6 +56,10 @@ RemoveEntries::RemoveEntries(Tellico::Data::CollPtr coll_, const Tellico::Data::
   if(!loans.isEmpty()) {
     new RemoveLoans(loans, this);
   }
+
+  // clean up entry links pointing to the removed entries,
+  // as a child command so it gets undone and redone together with this one
+  new LinkCleanup(coll_, m_entries, this);
 }
 
 void RemoveEntries::redo() {

@@ -192,12 +192,40 @@
 
   <!-- now handle fields with multiple values -->
   <xsl:otherwise>
-   <xsl:for-each select="$entry/*[local-name()=concat($field,'s')]/*">
-    <xsl:value-of select="."/>
-    <xsl:if test="position() != last()">
-     <xsl:text>; </xsl:text>
-    </xsl:if>
-   </xsl:for-each>
+   <!-- entry links are field type 100; the field elements carry an id
+        attribute and the linked entry title as the text; make them
+        clickable tc: links that open the entry inside Tellico -->
+   <xsl:variable name="f" select="$entry/../tc:fields/tc:field[@name = $field]"/>
+   <xsl:choose>
+    <xsl:when test="$f/@type=100">
+     <xsl:for-each select="$entry/*[local-name()=concat($field,'s')]/*">
+      <!-- the id attribute is authoritative; fall back to the text value
+           for data written before the id attribute existed -->
+      <xsl:variable name="linkid">
+       <xsl:choose>
+        <xsl:when test="@id">
+         <xsl:value-of select="@id"/>
+        </xsl:when>
+        <xsl:otherwise>
+         <xsl:value-of select="."/>
+        </xsl:otherwise>
+       </xsl:choose>
+      </xsl:variable>
+      <a href="{concat('tc:link/', $linkid)}"><xsl:value-of select="."/></a>
+      <xsl:if test="position() != last()">
+       <xsl:text>; </xsl:text>
+      </xsl:if>
+     </xsl:for-each>
+    </xsl:when>
+    <xsl:otherwise>
+     <xsl:for-each select="$entry/*[local-name()=concat($field,'s')]/*">
+      <xsl:value-of select="."/>
+      <xsl:if test="position() != last()">
+       <xsl:text>; </xsl:text>
+      </xsl:if>
+     </xsl:for-each>
+    </xsl:otherwise>
+   </xsl:choose>
   </xsl:otherwise>
  </xsl:choose>
 </xsl:template>

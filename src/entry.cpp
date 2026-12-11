@@ -323,6 +323,39 @@ bool Entry::isOwned() {
   return (m_coll && m_id > -1 && m_coll->entryCount() > 0 && m_coll->entries().contains(EntryPtr(this)));
 }
 
+Tellico::Data::EntryList Entry::links(const QString& fieldName_) const {
+  EntryList list;
+  if(!m_coll) {
+    return list;
+  }
+  foreach(ID id, linkIds(fieldName_)) {
+    EntryPtr entry = m_coll->entryById(id);
+    if(entry) {
+      list.append(entry);
+    }
+  }
+  return list;
+}
+
+QList<Tellico::Data::ID> Entry::linkIds(const QString& fieldName_) const {
+  QList<ID> ids;
+  if(!m_coll) {
+    return ids;
+  }
+  const QString value = field(fieldName_);
+  if(value.isEmpty()) {
+    return ids;
+  }
+  foreach(const QString& idStr, FieldFormat::splitValue(value)) {
+    bool ok;
+    const ID id = idStr.toInt(&ok);
+    if(ok && id > -1) {
+      ids.append(id);
+    }
+  }
+  return ids;
+}
+
 // an empty string means invalidate all
 void Entry::invalidateFormattedFieldValue(const QString& name_) {
   if(name_.isEmpty()) {

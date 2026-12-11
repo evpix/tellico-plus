@@ -22,6 +22,7 @@ set(gui_STAT_SRCS
     kwidgetlister.cpp
     lineedit.cpp
     linefieldwidget.cpp
+    linkfieldwidget.cpp
     listwidgetitem.cpp
     numberfieldwidget.cpp
     parafieldwidget.cpp
