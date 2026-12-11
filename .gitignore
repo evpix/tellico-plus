@@ -1,4 +1,2 @@
-*~
-tellicotest_private.config
-tellico.kdev4
-CMakeLists.txt.user
+/target
+Cargo.lock

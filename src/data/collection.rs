@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Collection — port of src/collection.h/cpp. A set of fields plus
+//! the entries themselves.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::entry::{Entry, EntryId};
+use super::field::Field;
+use super::field_format;
+use super::filter::Filter;
+use super::loan::Borrower;
+
+pub type CollId = i64;
+
+/// Collection types, matching the XML `collection@type` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionType {
+    Base,
+    Book,
+    Video,
+    Album,
+    Bibtex,
+    ComicBook,
+    Wine,
+    Coin,
+    Stamp,
+    Card,
+    Game,
+    File,
+    BoardGame,
+    /// anything user-defined, serialized as 101+
+    Custom(i64),
+}
+
+impl CollectionType {
+    pub fn from_int(v: i64) -> CollectionType {
+        match v {
+            1 => CollectionType::Base,
+            2 => CollectionType::Book,
+            3 => CollectionType::Video,
+            4 => CollectionType::Album,
+            5 => CollectionType::Bibtex,
+            6 => CollectionType::ComicBook,
+            7 => CollectionType::Wine,
+            8 => CollectionType::Coin,
+            9 => CollectionType::Stamp,
+            10 => CollectionType::Card,
+            11 => CollectionType::Game,
+            12 => CollectionType::File,
+            13 => CollectionType::BoardGame,
+            n if n >= 101 => CollectionType::Custom(n),
+            _ => CollectionType::Base,
+        }
+    }
+    pub fn to_int(self) -> i64 {
+        match self {
+            CollectionType::Base => 1,
+            CollectionType::Book => 2,
+            CollectionType::Video => 3,
+            CollectionType::Album => 4,
+            CollectionType::Bibtex => 5,
+            CollectionType::ComicBook => 6,
+            CollectionType::Wine => 7,
+            CollectionType::Coin => 8,
+            CollectionType::Stamp => 9,
+            CollectionType::Card => 10,
+            CollectionType::Game => 11,
+            CollectionType::File => 12,
+            CollectionType::BoardGame => 13,
+            CollectionType::Custom(n) => n,
+        }
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            CollectionType::Base => "Collection",
+            CollectionType::Book => "Books",
+            CollectionType::Video => "Videos",
+            CollectionType::Album => "Albums",
+            CollectionType::Bibtex => "Bibliography",
+            CollectionType::ComicBook => "Comic Books",
+            CollectionType::Wine => "Wines",
+            CollectionType::Coin => "Coins",
+            CollectionType::Stamp => "Stamps",
+            CollectionType::Card => "Cards",
+            CollectionType::Game => "Games",
+            CollectionType::File => "Files",
+            CollectionType::BoardGame => "Board Games",
+            CollectionType::Custom(_) => "Custom Collection",
+        }
+    }
+}
+
+/// A collection: fields, entries, borrowers, filters.
+#[derive(Debug)]
+pub struct Collection {
+    pub id: CollId,
+    pub coll_type: CollectionType,
+    pub title: String,
+    /// what field to call the "title" of an entry, usually "title"
+    pub entry_title: String,
+    /// fields in order
+    pub fields: Vec<Rc<RefCell<Field>>>,
+    /// next entry id
+    pub next_id: EntryId,
+    pub entries: Vec<Rc<RefCell<Entry>>>,
+    pub bibtex_preamble: String,
+    pub macros: Vec<(String, String)>,
+    pub borrowers: Vec<Borrower>,
+    pub filters: Vec<Filter>,
+}
+
+impl Collection {
+    pub fn new(coll_type: CollectionType) -> Collection {
+        Collection {
+            id: 1,
+            coll_type,
+            title: coll_type.title().to_string(),
+            entry_title: "title".to_string(),
+            fields: Vec::new(),
+            next_id: 1,
+            entries: Vec::new(),
+            bibtex_preamble: String::new(),
+            macros: Vec::new(),
+            borrowers: Vec::new(),
+            filters: Vec::new(),
+        }
+    }
+
+    /// Add a field, returns index. In the C++ version `addField` also
+    /// appends to field order; here order is the Vec order.
+    pub fn add_field(&mut self, f: Field) {
+        self.fields.push(Rc::new(RefCell::new(f)));
+    }
+
+    /// Find a field by name.
+    pub fn field_by_name(&self, name: &str) -> Option<Rc<RefCell<Field>>> {
+        self.fields.iter().find(|f| f.borrow().name == name).cloned()
+    }
+
+    /// All field names in order.
+    pub fn field_names(&self) -> Vec<String> {
+        self.fields.iter().map(|f| f.borrow().name.clone()).collect()
+    }
+
+    /// Create an entry with the next available id.
+    pub fn next_entry_id(&mut self) -> EntryId {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Highest entry id seen (when loading a file).
+    pub fn note_id(&mut self, id: EntryId) {
+        if id >= self.next_id {
+            self.next_id = id + 1;
+        }
+    }
+
+    /// Add an entry (takes ownership).
+    pub fn add_entry(&mut self, e: Entry) -> Rc<RefCell<Entry>> {
+        let rc = Rc::new(RefCell::new(e));
+        self.entries.push(rc.clone());
+        rc
+    }
+
+    pub fn remove_entry(&mut self, id: EntryId) -> Option<Rc<RefCell<Entry>>> {
+        let pos = self.entries.iter().position(|e| e.borrow().id == id)?;
+        Some(self.entries.remove(pos))
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Add a choice value to the allowed list if missing (like Collection::addAllowedValue).
+    pub fn add_allowed_value(&mut self, field_name: &str, value: &str) {
+        if let Some(f) = self.field_by_name(field_name) {
+            let mut fb = f.borrow_mut();
+            if !fb.allowed.iter().any(|a| a == value) {
+                fb.allowed.push(value.to_string());
+            }
+        }
+    }
+
+    /// Group entries by the values of a field, like Collection::groupByField.
+    /// Returns sorted group names and entries per group.
+    pub fn group_by_field(&self, field_name: &str) -> Vec<(String, Vec<Rc<RefCell<Entry>>>)> {
+        let mut groups: Vec<(String, Vec<Rc<RefCell<Entry>>>)> = Vec::new();
+        let empty_marker = "(empty)";
+        for e in &self.entries {
+            let values: Vec<String> = {
+                let eb = e.borrow();
+                if let Some(f) = self.field_by_name(field_name) {
+                    let fb = f.borrow();
+                    let raw = eb.field(&fb.name);
+                    if raw.is_empty() {
+                        vec![empty_marker.to_string()]
+                    } else if fb.allows_multiple() {
+                        field_format::split_multiple(&raw)
+                    } else {
+                        vec![raw]
+                    }
+                } else {
+                    vec![empty_marker.to_string()]
+                }
+            };
+            for v in values {
+                if let Some(g) = groups.iter_mut().find(|(n, _)| *n == v) {
+                    g.1.push(e.clone());
+                } else {
+                    groups.push((v, vec![e.clone()]));
+                }
+            }
+        }
+        groups.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        groups
+    }
+}

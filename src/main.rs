@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Tellico+ — collection management software, free and simple.
+//! Rust + egui port of the KDE Tellico application.
+//!
+//! Rendering uses eframe with the glow (OpenGL) backend only —
+//! no Vulkan.
+
+mod app;
+mod app_frame;
+mod collections;
+mod data;
+mod data_tests;
+mod exporters;
+mod ui;
+mod xml;
+
+use eframe::egui;
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 700.0])
+            .with_min_inner_size([700.0, 450.0])
+            .with_icon(load_icon()),
+        // glow = OpenGL backend; no wgpu/Vulkan anywhere
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Tellico+",
+        options,
+        Box::new(|cc| Ok(Box::new(app::TellicoApp::new(cc)))),
+    )
+}
+
+/// App icon = logo.png from the repository root.
+fn load_icon() -> egui::IconData {
+    for p in ["logo.png", "/usr/share/tellico-plus/logo.png"] {
+        if let Ok(data) = std::fs::read(p) {
+            if let Ok(img) = image::load_from_memory(&data) {
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
+                return egui::IconData {
+                    rgba: rgba.into_raw(),
+                    width: w,
+                    height: h,
+                };
+            }
+        }
+    }
+    egui::IconData::default()
+}

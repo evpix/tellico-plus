@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Entry — port of src/entry.h/cpp. One book, one CD… a single item
+//! in a collection, holding field values.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::field::Field;
+use super::field_format;
+
+pub type EntryId = i64;
+
+/// One entry of a collection.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// unique id inside the collection, as in the XML.
+    pub id: EntryId,
+    /// field name -> raw (unformatted) value
+    pub fields: HashMap<String, String>,
+    /// date the entry was created (yyyy-MM-dd), if known
+    pub cdate: Option<String>,
+    /// date the entry was last modified
+    pub mdate: Option<String>,
+}
+
+impl Entry {
+    pub fn new(id: EntryId) -> Entry {
+        Entry {
+            id,
+            fields: HashMap::new(),
+            cdate: None,
+            mdate: None,
+        }
+    }
+
+    /// Raw value of a field.
+    pub fn field(&self, name: &str) -> String {
+        self.fields.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Set a field value; updates mdate when asked (mirrors C++ setField).
+    pub fn set_field(&mut self, name: &str, value: &str, update_mdate: bool) {
+        self.fields.insert(name.to_string(), value.to_string());
+        if update_mdate {
+            self.mdate = Some(today());
+        }
+    }
+
+    /// Formatted value of a field (like Entry::formattedField).
+    pub fn formatted_field(&self, f: &Field) -> String {
+        let raw = self.field(&f.name);
+        if raw.is_empty() {
+            return String::new();
+        }
+        if f.field_type == super::field::FieldType::Bool {
+            return if raw == "true" { "true".into() } else { "false".into() };
+        }
+        if f.allows_multiple() {
+            let parts: Vec<String> = raw
+                .split(';')
+                .map(|s| field_format::format_value(s.trim(), f.format))
+                .collect();
+            return parts.join("; ");
+        }
+        field_format::format_value(&raw, f.format)
+    }
+
+    /// The title of the entry — formatted if the title field says so.
+    pub fn title(&self, fields: &[Rc<RefCell<Field>>]) -> String {
+        if let Some(f) = fields.iter().find(|f| f.borrow().name == "title") {
+            return self.formatted_field(&f.borrow());
+        }
+        self.field("title")
+    }
+}
+
+pub fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}

@@ -1,0 +1,794 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Main window UI — port of src/mainwindow + detailedlistview +
+//! groupview + entryview on egui.
+
+use eframe::egui;
+
+use crate::app::{Dialog, TellicoApp};
+use crate::data::collection::CollectionType;
+use crate::data::field::FieldType;
+
+impl TellicoApp {
+    /// Draw the whole main window.
+    pub fn draw(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+            self.draw_menu(ui);
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Entries: {}", self.doc.entry_count()));
+                ui.separator();
+                ui.label(&self.status);
+            });
+        });
+        egui::SidePanel::left("groups").show(ctx, |ui| {
+            self.draw_groups(ui);
+        });
+        egui::SidePanel::right("details").show(ctx, |ui| {
+            self.draw_details(ui);
+        });
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.draw_entries(ui);
+        });
+        // modal dialogs on top
+        self.draw_dialogs(ctx);
+    }
+
+    fn draw_menu(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("New Collection…").clicked() {
+                    self.dialog = Dialog::NewCollection;
+                    ui.close();
+                }
+                if ui.button("Open…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Tellico files", &["tc", "xml"])
+                        .pick_file()
+                    {
+                        self.open_file(&p);
+                    }
+                    ui.close();
+                }
+                ui.menu_button("Open Recent", |ui| {
+                    for p in self.recent_files.clone() {
+                        if ui.button(p.display().to_string()).clicked() {
+                            self.open_file(&p);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Save").clicked() {
+                    self.save_file(false);
+                    ui.close();
+                }
+                if ui.button("Save As…").clicked() {
+                    self.save_file(true);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Import CSV…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("CSV", &["csv"])
+                        .pick_file()
+                    {
+                        let n = crate::exporters::csv::import_csv(self, &p);
+                        self.status = format!("Imported {} entries from {}.", n, p.display());
+                    }
+                    ui.close();
+                }
+                if ui.button("Export CSV…").clicked() {
+                    self.export_csv();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if ui.button("Undo").clicked() {
+                    self.undo();
+                    ui.close();
+                }
+                if ui.button("Redo").clicked() {
+                    self.redo();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Select All").clicked() {
+                    self.selected =
+                        self.visible_entries().iter().map(|e| e.borrow().id).collect();
+                    ui.close();
+                }
+                if ui.button("Clear Selection").clicked() {
+                    self.selected.clear();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Delete Selected…").clicked() {
+                    if !self.selected.is_empty() {
+                        self.dialog = Dialog::ConfirmDelete;
+                    }
+                    ui.close();
+                }
+            });
+            ui.menu_button("Collection", |ui| {
+                if ui.button("New Entry…").clicked() {
+                    self.begin_edit(0);
+                    ui.close();
+                }
+                if ui.button("Edit Entry…").clicked() {
+                    if let Some(id) = self.current_entry {
+                        self.begin_edit(id);
+                    }
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Fields…").clicked() {
+                    self.field_editor = self
+                        .doc
+                        .collection
+                        .fields
+                        .iter()
+                        .map(|f| {
+                            let fb = f.borrow();
+                            (
+                                fb.name.clone(),
+                                fb.title.clone(),
+                                fb.category.clone(),
+                                fb.field_type.to_int(),
+                                fb.flags,
+                                fb.allowed.join(";"),
+                            )
+                        })
+                        .collect();
+                    self.dialog = Dialog::Fields;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Lend Current Entry…").clicked() {
+                    if let Some(id) = self.current_entry {
+                        self.dialog = Dialog::LendEntry(id);
+                    }
+                    ui.close();
+                }
+                if ui.button("Return Current Entry").clicked() {
+                    if let Some(id) = self.current_entry {
+                        self.return_entry(id);
+                    }
+                    ui.close();
+                }
+                if ui.button("Borrowers…").clicked() {
+                    self.dialog = Dialog::Borrowers;
+                    ui.close();
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.button("About").clicked() {
+                    self.dialog = Dialog::About;
+                    ui.close();
+                }
+            });
+
+            // quick-search field
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::RIGHT), |ui| {
+                let mut q = self.filter_text.clone();
+                ui.add(egui::TextEdit::singleline(&mut q).hint_text("Find… (Ctrl-F)"));
+                if q != self.filter_text {
+                    self.filter_text = q;
+                }
+                if ui.button("×").clicked() {
+                    self.filter_text.clear();
+                }
+            });
+        });
+    }
+
+    fn draw_groups(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Groups");
+        ui.separator();
+        // choose the grouping field
+        let groupable: Vec<String> = self
+            .doc
+            .collection
+            .fields
+            .iter()
+            .filter(|f| f.borrow().allows_grouped())
+            .map(|f| f.borrow().name.clone())
+            .collect();
+        ui.horizontal(|ui| {
+            ui.label("Group by:");
+            egui::ComboBox::from_id_salt("groupfield")
+                .selected_text(if self.group_field.is_empty() {
+                    "—".to_string()
+                } else {
+                    self.group_field.clone()
+                })
+                .show_ui(ui, |ui| {
+                    for name in groupable {
+                        ui.selectable_value(&mut self.group_field, name.clone(), name);
+                    }
+                });
+        });
+        ui.separator();
+
+        if self.group_field.is_empty() {
+            ui.label(format!("All Entries ({})", self.doc.entry_count()));
+            return;
+        }
+
+        let groups = self.doc.collection.group_by_field(&self.group_field);
+        let total = self.doc.entry_count();
+        ui.collapsing(format!("All Entries ({})", total), |ui| {
+            ui.label("…");
+        });
+        for (gname, entries) in groups {
+            let header = format!("{} ({})", gname, entries.len());
+            ui.collapsing(header, |ui| {
+                for e in &entries {
+                    let title = e.borrow().field("title");
+                    if ui.selectable_label(false, title).clicked() {
+                        self.current_entry = Some(e.borrow().id);
+                    }
+                }
+            });
+        }
+    }
+
+    fn draw_entries(&mut self, ui: &mut egui::Ui) {
+        if self.doc.collection.entries.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.heading("No entries");
+                    ui.label("Create one from Collection → New Entry…");
+                })
+            });
+            return;
+        }
+        // which columns to show: title + up to 3 more
+        let names: Vec<String> = self.doc.collection.field_names();
+        let extra: Vec<String> = names
+            .iter()
+            .filter(|n| **n != "title" && n != &"cdate" && n != &"mdate" && n != &"loaned")
+            .cloned()
+            .take(3)
+            .collect();
+
+        let list = self.sorted_visible();
+        egui::ScrollArea::vertical().show_rows(
+            ui,
+            ui.text_style_height(&egui::TextStyle::Body),
+            list.len(),
+            |ui, range| {
+                egui::Grid::new("entries")
+                    .striped(true)
+                    .num_columns(extra.len() + 1)
+                    .show(ui, |ui| {
+                        // header
+                        if ui.selectable_label(false, "Title").clicked() {
+                            self.sort_col = "title".into();
+                            self.sort_asc = if self.sort_col == "title" {
+                                !self.sort_asc
+                            } else {
+                                true
+                            };
+                        }
+                        for c in &extra {
+                            if ui.selectable_label(false, c.as_str()).clicked() {
+                                self.sort_col = c.clone();
+                                self.sort_asc = !self.sort_asc;
+                            }
+                        }
+                        ui.end_row();
+                        for e in &list[range] {
+                            let id = e.borrow().id;
+                            let selected = self.selected.contains(&id);
+                            let title = e.borrow().field("title");
+                            if ui.selectable_label(selected, title).clicked() {
+                                self.current_entry = Some(id);
+                                if selected {
+                                    self.selected.remove(&id);
+                                } else {
+                                    self.selected.insert(id);
+                                }
+                            }
+                            for c in &extra {
+                                ui.label(e.borrow().field(c));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            },
+        );
+        // keyboard: delete
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !self.selected.is_empty() {
+            self.dialog = Dialog::ConfirmDelete;
+        }
+    }
+
+    fn draw_details(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Details");
+        ui.separator();
+        let id = match self.current_entry {
+            Some(id) => id,
+            None => {
+                ui.label("Select an entry to see its details.");
+                return;
+            }
+        };
+        let e = match self.doc.collection.entries.iter().find(|e| e.borrow().id == id) {
+            Some(e) => e.clone(),
+            None => {
+                ui.label("Entry no longer exists.");
+                return;
+            }
+        };
+        // cover image if the collection has an image field
+        let img_field = self
+            .doc
+            .collection
+            .fields
+            .iter()
+            .find(|f| f.borrow().field_type == FieldType::Image)
+            .map(|f| f.borrow().name.clone());
+        if let Some(fname) = img_field {
+            let image_id = e.borrow().field(&fname);
+            if !image_id.is_empty() {
+                if let Some(tex) = self.cover_texture(ui.ctx(), &image_id) {
+                    let size = tex.size_vec2();
+                    let scale = (140.0 / size.x).min(1.0);
+                    ui.image(egui::load::SizedTexture::new(tex.id(), size * scale));
+                } else {
+                    ui.label("(image not available)");
+                }
+            }
+        }
+        for f in &self.doc.collection.fields {
+            let fb = f.borrow();
+            if fb.field_type == FieldType::Image || fb.name == "cdate" || fb.name == "mdate" {
+                continue;
+            }
+            let value = e.borrow().formatted_field(&fb);
+            if value.is_empty() {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
+                ui.label(value);
+            });
+        }
+        let (cdate, mdate) = {
+            let eb = e.borrow();
+            (eb.cdate.clone(), eb.mdate.clone())
+        };
+        if let Some(c) = cdate {
+            ui.label(format!("Created: {}", c));
+        }
+        if let Some(m) = mdate {
+            ui.label(format!("Modified: {}", m));
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Edit…").clicked() {
+                self.begin_edit(id);
+            }
+            if ui.button("Lend…").clicked() {
+                self.dialog = Dialog::LendEntry(id);
+            }
+            if ui.button("Return").clicked() {
+                self.return_entry(id);
+            }
+        });
+    }
+
+    /// Open the entry editor for an id (0 = new).
+    pub fn begin_edit(&mut self, id: crate::data::entry::EntryId) {
+        self.edit_id = id;
+        self.edit_buf = if id == 0 {
+            Vec::new()
+        } else {
+            let e = self
+                .doc
+                .collection
+                .entries
+                .iter()
+                .find(|e| e.borrow().id == id);
+            match e {
+                Some(e) => self
+                    .doc
+                    .collection
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let fb = f.borrow();
+                        (fb.name.clone(), e.borrow().field(&fb.name))
+                    })
+                    .collect(),
+                None => Vec::new(),
+            }
+        };
+        self.dialog = Dialog::EditEntry(id);
+    }
+
+    fn draw_dialogs(&mut self, ctx: &egui::Context) {
+        match self.dialog.clone() {
+            Dialog::None => {}
+            Dialog::NewCollection => self.dialog_new_collection(ctx),
+            Dialog::About => self.dialog_about(ctx),
+            Dialog::ConfirmDelete => self.dialog_confirm_delete(ctx),
+            Dialog::EditEntry(id) => self.dialog_edit_entry(ctx, id),
+            Dialog::LendEntry(id) => self.dialog_lend(ctx, id),
+            Dialog::Borrowers => self.dialog_borrowers(ctx),
+            Dialog::Fields => self.dialog_fields(ctx),
+        }
+    }
+
+    fn dialog_new_collection(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut create: Option<CollectionType> = None;
+        egui::Window::new("New Collection")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Choose a collection type:");
+                ui.spacing();
+                for t in [
+                    CollectionType::Book,
+                    CollectionType::Video,
+                    CollectionType::Album,
+                    CollectionType::Bibtex,
+                    CollectionType::ComicBook,
+                    CollectionType::Wine,
+                    CollectionType::Coin,
+                    CollectionType::Stamp,
+                    CollectionType::Card,
+                    CollectionType::Game,
+                    CollectionType::File,
+                    CollectionType::BoardGame,
+                ] {
+                    ui.horizontal(|ui| {
+                        if ui.button(t.title()).clicked() {
+                            create = Some(t);
+                        }
+                    });
+                }
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+        if let Some(t) = create {
+            self.new_collection(t);
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_about(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("About Tellico+")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if let Some(logo) = self.logo() {
+                    let size = logo.size_vec2();
+                    let scale = (80.0 / size.x).min(1.0);
+                    ui.image(egui::load::SizedTexture::new(logo.id(), size * scale));
+                }
+                ui.heading("Tellico+");
+                ui.label("Collection management software, free and simple.");
+                ui.label("Rust + egui port of the KDE Tellico application.");
+                ui.separator();
+                ui.label("Version 1.0.0");
+                ui.label("Original: Copyright 2001 Robby Stephenson");
+                ui.label("Rust port: evpix, 2026");
+                ui.separator();
+                ui.label("License: GNU GPL v2 or later");
+                if ui.button("Close").clicked() {
+                    self.dialog = Dialog::None;
+                }
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let n = self.selected.len();
+        let mut do_delete = false;
+        egui::Window::new("Delete entries")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!("Delete {} selected entries?", n));
+                ui.horizontal(|ui| {
+                    if ui.button("Delete").clicked() {
+                        do_delete = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.dialog = Dialog::None;
+                    }
+                });
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+        if do_delete {
+            self.delete_selected();
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_edit_entry(&mut self, ctx: &egui::Context, id: crate::data::entry::EntryId) {
+        let mut open = true;
+        let mut do_save = false;
+        let mut do_delete = false;
+        egui::Window::new(if id == 0 { "New Entry" } else { "Edit Entry" })
+            .open(&mut open)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let field_names: Vec<String> = self.doc.collection.field_names();
+                    for fname in field_names {
+                        // find the field definition
+                        let fdef = match self.doc.collection.field_by_name(&fname) {
+                            Some(f) => f,
+                            None => continue,
+                        };
+                        let fb = fdef.borrow().clone();
+                        if fb.name == "cdate" || fb.name == "mdate" {
+                            continue; // auto-managed
+                        }
+                        // locate the buffer for this field
+                        let idx = self.edit_buf.iter().position(|(n, _)| *n == fname);
+                        let idx = match idx {
+                            Some(i) => i,
+                            None => {
+                                let default = if id == 0 {
+                                    fb.default_value.clone()
+                                } else {
+                                    String::new()
+                                };
+                                self.edit_buf.push((fname.clone(), default));
+                                self.edit_buf.len() - 1
+                            }
+                        };
+                        ui.label(egui::RichText::new(fb.title.clone()).strong());
+                        match fb.field_type {
+                            FieldType::Para => {
+                                ui.text_edit_multiline(&mut self.edit_buf[idx].1);
+                            }
+                            FieldType::Choice => {
+                                let allowed = fb.allowed.clone();
+                                if allowed.is_empty() {
+                                    ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                } else {
+                                    let cur = self.edit_buf[idx].1.clone();
+                                    let sel = allowed.iter().position(|a| *a == cur);
+                                    let mut choice = sel.unwrap_or(0);
+                                    egui::ComboBox::from_id_salt(format!("choice-{}", fname))
+                                        .selected_text(if allowed.is_empty() {
+                                            String::new()
+                                        } else {
+                                            allowed[choice.min(allowed.len() - 1)].clone()
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            for (i, a) in allowed.iter().enumerate() {
+                                                ui.selectable_value(&mut choice, i, a.clone());
+                                            }
+                                        });
+                                    if choice < allowed.len() {
+                                        self.edit_buf[idx].1 = allowed[choice].clone();
+                                    }
+                                }
+                            }
+                            FieldType::Bool => {
+                                let mut b = self.edit_buf[idx].1 == "true";
+                                ui.checkbox(&mut b, "");
+                                self.edit_buf[idx].1 = if b { "true".into() } else { "false".into() };
+                            }
+                            FieldType::Number | FieldType::Rating => {
+                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                if !self.edit_buf[idx].1.chars().all(|c| c.is_ascii_digit()) {
+                                    ui.label("(numbers only)");
+                                }
+                            }
+                            FieldType::Date => {
+                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                ui.label("(yyyy-mm-dd)");
+                            }
+                            FieldType::Image => {
+                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                if ui.button("Pick image…").clicked() {
+                                    if let Some(p) = rfd::FileDialog::new()
+                                        .add_filter(
+                                            "Images",
+                                            &["png", "jpg", "jpeg", "gif", "bmp"],
+                                        )
+                                        .pick_file()
+                                    {
+                                        let image_id =
+                                            format!("img{}", self.doc.images.len() + 1);
+                                        if let Some(img) =
+                                            crate::data::image::Image::from_file(&image_id, &p)
+                                        {
+                                            self.edit_buf[idx].1 = image_id.clone();
+                                            self.doc.images.insert(img);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                            }
+                        }
+                        ui.spacing();
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        do_save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.dialog = Dialog::None;
+                    }
+                    if id != 0 && ui.button("Delete").clicked() {
+                        do_delete = true;
+                    }
+                });
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+        if do_delete {
+            self.selected.clear();
+            self.selected.insert(id);
+            self.delete_selected();
+            self.dialog = Dialog::None;
+        }
+        if do_save {
+            let values = self.edit_buf.clone();
+            if id == 0 {
+                self.add_entry(&values);
+            } else {
+                self.update_entry(id, &values);
+            }
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_lend(&mut self, ctx: &egui::Context, id: i64) {
+        let mut open = true;
+        let mut do_lend = false;
+        egui::Window::new("Lend entry")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let e = self
+                    .doc
+                    .collection
+                    .entries
+                    .iter()
+                    .find(|e| e.borrow().id == id);
+                let title = e.map(|e| e.borrow().field("title")).unwrap_or_default();
+                ui.label(format!("Lend “{}” to:", title));
+                ui.text_edit_singleline(&mut self.lend_borrower);
+                ui.label("Due date (optional, yyyy-mm-dd):");
+                ui.text_edit_singleline(&mut self.lend_due);
+                ui.horizontal(|ui| {
+                    if ui.button("Lend").clicked() {
+                        do_lend = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.dialog = Dialog::None;
+                    }
+                });
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+        if do_lend {
+            self.lend_entry(id, &self.lend_borrower.clone(), &self.lend_due.clone());
+            self.lend_borrower.clear();
+            self.lend_due.clear();
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_borrowers(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Borrowers")
+            .open(&mut open)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                if self.doc.collection.borrowers.is_empty() {
+                    ui.label("No borrowers — lend an entry first.");
+                } else {
+                    egui::Grid::new("borrowers").striped(true).show(ui, |ui| {
+                        ui.strong("Borrower");
+                        ui.strong("Entry");
+                        ui.strong("Loan date");
+                        ui.strong("Due date");
+                        ui.end_row();
+                        for b in &self.doc.collection.borrowers {
+                            for l in &b.loans {
+                                ui.label(&b.name);
+                                let title = self
+                                    .doc
+                                    .collection
+                                    .entries
+                                    .iter()
+                                    .find(|e| e.borrow().id == l.entry_id)
+                                    .map(|e| e.borrow().field("title"))
+                                    .unwrap_or_else(|| format!("#{}", l.entry_id));
+                                ui.label(title);
+                                ui.label(&l.loan_date);
+                                ui.label(if l.due_date.is_empty() {
+                                    "—"
+                                } else {
+                                    &l.due_date
+                                });
+                                ui.end_row();
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                if ui.button("Close").clicked() {
+                    self.dialog = Dialog::None;
+                }
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn dialog_fields(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Collection Fields")
+            .open(&mut open)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label("Field structure of this collection:");
+                ui.separator();
+                egui::Grid::new("fields").striped(true).show(ui, |ui| {
+                    ui.strong("Name");
+                    ui.strong("Title");
+                    ui.strong("Type");
+                    ui.strong("Category");
+                    ui.end_row();
+                    for row in self.field_editor.iter() {
+                        ui.label(&row.0);
+                        ui.label(&row.1);
+                        ui.label(type_name(row.3));
+                        ui.label(&row.2);
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+                ui.label("(Editing field structure is planned — see TODO.md)");
+                if ui.button("Close").clicked() {
+                    self.dialog = Dialog::None;
+                }
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+    }
+}
+
+fn type_name(t: i64) -> String {
+    match crate::data::field::FieldType::from_int(t) {
+        crate::data::field::FieldType::Line => "Line".into(),
+        crate::data::field::FieldType::Para => "Paragraph".into(),
+        crate::data::field::FieldType::Choice => "Choice".into(),
+        crate::data::field::FieldType::Bool => "Yes/No".into(),
+        crate::data::field::FieldType::Number => "Number".into(),
+        crate::data::field::FieldType::Url => "URL".into(),
+        crate::data::field::FieldType::Table2 => "Table".into(),
+        crate::data::field::FieldType::Image => "Image".into(),
+        crate::data::field::FieldType::Date => "Date".into(),
+        crate::data::field::FieldType::Rating => "Rating".into(),
+        crate::data::field::FieldType::Link => "Link".into(),
+        _ => "Line".into(),
+    }
+}
