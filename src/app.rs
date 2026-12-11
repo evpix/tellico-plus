@@ -76,6 +76,8 @@ pub struct TellicoApp {
     logo_texture: Option<egui::TextureHandle>,
     /// cached cover textures by image id
     cover_textures: std::collections::HashMap<String, egui::TextureHandle>,
+    /// embedded icon textures (icons.rs registry)
+    pub icon_cache: crate::icons::IconCache,
     /// recent files
     pub recent_files: Vec<PathBuf>,
     /// entry edit buffer: field name -> value
@@ -147,6 +149,7 @@ impl TellicoApp {
             status: String::from("Welcome to Tellico+ — create or open a collection."),
             logo_texture,
             cover_textures: std::collections::HashMap::new(),
+            icon_cache: crate::icons::IconCache::default(),
             recent_files: Vec::new(),
             edit_buf: Vec::new(),
             table_bufs: Vec::new(),
@@ -626,6 +629,17 @@ impl TellicoApp {
             ) {
                 Ok(coll) => {
                     self.push_undo("Import audio files");
+                    let n = coll.entry_count();
+                    self.doc.collection = coll;
+                    self.doc.dirty = true;
+                    self.pick_default_group_field();
+                    Ok(n)
+                }
+                Err(e) => Err(e),
+            },
+            "CIW (Web of Science)" => match crate::translators::ciw::import_file(path) {
+                Ok(coll) => {
+                    self.push_undo("Import CIW");
                     let n = coll.entry_count();
                     self.doc.collection = coll;
                     self.doc.dirty = true;

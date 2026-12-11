@@ -4,9 +4,11 @@
 //! rustls TLS — no Qt-network), synchronous: the GUI runs a search
 //! from a dialog and collects results.
 
+pub mod boardgamegeek;
 pub mod discogs;
 pub mod musicbrainz;
 pub mod openlibrary;
+pub mod sru;
 pub mod themoviedb;
 
 use std::collections::HashMap;
@@ -77,6 +79,7 @@ pub fn available_fetchers(coll_type: CollectionType) -> Vec<&'static str> {
     match coll_type {
         CollectionType::Book | CollectionType::Bibtex | CollectionType::ComicBook => {
             v.push("OpenLibrary");
+            v.push("LoC SRU");
         }
         CollectionType::Video => {
             v.push("TheMovieDB");
@@ -84,6 +87,9 @@ pub fn available_fetchers(coll_type: CollectionType) -> Vec<&'static str> {
         CollectionType::Album => {
             v.push("MusicBrainz");
             v.push("Discogs");
+        }
+        CollectionType::BoardGame => {
+            v.push("BoardGameGeek");
         }
         _ => {}
     }
@@ -103,6 +109,8 @@ pub fn search(
         "TheMovieDB" => themoviedb::search(request, coll_type),
         "MusicBrainz" => musicbrainz::search(request, coll_type),
         "Discogs" => discogs::search(request, coll_type),
+        "BoardGameGeek" => boardgamegeek::search(request, coll_type),
+        "LoC SRU" => sru::search(request, coll_type),
         _ => Err(format!("unknown source {}", source)),
     }
 }

@@ -370,7 +370,33 @@ impl TellicoApp {
                                 }
                             }
                             for c in &extra {
-                                ui.label(e.borrow().field(c));
+                                // rating columns draw as star icons
+                                // (ratingfieldwidget.cpp)
+                                let is_rating = self
+                                    .doc
+                                    .collection
+                                    .field_by_name(c)
+                                    .map(|f| f.borrow().field_type == FieldType::Rating)
+                                    .unwrap_or(false);
+                                if is_rating {
+                                    let v = e.borrow().field(c);
+                                    let stars: i64 = v.trim().parse().unwrap_or(0);
+                                    if stars > 0 {
+                                        if let Some((tex, size)) = self.icon_cache.texture_sized(
+                                            ui.ctx(),
+                                            &crate::icons::rating_icon(stars),
+                                            12.0,
+                                        ) {
+                                            ui.image((tex.id(), size));
+                                        } else {
+                                            ui.label(v.clone());
+                                        }
+                                    } else {
+                                        ui.label("-");
+                                    }
+                                } else {
+                                    ui.label(e.borrow().field(c));
+                                }
                             }
                             ui.end_row();
                         }
@@ -529,6 +555,15 @@ impl TellicoApp {
                     CollectionType::BoardGame,
                 ] {
                     ui.horizontal(|ui| {
+                        // the embedded type icon (C++ collection icons)
+                        let icon_name =
+                            crate::icons::icon_for_collection(t.to_int());
+                        if let Some((tex, size)) = self
+                            .icon_cache
+                            .texture_sized(ui.ctx(), icon_name, 16.0)
+                        {
+                            ui.image((tex.id(), size));
+                        }
                         if ui.button(t.title()).clicked() {
                             create = Some(t);
                         }
@@ -1132,6 +1167,9 @@ impl TellicoApp {
             .iter()
             .find(|f| f.borrow().field_type == FieldType::Image)
             .map(|f| f.borrow().name.clone());
+        let nocover_name: &'static str = crate::icons::nocover_icon(
+            self.doc.collection.coll_type.to_int(),
+        );
         let tile_w = 96.0;
         let tile_h = 130.0;
         let cols = ((ui.available_width() / (tile_w + 12.0)).floor() as usize).max(1);
@@ -1163,6 +1201,14 @@ impl TellicoApp {
                                     if let Some(tex) = self.cover_texture(ui.ctx(), &cover_id) {
                                         let size = egui::vec2(tile_w, tile_h - 26.0);
                                         ui.image((tex.id(), size));
+                                    } else if let Some((tex, size)) = self
+                                        .icon_cache
+                                        .texture_sized(ui.ctx(), nocover_name, tile_h - 40.0)
+                                    {
+                                        // the embedded "no cover" placeholder
+                                        ui.add_space((tile_h - 40.0 - size.y) / 2.0);
+                                        ui.image((tex.id(), size));
+                                        ui.set_min_height(tile_h - 26.0);
                                     } else {
                                         ui.set_min_height(tile_h - 26.0);
                                     }

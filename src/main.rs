@@ -17,6 +17,7 @@ mod exporters;
 mod fetch;
 mod filter_parser;
 mod merger;
+mod icons;
 mod print;
 mod translators;
 mod ui;
@@ -42,20 +43,18 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// App icon = logo.png from the repository root.
+/// App icon = the embedded icons/32-apps-tellico.png (KDE app icon),
+/// no filesystem lookups: the binary is self-contained.
 fn load_icon() -> egui::IconData {
-    for p in ["logo.png", "/usr/share/tellico-plus/logo.png"] {
-        if let Ok(data) = std::fs::read(p) {
-            if let Ok(img) = image::load_from_memory(&data) {
-                let rgba = img.to_rgba8();
-                let (w, h) = (rgba.width(), rgba.height());
-                return egui::IconData {
-                    rgba: rgba.into_raw(),
-                    width: w,
-                    height: h,
-                };
-            }
-        }
+    let data: &[u8] = include_bytes!("../icons/32-apps-tellico.png");
+    if let Ok(img) = image::load_from_memory(data) {
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width(), rgba.height());
+        return egui::IconData {
+            rgba: rgba.into_raw(),
+            width: w,
+            height: h,
+        };
     }
     egui::IconData::default()
 }

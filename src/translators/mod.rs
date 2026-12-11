@@ -7,6 +7,7 @@ pub mod audiofile;
 pub mod bibtex_import;
 pub mod bibtex_export;
 pub mod bibtexml;
+pub mod ciw;
 pub mod csv_import;
 pub mod html;
 pub mod onix;

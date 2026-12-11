@@ -161,6 +161,26 @@
       musicbrainz.rs, fetch/discogs.rs.
 - [x] Тесты: 69.
 
+## Этап 9 — встроенные иконки и новые источники (сделано)
+
+- [x] Иконки из репозитория icons/ вшиты в бинарник (include_bytes!,
+      47 иконок: типы коллекций, nocover-заглушки, звёзды рейтинга
+      stars1–10, иконки источников, person/checkmark/cite) —
+      src/icons.rs; иконка окна = icons/32-apps-tellico.png без
+      чтения с диска.
+- [x] GUI использует иконки: nocover-заглушка в icon view по типу
+      коллекции, звёзды рейтинга в таблице записей, иконки типов в
+      диалоге New Collection, иконка источника в диалоге Fetch.
+- [x] Fetch BoardGameGeek (публичный XMLAPI2 без ключа: search +
+      thing, designer/artist/publisher/category/mechanic, рейтинг)
+      для настольных игр — fetch/boardgamegeek.rs.
+- [x] Fetch LoC SRU (z3950.loc.gov, SRU 1.1 + MODS: title/namePart/
+      publisher/dateIssued/identifier) для книг — fetch/sru.rs.
+- [x] Импортёр CIW (Web of Science: FN/VR-записи, теги TI/AU/SO/PY/
+      VL/BP/AB/DE/DO, мультистрочные авторы) — translators/ciw.rs,
+      пункт в диалоге импорта.
+- [x] Тесты: 83.
+
 ## Оставшийся backlog
 
 - [ ] Локализация i18n (po-файлы).
@@ -169,8 +189,9 @@
 - [ ] Полный btparse-совместимый разбор .bib (вложенные конкатенации
       макросов в значениях, @proceedings-специфика).
 - [ ] Barcode-сканирование (v4l) — платформозависимо.
-- [ ] Остальные fetch-источники (~50: Amazon, IGDB, Goodreads,
-      z39.50, ComicVine…) и импортёры (PDF, CIW, Collectorz, AMC…).
+- [ ] Остальные fetch-источники (~48: Amazon, IGDB, Goodreads,
+      ComicVine, Anime/Manga-источники…) и импортёры (PDF, Collectorz,
+      AMC, GCstar…). Key-источники требуют персональных ключей.
 - [ ] DBus-интерфейс, KNS newstuff, обновление записей (entryupdater),
       экспорт Alexandria.
 - [ ] Поля зависимостей (derived) и расширенное редактирование

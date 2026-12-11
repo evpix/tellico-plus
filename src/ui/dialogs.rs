@@ -45,6 +45,20 @@ impl TellicoApp {
                             egui::RichText::new("no source for this collection type").small(),
                         );
                     } else {
+                        // the embedded source icon (C++ fetcher icons)
+                        let lower = self.fetch_source.to_lowercase();
+                        let icon_name: &str = match lower.as_str() {
+                            s if s.contains("musicbrainz") => "sru",
+                            s if s.contains("discogs") => "discogs",
+                            s if s.contains("moviedb") || s.contains("tmdb") => "tellico",
+                            _ => "tellico",
+                        };
+                        if let Some((tex, size)) = self
+                            .icon_cache
+                            .texture_sized(ui.ctx(), icon_name, 14.0)
+                        {
+                            ui.image((tex.id(), size));
+                        }
                         if self.fetch_source.is_empty() {
                             self.fetch_source = sources[0].to_string();
                         }
@@ -377,7 +391,15 @@ impl TellicoApp {
         egui::Window::new("Import")
             .open(&mut open)
             .show(ctx, |ui| {
-                let mut formats = vec!["Tellico", "CSV", "Bibtex", "RIS"];
+                let mut formats = vec![
+                    "Tellico",
+                    "CSV",
+                    "Bibtex",
+                    "RIS",
+                    "CIW (Web of Science)",
+                    "Alexandria (library dir)",
+                    "Audio files (MP3 dir)",
+                ];
                 if !formats.contains(&self.import_format.as_str()) {
                     self.import_format = formats[0].to_string();
                 }
@@ -395,6 +417,7 @@ impl TellicoApp {
                     "CSV" => ("CSV", vec!["csv"]),
                     "Bibtex" => ("Bibtex", vec!["bib", "txt"]),
                     "RIS" => ("RIS", vec!["ris", "txt"]),
+                    "CIW (Web of Science)" => ("CIW", vec!["ciw", "txt"]),
                     _ => ("All files", vec![]),
                 };
                 let needs_dir = matches!(
