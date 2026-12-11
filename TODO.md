@@ -132,19 +132,49 @@
 - [x] Диалоги импорта/экспорта со выбором формата.
 - [x] Тесты: 52 (было 12).
 
+## Этап 8 — печать, ONIX, редакторы (сделано)
+
+- [x] Печать → PDF: собственный писатель PDF 1.4 в src/print.rs (A4,
+      Helvetica/WinAnsi, разбивка на страницы, группированный отчёт как
+      tellico-printing.xsl) + диалог Print в меню View.
+- [x] ONIX-экспорт: натуральный порт xslt/tellico2onix.xsl (ONIX 2.1:
+      Header/SentDate, Product/Contributor, MediaFile, Amazon-ссылка)
+      + zip-архив с onix.xml и обложками — translators/onix.rs.
+- [x] Редактор полей коллекции (CollectionFieldsDialog): правка
+      заголовка/категории/allowed-значений/колонок таблиц, удаление
+      полей, перемещение вверх/вниз, диалог добавления поля
+      (name/title/type/category/default) — ui/mod.rs.
+- [x] Поля Table/Table2 и Link в редакторе записей: табличный виджет
+      (ячейки через «::», строки через U+2028) и url::title —
+      TableFieldWidget/LinkFieldWidget.
+- [x] Icon view (entryiconview): сетка обложек с выделением и
+      переключателем представлений в меню View.
+- [x] Импортёры: Alexandria (.yaml библиотеки, авторы-списки,
+      edition→binding, isbn-fixup, обложки) и аудиофайлов (свой
+      читатель ID3v1 + ID3v2.3/2.4 тегов вместо TagLib: TIT2/TPE1/
+      TALB/TPE2/TYER/TCON/TRCK/COMM, жанры, длительность по MPEG-
+      заголовку, группировка в альбомы) — translators/alexandria.rs,
+      translators/audiofile.rs.
+- [x] Fetch MusicBrainz (ws/2 release search, artist-credit, Cover
+      Art Archive) и Discogs (database/search, tracklist из деталей
+      релиза) для альбомов; ключи API в настройках — fetch/
+      musicbrainz.rs, fetch/discogs.rs.
+- [x] Тесты: 69.
+
 ## Оставшийся backlog
 
 - [ ] Локализация i18n (po-файлы).
-- [ ] Печать (printhandler) и PDF-экспорт.
-- [ ] ONIX-экспорт (нужен XSLT-процессор), XSLT-импорт внешних шаблонов.
-- [ ] Полный редактор структуры полей (CollectionFieldsDialog — пока
-      только просмотр).
-- [ ] Поле Table/Table2 и Link-поля в GUI (редактор упрощён — текстовый).
-- [ ] Icon view (entryiconview) — пока только список.
+- [ ] XSLT-импорт внешних шаблонов (нужен XSLT-процессор — сейчас
+      HTML/ONIX/PDF генерируются нативно без XSLT).
+- [ ] Полный btparse-совместимый разбор .bib (вложенные конкатенации
+      макросов в значениях, @proceedings-специфика).
 - [ ] Barcode-сканирование (v4l) — платформозависимо.
-- [ ] Остальные импортёры (Alexandria, Audiofile, PDF, delimited …) и
-      fetch-источники (~55: Amazon, Discogs, IGDB, MusicBrainz, z39.50…).
-- [ ] DBus-интерфейс, KNS newstuff, обновление записей (entryupdater).
+- [ ] Остальные fetch-источники (~50: Amazon, IGDB, Goodreads,
+      z39.50, ComicVine…) и импортёры (PDF, CIW, Collectorz, AMC…).
+- [ ] DBus-интерфейс, KNS newstuff, обновление записей (entryupdater),
+      экспорт Alexandria.
+- [ ] Поля зависимостей (derived) и расширенное редактирование
+      Choice-полей с мультивыбором.
 - [ ] Скрипты сборки AppImage/flatpak под Rust.
 
 ## Что уже работает (этапы 0–5)

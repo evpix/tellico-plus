@@ -30,6 +30,10 @@ pub enum Dialog {
     Borrowers,
     /// collection fields viewer
     Fields,
+    /// add a new field (AddFieldDialog)
+    AddField,
+    /// print preview (PDF export)
+    Print,
     /// fetch dialog (internet search)
     Fetch,
     /// filter dialog (saved filters / quick filter builder)
@@ -76,6 +80,8 @@ pub struct TellicoApp {
     pub recent_files: Vec<PathBuf>,
     /// entry edit buffer: field name -> value
     pub edit_buf: Vec<(String, String)>,
+    /// table cell edit buffers (field-row-col -> text)
+    pub table_bufs: Vec<(String, String)>,
     /// edit id (0 = new)
     pub edit_id: EntryId,
     /// lend buffer: borrower name
@@ -83,6 +89,14 @@ pub struct TellicoApp {
     pub lend_due: String,
     /// fields viewer rows: (name, title, category, type, flags, allowed)
     pub field_editor: Vec<(String, String, String, i64, u64, String)>,
+    /// add-field dialog buffer: (name, title, type int, category,
+    /// allowed, default)
+    pub new_field_name: Option<(String, String, i64, String, String, String)>,
+    /// view mode: false = table, true = icon grid (entryiconview)
+    pub view_icons: bool,
+    /// print options from the print dialog
+    pub print_grouped: bool,
+    pub print_headers: bool,
     /// sort column and direction
     pub sort_col: String,
     pub sort_asc: bool,
@@ -135,10 +149,15 @@ impl TellicoApp {
             cover_textures: std::collections::HashMap::new(),
             recent_files: Vec::new(),
             edit_buf: Vec::new(),
+            table_bufs: Vec::new(),
             edit_id: 0,
             lend_borrower: String::new(),
             lend_due: String::new(),
             field_editor: Vec::new(),
+            new_field_name: None,
+            view_icons: false,
+            print_grouped: true,
+            print_headers: true,
             sort_col: "title".into(),
             sort_asc: true,
             fetch_source: String::new(),
@@ -580,6 +599,41 @@ impl TellicoApp {
                     self.replace_with_bibtex(coll, Vec::new(), String::new());
                     Ok(n)
                 }),
+            "Alexandria (library dir)" => match crate::translators::alexandria::import_alexandria(path) {
+                Ok((coll, images)) => {
+                    self.push_undo("Import Alexandria library");
+                    let n = coll.entry_count();
+                    self.doc.collection = coll;
+                    for img in images.iter() {
+                        let id = img.id.clone();
+                        self.doc.images.insert(crate::data::image::Image {
+                            id: id,
+                            format: img.format.clone(),
+                            width: img.width,
+                            height: img.height,
+                            data: img.data.clone(),
+                        });
+                    }
+                    self.doc.dirty = true;
+                    self.pick_default_group_field();
+                    Ok(n)
+                }
+                Err(e) => Err(e),
+            },
+            "Audio files (MP3 dir)" => match crate::translators::audiofile::import_audio_files(
+                path,
+                &crate::translators::audiofile::AudioOptions::default(),
+            ) {
+                Ok(coll) => {
+                    self.push_undo("Import audio files");
+                    let n = coll.entry_count();
+                    self.doc.collection = coll;
+                    self.doc.dirty = true;
+                    self.pick_default_group_field();
+                    Ok(n)
+                }
+                Err(e) => Err(e),
+            },
             "Tellico" => {
                 self.open_file(path);
                 Ok(0)

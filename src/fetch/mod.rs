@@ -4,6 +4,8 @@
 //! rustls TLS — no Qt-network), synchronous: the GUI runs a search
 //! from a dialog and collects results.
 
+pub mod discogs;
+pub mod musicbrainz;
 pub mod openlibrary;
 pub mod themoviedb;
 
@@ -79,6 +81,10 @@ pub fn available_fetchers(coll_type: CollectionType) -> Vec<&'static str> {
         CollectionType::Video => {
             v.push("TheMovieDB");
         }
+        CollectionType::Album => {
+            v.push("MusicBrainz");
+            v.push("Discogs");
+        }
         _ => {}
     }
     v
@@ -95,6 +101,8 @@ pub fn search(
     match source {
         "OpenLibrary" => openlibrary::search(request, coll_type),
         "TheMovieDB" => themoviedb::search(request, coll_type),
+        "MusicBrainz" => musicbrainz::search(request, coll_type),
+        "Discogs" => discogs::search(request, coll_type),
         _ => Err(format!("unknown source {}", source)),
     }
 }

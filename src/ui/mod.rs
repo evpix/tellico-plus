@@ -89,6 +89,24 @@ impl TellicoApp {
                         .send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
+            ui.menu_button("View", |ui| {
+                if ui
+                    .selectable_label(self.view_icons, "Icon view (covers)")
+                    .clicked()
+                {
+                    self.view_icons = !self.view_icons;
+                    ui.close();
+                }
+                if ui.selectable_label(!self.view_icons, "Table view").clicked() {
+                    self.view_icons = false;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Print Preview (PDF)…").clicked() {
+                    self.dialog = Dialog::Print;
+                    ui.close();
+                }
+            });
             ui.menu_button("Edit", |ui| {
                 if ui.button("Undo").clicked() {
                     self.undo();
@@ -300,6 +318,10 @@ impl TellicoApp {
             });
             return;
         }
+        if self.view_icons {
+            self.draw_icon_view(ui);
+            return;
+        }
         // which columns to show: title + up to 3 more
         let names: Vec<String> = self.doc.collection.field_names();
         let extra: Vec<String> = names
@@ -439,6 +461,7 @@ impl TellicoApp {
     /// Open the entry editor for an id (0 = new).
     pub fn begin_edit(&mut self, id: crate::data::entry::EntryId) {
         self.edit_id = id;
+        self.table_bufs.clear();
         self.edit_buf = if id == 0 {
             Vec::new()
         } else {
@@ -475,6 +498,8 @@ impl TellicoApp {
             Dialog::LendEntry(id) => self.dialog_lend(ctx, id),
             Dialog::Borrowers => self.dialog_borrowers(ctx),
             Dialog::Fields => self.dialog_fields(ctx),
+            Dialog::AddField => self.dialog_add_field(ctx),
+            Dialog::Print => self.dialog_print(ctx),
             // the extra dialogs (fetch, filter, report, export, import,
             // merge, settings) are drawn by dialogs.rs
             _ => {}
@@ -672,6 +697,82 @@ impl TellicoApp {
                                     }
                                 }
                             }
+                            FieldType::Table | FieldType::Table2 => {
+                                // mini table editor like TableFieldWidget:
+                                // cells separated by "::", rows by U+2028;
+                                // the column count from the "columns" property
+                                let cols = fb
+                                    .property("columns")
+                                    .and_then(|c| c.parse::<usize>().ok())
+                                    .map(|c| c.clamp(1, 10))
+                                    .unwrap_or(1);
+                                let rows: Vec<Vec<String>> = self.edit_buf[idx]
+                                    .1
+                                    .split('\u{2028}')
+                                    .map(|row| {
+                                        let mut cells: Vec<String> =
+                                            row.split("::").map(|s| s.to_string()).collect();
+                                        cells.resize(cols, String::new());
+                                        cells
+                                    })
+                                    .collect();
+                                ui.label(format!("Table ({} columns; cells separated by ::)", cols));
+                                let mut new_rows: Vec<String> = Vec::new();
+                                for (r, row) in rows.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let mut joined = String::new();
+                                        for (c, cell) in row.iter().take(cols).enumerate() {
+                                            let key = format!("{}-{}-{}", fb.name, r, c);
+                                            let slot = self.table_bufs.iter().position(|(k, _)| *k == key);
+                                            let slot = match slot {
+                                                Some(i) => i,
+                                                None => {
+                                                    self.table_bufs.push((key, cell.clone()));
+                                                    self.table_bufs.len() - 1
+                                                }
+                                            };
+                                            let mut v = self.table_bufs[slot].1.clone();
+                                            ui.text_edit_singleline(&mut v);
+                                            self.table_bufs[slot].1 = v.clone();
+                                            joined.push_str(&v);
+                                            if c + 1 < cols {
+                                                joined.push_str("::");
+                                            }
+                                        }
+                                        new_rows.push(joined);
+                                    });
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("+ row").clicked() {
+                                        // add one empty row of empty cells
+                                        let empty_row = vec![String::new(); cols].join("::");
+                                        let mut val = self.edit_buf[idx].1.clone();
+                                        if !val.is_empty() {
+                                            val.push('\u{2028}');
+                                        }
+                                        val.push_str(&empty_row);
+                                        self.edit_buf[idx].1 = val;
+                                    }
+                                });
+                                self.edit_buf[idx].1 = new_rows.join("\u{2028}");
+                            }
+                            FieldType::Link => {
+                                // link: url::title (LinkFieldWidget)
+                                let parts: Vec<&str> =
+                                    self.edit_buf[idx].1.splitn(2, "::").collect();
+                                let mut url = parts.first().map(|s| s.to_string()).unwrap_or_default();
+                                let mut title = parts.get(1).map(|s| s.to_string()).unwrap_or_default();
+                                ui.horizontal(|ui| {
+                                    ui.text_edit_singleline(&mut url);
+                                    ui.text_edit_singleline(&mut title);
+                                });
+                                self.edit_buf[idx].1 = if title.is_empty() {
+                                    url
+                                } else {
+                                    format!("{}::{}", url, title)
+                                };
+                                ui.label("(url :: title)");
+                            }
                             _ => {
                                 ui.text_edit_singleline(&mut self.edit_buf[idx].1);
                             }
@@ -798,36 +899,349 @@ impl TellicoApp {
     }
 
     fn dialog_fields(&mut self, ctx: &egui::Context) {
+        // CollectionFieldsDialog port: edit titles/categories/allowed
+        // values, add/delete fields, reorder. Field names and types
+        // stay fixed (matching fields with data already stored).
         let mut open = true;
+        let mut do_add = false;
+        let mut do_delete: Option<usize> = None;
+        let mut do_up: Option<usize> = None;
+        let mut do_down: Option<usize> = None;
+        let mut do_apply = false;
         egui::Window::new("Collection Fields")
             .open(&mut open)
-            .default_width(420.0)
+            .default_width(560.0)
             .show(ctx, |ui| {
                 ui.label("Field structure of this collection:");
                 ui.separator();
-                egui::Grid::new("fields").striped(true).show(ui, |ui| {
-                    ui.strong("Name");
-                    ui.strong("Title");
-                    ui.strong("Type");
-                    ui.strong("Category");
-                    ui.end_row();
-                    for row in self.field_editor.iter() {
-                        ui.label(&row.0);
-                        ui.label(&row.1);
-                        ui.label(type_name(row.3));
-                        ui.label(&row.2);
-                        ui.end_row();
+                let field_count = self.doc.collection.fields.len();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for i in 0..field_count {
+                        let fname = self.doc.collection.fields[i].borrow().name.clone();
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(fname.clone()).strong());
+                            ui.separator();
+                            // edit title
+                            let fdef = self.doc.collection.fields[i].clone();
+                            let mut fb = fdef.borrow().clone();
+                            ui.label("Title:");
+                            ui.text_edit_singleline(&mut fb.title);
+                            ui.label("Category:");
+                            ui.text_edit_singleline(&mut fb.category);
+                            // allowed values for choice fields
+                            if fb.field_type == FieldType::Choice {
+                                ui.label("Values:");
+                                let mut allowed = fb.allowed.join("; ");
+                                ui.text_edit_singleline(&mut allowed);
+                                fb.allowed = allowed
+                                    .split(';')
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .collect();
+                            }
+                            if fb.field_type == FieldType::Table || fb.field_type == FieldType::Table2 {
+                                let mut cols = fb.property("columns").cloned().unwrap_or_default();
+                                ui.label("Cols:");
+                                ui.text_edit_singleline(&mut cols);
+                                if cols.chars().all(|c| c.is_ascii_digit()) && !cols.is_empty() {
+                                    fb.set_property("columns", &cols);
+                                }
+                            }
+                            // write back
+                            *self.doc.collection.fields[i].borrow_mut() = fb;
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("−").clicked() {
+                                    do_delete = Some(i);
+                                }
+                                if i > 0 && ui.button("↑").clicked() {
+                                    do_up = Some(i);
+                                }
+                                if i + 1 < field_count && ui.button("↓").clicked() {
+                                    do_down = Some(i);
+                                }
+                            });
+                        });
+                        ui.separator();
                     }
                 });
+                ui.horizontal(|ui| {
+                    if ui.button("+ Add field…").clicked() {
+                        do_add = true;
+                    }
+                    if ui.button("Apply").clicked() {
+                        do_apply = true;
+                    }
+                });
+            });
+        if !open {
+            self.dialog = Dialog::None;
+        }
+        if let Some(i) = do_delete {
+            // like the C++ removeField: refuse to remove mandatory fields
+            let name = self.doc.collection.fields[i].borrow().name.clone();
+            if ["title", "cdate", "mdate"].contains(&name.as_str()) {
+                self.status = format!("Field '{}' can't be removed.", name);
+            } else {
+                self.doc.collection.fields.remove(i);
+                self.doc.dirty = true;
+                self.status = format!("Field '{}' removed.", name);
+            }
+        }
+        if let Some(i) = do_up {
+            if i > 0 {
+                self.doc.collection.fields.swap(i, i - 1);
+                self.doc.dirty = true;
+            }
+        }
+        if let Some(i) = do_down {
+            if i + 1 < self.doc.collection.fields.len() {
+                self.doc.collection.fields.swap(i, i + 1);
+                self.doc.dirty = true;
+            }
+        }
+        if do_add {
+            self.dialog = Dialog::AddField;
+        }
+        if do_apply {
+            self.doc.dirty = true;
+            self.status = "Field structure updated.".into();
+        }
+    }
+
+    /// AddField dialog (like the C++ AddFieldDialog): name/title/type/
+    /// category/allowed/default, then insert into the collection.
+    fn dialog_add_field(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut do_create = false;
+        if self.new_field_name.is_none() {
+            self.new_field_name = Some((
+                String::new(),
+                "New Field".into(),
+                1, // Line
+                "General".into(),
+                String::new(),
+                String::new(),
+            ));
+        }
+        let buf = self.new_field_name.clone().unwrap();
+        let (mut name, mut title, mut ftype, mut category, mut allowed, mut default_v) = buf;
+        egui::Window::new("Add Field")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::Grid::new("add-field").striped(true).show(ui, |ui| {
+                    ui.label("Name:");
+                    ui.text_edit_singleline(&mut name);
+                    ui.end_row();
+                    ui.label("Title:");
+                    ui.text_edit_singleline(&mut title);
+                    ui.end_row();
+                    ui.label("Type:");
+                    let types: [(&str, i64); 10] = [
+                        ("Line", 1),
+                        ("Paragraph", 2),
+                        ("Choice", 3),
+                        ("Yes/No", 4),
+                        ("Number", 6),
+                        ("URL", 7),
+                        ("Table", 9),
+                        ("Image", 10),
+                        ("Date", 12),
+                        ("Rating", 14),
+                    ];
+                    let cur = types.iter().position(|(_, v)| *v == ftype).unwrap_or(0);
+                    let mut sel = cur;
+                    egui::ComboBox::from_id_salt("new-field-type")
+                        .selected_text(types[sel.min(types.len() - 1)].0)
+                        .show_ui(ui, |ui| {
+                            for (i, (t, _)) in types.iter().enumerate() {
+                                ui.selectable_value(&mut sel, i, *t);
+                            }
+                        });
+                    ftype = types[sel].1;
+                    ui.end_row();
+                    ui.label("Category:");
+                    ui.text_edit_singleline(&mut category);
+                    ui.end_row();
+                    ui.label("Allowed values (choice/rating):");
+                    ui.text_edit_singleline(&mut allowed);
+                    ui.end_row();
+                    ui.label("Default value:");
+                    ui.text_edit_singleline(&mut default_v);
+                    ui.end_row();
+                });
                 ui.separator();
-                ui.label("(Editing field structure is planned — see TODO.md)");
-                if ui.button("Close").clicked() {
+                ui.horizontal(|ui| {
+                    if ui.button("Add").clicked() {
+                        do_create = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.dialog = Dialog::Fields;
+                    }
+                });
+            });
+        if !open {
+            self.new_field_name = None;
+            self.dialog = Dialog::Fields;
+        }
+        if do_create {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                self.status = "Field name can't be empty.".into();
+            } else if self.doc.collection.field_by_name(&name).is_some() {
+                self.status = format!("A field named '{}' already exists.", name);
+            } else {
+                let mut f = crate::data::field::Field::new(
+                    &name,
+                    if title.trim().is_empty() { &name } else { title.trim() },
+                );
+                f.category = if category.trim().is_empty() {
+                    "General".into()
+                } else {
+                    category.trim().to_string()
+                };
+                f.field_type = crate::data::field::FieldType::from_int(ftype);
+                f.allowed = allowed
+                    .split(';')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                f.default_value = default_v.trim().to_string();
+                if f.field_type == crate::data::field::FieldType::Table {
+                    f.set_property("columns", "2");
+                }
+                self.doc.collection.add_field(f);
+                self.doc.dirty = true;
+                self.status = format!("Field '{}' added.", name);
+                self.new_field_name = None;
+                self.dialog = Dialog::Fields;
+            }
+        } else {
+            self.new_field_name = Some((name, title, ftype, category, allowed, default_v));
+        }
+    }
+
+    /// Icon view — port of entryiconview.cpp: a grid of cover
+    /// thumbnails with the title under each, click to select.
+    fn draw_icon_view(&mut self, ui: &mut egui::Ui) {
+        let list = self.sorted_visible();
+        // find the image field
+        let img_field = self
+            .doc
+            .collection
+            .fields
+            .iter()
+            .find(|f| f.borrow().field_type == FieldType::Image)
+            .map(|f| f.borrow().name.clone());
+        let tile_w = 96.0;
+        let tile_h = 130.0;
+        let cols = ((ui.available_width() / (tile_w + 12.0)).floor() as usize).max(1);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (chunk_idx, chunk) in list.chunks(cols).enumerate() {
+                ui.horizontal(|ui| {
+                    for e in chunk {
+                        let eb = e.borrow().clone();
+                        let id = eb.id;
+                        let selected = self.selected.contains(&id);
+                        let title = eb.field("title");
+                        let cover_id = img_field
+                            .as_ref()
+                            .map(|f| eb.field(f))
+                            .unwrap_or_default();
+                        ui.vertical(|ui| {
+                            let frame = egui::Frame::default()
+                                .fill(if selected {
+                                    egui::Color32::from_rgb(54, 105, 170)
+                                } else {
+                                    egui::Color32::from_gray(40)
+                                })
+                                .corner_radius(4.0)
+                                .inner_margin(egui::Margin::same(4));
+                            let resp = frame
+                                .show(ui, |ui| {
+                                    ui.set_min_size(egui::vec2(tile_w, tile_h - 22.0));
+                                    // cover image via the shared texture helper
+                                    if let Some(tex) = self.cover_texture(ui.ctx(), &cover_id) {
+                                        let size = egui::vec2(tile_w, tile_h - 26.0);
+                                        ui.image((tex.id(), size));
+                                    } else {
+                                        ui.set_min_height(tile_h - 26.0);
+                                    }
+                                })
+                                .response;
+                            if resp.clicked() {
+                                self.selected.clear();
+                                self.selected.insert(id);
+                                self.current_entry = Some(id);
+                            }
+                            ui.label(
+                                egui::RichText::new(if title.len() > 18 {
+                                    format!("{}…", &title[..17])
+                                } else {
+                                    title.clone()
+                                })
+                                .small(),
+                            );
+                            let _ = chunk_idx;
+                        });
+                    }
+                });
+            }
+        });
+    }
+
+    /// Print preview dialog (printhandler.cpp): choose grouped and
+    /// column headers, export to PDF.
+    fn dialog_print(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut do_pdf = false;
+        egui::Window::new("Print")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("Print the collection as a PDF report:");
+                ui.separator();
+                ui.checkbox(&mut self.print_grouped, "Grouped by the first groupable field");
+                ui.checkbox(&mut self.print_headers, "Print field headers");
+                ui.separator();
+                if ui.button("Save as PDF…").clicked() {
+                    do_pdf = true;
+                }
+                if ui.button("Cancel").clicked() {
                     self.dialog = Dialog::None;
                 }
             });
         if !open {
             self.dialog = Dialog::None;
         }
+        if do_pdf {
+            let path = rfd::FileDialog::new()
+                .set_title("Print to PDF")
+                .add_filter("PDF", &["pdf"])
+                .save_file();
+            if let Some(p) = path {
+                match crate::print::export_pdf(
+                    &self.doc,
+                    &p,
+                    self.print_grouped,
+                    self.print_headers,
+                ) {
+                    Ok(n) => self.status = format!("Printed {} pages to {}.", n, p.display()),
+                    Err(e) => self.status = format!("Print failed: {}", e),
+                }
+            }
+            self.dialog = Dialog::None;
+        }
+    }
+}
+
+fn load_rgba(img: &crate::data::image::Image) -> Vec<egui::Color32> {
+    if let Ok(d) = image::load_from_memory(&img.data) {
+        let rgba = d.to_rgba8();
+        rgba.into_raw()
+            .chunks(4)
+            .map(|p| egui::Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]))
+            .collect()
+    } else {
+        Vec::new()
     }
 }
 

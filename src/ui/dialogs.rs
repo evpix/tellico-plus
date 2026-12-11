@@ -397,7 +397,20 @@ impl TellicoApp {
                     "RIS" => ("RIS", vec!["ris", "txt"]),
                     _ => ("All files", vec![]),
                 };
-                if ui.button("Choose File…").clicked() {
+                let needs_dir = matches!(
+                    self.import_format.as_str(),
+                    "Alexandria (library dir)" | "Audio files (MP3 dir)"
+                );
+                if needs_dir {
+                    if ui.button("Choose Directory…").clicked() {
+                        if let Some(d) = rfd::FileDialog::new()
+                            .set_title("Import directory")
+                            .pick_folder()
+                        {
+                            picked = Some(d);
+                        }
+                    }
+                } else if ui.button("Choose File…").clicked() {
                     picked = rfd::FileDialog::new()
                         .set_title("Import file")
                         .add_filter(filter_name.0, &filter_name.1)
@@ -457,6 +470,8 @@ impl TellicoApp {
         if self.settings_buf.is_empty() {
             self.settings_buf = vec![
                 ("tmdb_token".to_string(), crate::config::get("tmdb_token")),
+                ("musicbrainz_token".to_string(), crate::config::get("musicbrainz_token")),
+                ("discogs_token".to_string(), crate::config::get("discogs_token")),
                 ("quote_style".to_string(), crate::config::get("quote_style")),
                 (
                     "bibtex_expand_macros".to_string(),

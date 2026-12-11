@@ -11,6 +11,8 @@ use std::sync::{Mutex, OnceLock};
 pub fn defaults() -> HashMap<String, String> {
     [
         ("tmdb_token", ""),
+        ("musicbrainz_token", ""),
+        ("discogs_token", ""),
         ("fetch_auto_add", "false"),
         ("quote_style", "braces"),
         ("bibtex_expand_macros", "false"),
