@@ -183,6 +183,21 @@ impl Collection {
         }
     }
 
+    /// A copy with the same fields/filters/borrowers but empty entries —
+    /// used by importers that build entries into a fresh list.
+    pub fn clone_shallow(&self) -> Collection {
+        let mut c = Collection::new(self.coll_type);
+        c.title = self.title.clone();
+        c.entry_title = self.entry_title.clone();
+        c.fields = self.fields.clone();
+        c.next_id = 1;
+        c.bibtex_preamble = self.bibtex_preamble.clone();
+        c.macros = self.macros.clone();
+        c.borrowers = self.borrowers.clone();
+        c.filters = self.filters.clone();
+        c
+    }
+
     /// Group entries by the values of a field, like Collection::groupByField.
     /// Returns sorted group names and entries per group.
     pub fn group_by_field(&self, field_name: &str) -> Vec<(String, Vec<Rc<RefCell<Entry>>>)> {

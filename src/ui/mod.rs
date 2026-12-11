@@ -2,6 +2,8 @@
 //! Main window UI — port of src/mainwindow + detailedlistview +
 //! groupview + entryview on egui.
 
+pub mod dialogs;
+
 use eframe::egui;
 
 use crate::app::{Dialog, TellicoApp};
@@ -32,6 +34,7 @@ impl TellicoApp {
         });
         // modal dialogs on top
         self.draw_dialogs(ctx);
+        self.draw_extra_dialogs(ctx);
     }
 
     fn draw_menu(&mut self, ui: &mut egui::Ui) {
@@ -68,18 +71,16 @@ impl TellicoApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Import CSV…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("CSV", &["csv"])
-                        .pick_file()
-                    {
-                        let n = crate::exporters::csv::import_csv(self, &p);
-                        self.status = format!("Imported {} entries from {}.", n, p.display());
-                    }
+                if ui.button("Import…").clicked() {
+                    self.dialog = Dialog::Import;
                     ui.close();
                 }
-                if ui.button("Export CSV…").clicked() {
-                    self.export_csv();
+                if ui.button("Export…").clicked() {
+                    if self.doc.entry_count() == 0 {
+                        self.status = "Nothing to export — the collection is empty.".into();
+                    } else {
+                        self.dialog = Dialog::Export;
+                    }
                     ui.close();
                 }
                 ui.separator();
@@ -114,6 +115,22 @@ impl TellicoApp {
                     }
                     ui.close();
                 }
+                if ui.button("Merge Selected…").clicked() {
+                    if self.selected.len() >= 2 {
+                        self.dialog = Dialog::Merge;
+                    } else {
+                        self.status = "Select at least two entries to merge.".into();
+                    }
+                    ui.close();
+                }
+                if ui.button("Cite Selected (\\cite)").clicked() {
+                    if !self.selected.is_empty() {
+                        self.cite_selected();
+                    } else {
+                        self.status = "Select entries to cite.".into();
+                    }
+                    ui.close();
+                }
             });
             ui.menu_button("Collection", |ui| {
                 if ui.button("New Entry…").clicked() {
@@ -124,6 +141,36 @@ impl TellicoApp {
                     if let Some(id) = self.current_entry {
                         self.begin_edit(id);
                     }
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Internet Search…").clicked() {
+                    self.fetch_results.clear();
+                    self.fetch_selected.clear();
+                    self.fetch_error.clear();
+                    self.dialog = Dialog::Fetch;
+                    ui.close();
+                }
+                if ui.button("Filter…").clicked() {
+                    if self.filter_rules.is_empty() {
+                        self.filter_rules
+                            .push((String::new(), "contains".into(), String::new()));
+                    }
+                    self.dialog = Dialog::Filter;
+                    ui.close();
+                }
+                if ui.button("Chart Report…").clicked() {
+                    if self.report_field.is_empty() {
+                        self.report_field = self
+                            .doc
+                            .collection
+                            .fields
+                            .iter()
+                            .find(|f| f.borrow().allows_grouped())
+                            .map(|f| f.borrow().name.clone())
+                            .unwrap_or_default();
+                    }
+                    self.dialog = Dialog::Report;
                     ui.close();
                 }
                 ui.separator();
@@ -167,6 +214,11 @@ impl TellicoApp {
                 }
             });
             ui.menu_button("Help", |ui| {
+                if ui.button("Settings…").clicked() {
+                    self.settings_buf.clear();
+                    self.dialog = Dialog::Settings;
+                    ui.close();
+                }
                 if ui.button("About").clicked() {
                     self.dialog = Dialog::About;
                     ui.close();
@@ -423,6 +475,9 @@ impl TellicoApp {
             Dialog::LendEntry(id) => self.dialog_lend(ctx, id),
             Dialog::Borrowers => self.dialog_borrowers(ctx),
             Dialog::Fields => self.dialog_fields(ctx),
+            // the extra dialogs (fetch, filter, report, export, import,
+            // merge, settings) are drawn by dialogs.rs
+            _ => {}
         }
     }
 

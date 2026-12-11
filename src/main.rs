@@ -7,11 +7,19 @@
 
 mod app;
 mod app_frame;
+mod charts;
+mod cite;
 mod collections;
+mod config;
 mod data;
 mod data_tests;
 mod exporters;
+mod fetch;
+mod filter_parser;
+mod merger;
+mod translators;
 mod ui;
+mod utils;
 mod xml;
 
 use eframe::egui;

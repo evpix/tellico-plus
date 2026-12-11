@@ -95,22 +95,57 @@
 - [x] Group view ↔ flat view переключение.
 - [x] Мультивыделение записей с пакетным удалением.
 
-## Этап 6 — fetch-источники (незакончено, backlog)
+## Этап 6 — fetch-источники (частично сделано)
 
-- [ ] Каркас `fetch/` (Executor, Result, Config).
-- [ ] Первые источники: TheMovieDB, Discogs, IGDB, OpenLibrary
-      (в оригинале — десятки; переносятся по мере возможности).
-- [ ] API-ключи в настройках (без KConfig → JSON-конфиг).
+- [x] Каркас `fetch/` (FetchKey/Request/Result, HTTP через ureq/rustls).
+- [x] OpenLibrary (query.json, авторы, обложки) — src/fetch/openlibrary.rs.
+- [x] TheMovieDB (поиск фильмов/персоналий, постеры) — src/fetch/themoviedb.rs.
+- [x] Диалог поиска (меню Collection → Internet Search…) с выбором
+      источника/ключа, чекбоксами результатов, добавлением в коллекцию.
+- [x] API-ключи в настройках (JSON-конфиг ~/.config/tellico-plus).
+- [ ] Остальные ~55 источников оригинала (Amazon, Discogs, IGDB, MusicBrainz,
+      z39.50 и т.д.) — переносить по мере надобности.
 
 ## Этап 7 — прочее (backlog)
 
-- [ ] Полный перевод i18n (локализация интерфейса, po-файлы).
-- [ ] Диаграммы/отчёты (charts), печать, экспорт HTML/PDF/Bibtex/BibTeXml/
-      CSV-расширенный, ONIX и др. импортёры/экспортёры.
-- [ ] Модификация полей коллекции (CollectionFieldsDialog).
-- [ ] Barcode-сканирование (v4l) — платформозависимо, отложено.
-- [ ] Полное покрытие тестами (cargo test) на data-слой.
-- [ ] Скрипты сборки для AppImage/flatpak обновить под Rust.
+## Этап 7 — прочее (сделано в этой итерации)
+
+- [x] Bibtex импорт/экспорт (парсер вместо btparse, макросы, преамбулы,
+      ключи, crossref, стили кавычек) — src/translators/bibtex_*.
+- [x] Bibtexml экспорт (authorlist/editorlist/keywords) — bibtexml.rs.
+- [x] RIS импорт (tag/type maps, страничные SP/EP) — ris.rs.
+- [x] CSV-импорт с маппингом заголовков (title/name) — csv_import.rs.
+- [x] HTML и Text экспортёры — html.rs, text.rs.
+- [x] Расширенный быстрый фильтр (field=value, regexp-правила) —
+      filter_parser.rs + диалог фильтров.
+- [x] Диаграммы-отчёты (Group Summary / Collection Size / Year
+      Distribution) — charts.rs + окно отчётов с egui-барами.
+- [x] Cite (\cite{...} в буфер обмена и LyX-pipe) — cite.rs.
+- [x] Merge записей (заполнение пустых полей + объединение
+      мульти-полей) — merger.rs.
+- [x] Утилиты: ISBN-валидатор с полными таблицами Международного
+      ISBN-агентства (1805+49 диапазонов), UPC-контрольная сумма, LCCN
+      formalize, bibtexhandler (ключи, таблица трансляции LaTeX↔UTF-8,
+      80 символов) — src/utils/.
+- [x] Конфиг JSON (~/.config/tellico-plus) вместо KConfig + диалог
+      настроек — config.rs.
+- [x] Диалоги импорта/экспорта со выбором формата.
+- [x] Тесты: 52 (было 12).
+
+## Оставшийся backlog
+
+- [ ] Локализация i18n (po-файлы).
+- [ ] Печать (printhandler) и PDF-экспорт.
+- [ ] ONIX-экспорт (нужен XSLT-процессор), XSLT-импорт внешних шаблонов.
+- [ ] Полный редактор структуры полей (CollectionFieldsDialog — пока
+      только просмотр).
+- [ ] Поле Table/Table2 и Link-поля в GUI (редактор упрощён — текстовый).
+- [ ] Icon view (entryiconview) — пока только список.
+- [ ] Barcode-сканирование (v4l) — платформозависимо.
+- [ ] Остальные импортёры (Alexandria, Audiofile, PDF, delimited …) и
+      fetch-источники (~55: Amazon, Discogs, IGDB, MusicBrainz, z39.50…).
+- [ ] DBus-интерфейс, KNS newstuff, обновление записей (entryupdater).
+- [ ] Скрипты сборки AppImage/flatpak под Rust.
 
 ## Что уже работает (этапы 0–5)
 

@@ -503,13 +503,29 @@ fn album_fields(c: &mut Collection) {
 
 fn bibtex_fields(c: &mut Collection) {
     use crate::data::field::FieldFormatType as F;
-    // port of bibtexcollection.cpp default fields
-    c.add_field(line(
+    // port of bibtexcollection.cpp default fields, including the
+    // bibtex-name property on each field (used by import/export).
+    // helper: a line field with a bibtex name
+    fn bf(name: &str, title: &str, category: &str, flags: u64, fmt: F, bibtex: &str) -> Field {
+        let mut f = line(name, title, category, flags, fmt);
+        f.set_property("bibtex", bibtex);
+        f
+    }
+    fn bnum(name: &str, title: &str, category: &str, bibtex: &str) -> Field {
+        let mut f = ft(name, title, FieldType::Number);
+        f.category = category.into();
+        f.flags = ALLOW_GROUPED;
+        f.format = F::None;
+        f.set_property("bibtex", bibtex);
+        f
+    }
+    c.add_field(bf(
         "title",
         "Title",
         "General",
         ALLOW_COMPLETION | ALLOW_GROUPED,
         F::Title,
+        "title",
     ));
     let mut entry_type = ft("entry-type", "Entry Type", FieldType::Choice);
     entry_type.category = "General".into();
@@ -535,72 +551,131 @@ fn bibtex_fields(c: &mut Collection) {
     .collect();
     entry_type.flags = ALLOW_GROUPED;
     entry_type.format = F::None;
+    entry_type.set_property("bibtex", "entry-type");
     c.add_field(entry_type);
-    c.add_field(line(
+    c.add_field(bf(
         "author",
         "Author",
         "General",
         ALLOW_COMPLETION | ALLOW_MULTIPLE | ALLOW_GROUPED,
         F::Name,
+        "author",
     ));
-    c.add_field(line("bibtex-key", "Bibtex Key", "General", ALLOW_GROUPED, F::None));
-    c.add_field(line("booktitle", "Book Title", "General", ALLOW_GROUPED, F::Title));
-    c.add_field(line(
+    c.add_field(bf(
+        "bibtex-key",
+        "Bibtex Key",
+        "General",
+        ALLOW_GROUPED,
+        F::None,
+        "key",
+    ));
+    c.add_field(bf(
+        "booktitle",
+        "Book Title",
+        "General",
+        ALLOW_GROUPED,
+        F::Title,
+        "booktitle",
+    ));
+    c.add_field(bf(
         "editor",
         "Editor",
         "General",
         ALLOW_COMPLETION | ALLOW_MULTIPLE | ALLOW_GROUPED,
         F::Name,
+        "editor",
     ));
-    c.add_field(line(
+    c.add_field(bf(
         "organization",
         "Organization",
         "General",
         ALLOW_GROUPED,
         F::Plain,
+        "organization",
     ));
-    c.add_field(line("publisher", "Publisher", "Publishing", ALLOW_GROUPED, F::Plain));
-    c.add_field(line("address", "Address", "Publishing", 0, F::None));
-    c.add_field(line("edition", "Edition", "Publishing", ALLOW_COMPLETION, F::None));
-    c.add_field(line("pages", "Pages", "Publishing", 0, F::None));
-    let mut year = ft("year", "Year", FieldType::Number);
-    year.category = "Publishing".into();
-    year.flags = ALLOW_GROUPED;
-    c.add_field(year);
+    c.add_field(bf(
+        "publisher",
+        "Publisher",
+        "Publishing",
+        ALLOW_GROUPED,
+        F::Plain,
+        "publisher",
+    ));
+    c.add_field(bf("address", "Address", "Publishing", 0, F::None, "address"));
+    c.add_field(bf(
+        "edition",
+        "Edition",
+        "Publishing",
+        ALLOW_COMPLETION,
+        F::None,
+        "edition",
+    ));
+    let mut pages = bf("pages", "Pages", "Publishing", 0, F::None, "pages");
+    pages.set_property("bibtex-separator", "pages");
+    c.add_field(pages);
+    c.add_field(bnum("year", "Year", "Publishing", "year"));
     let mut isbn = ft("isbn", "ISBN#", FieldType::Line);
     isbn.category = "Publishing".into();
+    isbn.set_property("bibtex", "isbn");
     c.add_field(isbn);
-    let journal = line("journal", "Journal", "Publishing", ALLOW_GROUPED, F::Plain);
-    c.add_field(journal);
-    let mut number = ft("number", "Number", FieldType::Number);
-    number.category = "Publishing".into();
-    c.add_field(number);
-    c.add_field(line("month", "Month", "Publishing", 0, F::None));
-    c.add_field(line("howpublished", "How Published", "Publishing", 0, F::None));
+    c.add_field(bf(
+        "journal",
+        "Journal",
+        "Publishing",
+        ALLOW_GROUPED,
+        F::Plain,
+        "journal",
+    ));
+    c.add_field(bnum("number", "Number", "Publishing", "number"));
+    c.add_field(bf("month", "Month", "Publishing", 0, F::None, "month"));
+    c.add_field(bf(
+        "howpublished",
+        "How Published",
+        "Publishing",
+        0,
+        F::None,
+        "howpublished",
+    ));
     let mut chapter = ft("chapter", "Chapter", FieldType::Number);
     chapter.category = "Miscellaneous".into();
+    chapter.set_property("bibtex", "chapter");
     c.add_field(chapter);
-    let series = line("series", "Series", "Miscellaneous", ALLOW_GROUPED, F::Title);
-    c.add_field(series);
-    let mut volume = ft("volume", "Volume", FieldType::Number);
-    volume.category = "Miscellaneous".into();
-    c.add_field(volume);
-    c.add_field(line("crossref", "Cross-Reference", "Miscellaneous", 0, F::None));
-    c.add_field(line(
+    c.add_field(bf(
+        "series",
+        "Series",
+        "Miscellaneous",
+        ALLOW_GROUPED,
+        F::Title,
+        "series",
+    ));
+    c.add_field(bnum("volume", "Volume", "Miscellaneous", "volume"));
+    c.add_field(bf(
+        "crossref",
+        "Cross-Reference",
+        "Miscellaneous",
+        0,
+        F::None,
+        "crossref",
+    ));
+    c.add_field(bf(
         "keyword",
         "Keywords",
         "General",
         ALLOW_COMPLETION | ALLOW_MULTIPLE | ALLOW_GROUPED,
         F::None,
+        "keywords",
     ));
     let mut url = ft("url", "URL", FieldType::Url);
     url.category = "Miscellaneous".into();
+    url.set_property("bibtex", "url");
     c.add_field(url);
     let mut abstract_f = ft("abstract", "Abstract", FieldType::Para);
     abstract_f.category = "Abstract".into();
+    abstract_f.set_property("bibtex", "abstract");
     c.add_field(abstract_f);
     let mut note = ft("note", "Notes", FieldType::Para);
     note.category = "Notes".into();
+    note.set_property("bibtex", "note");
     c.add_field(note);
     default_fields(c);
 }

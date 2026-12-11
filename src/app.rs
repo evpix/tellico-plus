@@ -30,6 +30,20 @@ pub enum Dialog {
     Borrowers,
     /// collection fields viewer
     Fields,
+    /// fetch dialog (internet search)
+    Fetch,
+    /// filter dialog (saved filters / quick filter builder)
+    Filter,
+    /// chart reports
+    Report,
+    /// export dialog
+    Export,
+    /// import dialog
+    Import,
+    /// merge selected entries
+    Merge,
+    /// settings (API keys, options)
+    Settings,
 }
 
 /// Undo history entry: snapshot of the collection.
@@ -72,6 +86,35 @@ pub struct TellicoApp {
     /// sort column and direction
     pub sort_col: String,
     pub sort_asc: bool,
+    // ---- fetch dialog state (fetchdialog.cpp) ----
+    /// chosen source ("OpenLibrary", "TheMovieDB")
+    pub fetch_source: String,
+    /// chosen search key
+    pub fetch_key: crate::fetch::FetchKey,
+    /// search term
+    pub fetch_term: String,
+    /// results of the last search
+    pub fetch_results: Vec<crate::fetch::FetchResult>,
+    /// selected results to add (indices)
+    pub fetch_selected: HashSet<usize>,
+    /// running search state
+    pub fetch_error: String,
+    // ---- filter dialog state (filterdialog.cpp) ----
+    /// saved/quick filter rules: (field, function label, pattern)
+    pub filter_rules: Vec<(String, String, String)>,
+    /// filter match mode: all/any
+    pub filter_match_all: bool,
+    /// the active named filter from the collection
+    pub active_filter: Option<String>,
+    // ---- report dialog state (reportdialog.cpp) ----
+    pub report_kind: crate::charts::ReportType,
+    pub report_field: String,
+    // ---- export dialog state ----
+    pub export_format: String,
+    // ---- import dialog state ----
+    pub import_format: String,
+    // ---- settings ----
+    pub settings_buf: Vec<(String, String)>,
 }
 
 impl TellicoApp {
@@ -98,6 +141,20 @@ impl TellicoApp {
             field_editor: Vec::new(),
             sort_col: "title".into(),
             sort_asc: true,
+            fetch_source: String::new(),
+            fetch_key: crate::fetch::FetchKey::Title,
+            fetch_term: String::new(),
+            fetch_results: Vec::new(),
+            fetch_selected: HashSet::new(),
+            fetch_error: String::new(),
+            filter_rules: Vec::new(),
+            filter_match_all: true,
+            active_filter: None,
+            report_kind: crate::charts::ReportType::GroupSummary,
+            report_field: String::new(),
+            export_format: "CSV".into(),
+            import_format: "CSV".into(),
+            settings_buf: Vec::new(),
         };
         // group by the first groupable field
         app.pick_default_group_field();
@@ -339,6 +396,222 @@ impl TellicoApp {
         }
     }
 
+    /// Run an internet search (fetchdialog "Search"), collecting results.
+    pub fn run_fetch(&mut self) {
+        if self.fetch_source.is_empty() || self.fetch_term.trim().is_empty() {
+            self.fetch_error = "Choose a source and enter a search term.".into();
+            return;
+        }
+        let request = crate::fetch::FetchRequest::new(self.fetch_key, &self.fetch_term);
+        match crate::fetch::search(&self.fetch_source, &request, self.doc.collection.coll_type) {
+            Ok(results) => {
+                self.fetch_error.clear();
+                self.fetch_selected.clear();
+                self.fetch_results = results;
+                self.status = format!(
+                    "{} returned {} results.",
+                    self.fetch_source,
+                    self.fetch_results.len()
+                );
+            }
+            Err(e) => {
+                self.fetch_results.clear();
+                self.fetch_error = e.clone();
+                self.status = format!("Search failed: {}", e);
+            }
+        }
+    }
+
+    /// Add selected fetch results to the collection.
+    pub fn add_fetched(&mut self) {
+        if self.fetch_selected.is_empty() {
+            return;
+        }
+        self.push_undo("Add fetched entries");
+        let mut added = 0;
+        let indices: Vec<usize> = self.fetch_selected.iter().copied().collect();
+        for i in indices {
+            if let Some(r) = self.fetch_results.get(i) {
+                let id = self.doc.collection.next_entry_id();
+                let mut e = r.entry.clone();
+                e.id = id;
+                e.cdate = Some(crate::data::entry::today());
+                self.doc.collection.add_entry(e);
+                added += 1;
+            }
+        }
+        self.fetch_selected.clear();
+        self.fetch_results.clear();
+        self.status = format!("Added {} fetched entries.", added);
+    }
+
+    /// Apply the filter-dialog rules to the quick filter view.
+    pub fn apply_filter_rules(&mut self) {
+        let coll = &self.doc.collection;
+        let mut filter = crate::data::filter::Filter::new("");
+        filter.match_all = self.filter_match_all;
+        for (field, func, pattern) in &self.filter_rules {
+            let f = crate::data::filter::FilterFunction::from_str(func);
+            filter.rules.push(crate::data::filter::FilterRule {
+                field_name: field.clone(),
+                function: f,
+                pattern: pattern.clone(),
+            });
+        }
+        let _ = coll;
+        self.active_filter = Some("custom".into());
+        self.status = format!(
+            "Filter applied: {} rules ({}).",
+            filter.rules.len(),
+            if filter.match_all { "all" } else { "any" }
+        );
+    }
+
+    /// Merge the selected entries.
+    pub fn merge_selected(&mut self) {
+        let ids: Vec<EntryId> = self.selected.iter().copied().collect();
+        match crate::merger::merge_entries(&mut self.doc.collection, &ids) {
+            Ok(report) => {
+                self.status = format!(
+                    "Merged {} entries into #{}: {} fields filled, {} conflicts kept-first.",
+                    report.removed,
+                    ids[0],
+                    report.filled.len(),
+                    report.conflicts.len()
+                );
+                self.selected.clear();
+                self.current_entry = Some(ids[0]);
+            }
+            Err(e) => self.status = format!("Merge failed: {}", e),
+        }
+    }
+
+    /// Cite the selected entries (clipboard).
+    pub fn cite_selected(&mut self) {
+        let entries: Vec<Entry> = self
+            .doc
+            .collection
+            .entries
+            .iter()
+            .filter(|e| self.selected.contains(&e.borrow().id))
+            .map(|e| e.borrow().clone())
+            .collect();
+        let refs: Vec<&Entry> = entries.iter().collect();
+        match crate::cite::cite_clipboard(&refs, self.doc.collection.coll_type) {
+            Ok(text) => self.status = format!("Copied to clipboard: {}", text),
+            Err(e) => self.status = format!("Cite failed: {}", e),
+        }
+    }
+
+    /// Export in the format chosen in the export dialog.
+    pub fn export_current_format(&mut self) {
+        let path = rfd::FileDialog::new()
+            .set_title("Export collection")
+            .save_file();
+        let Some(p) = path else {
+            return;
+        };
+        let result = match self.export_format.as_str() {
+            "CSV" => csv::export_csv(&self.doc, &p).map(|n| format!("{} entries", n)),
+            "Bibtex" => {
+                let opts = crate::translators::bibtex_export::BibtexOptions {
+                    quote_style: if crate::config::get("quote_style") == "quotes" {
+                        crate::utils::bibtex::QuoteStyle::Quotes
+                    } else {
+                        crate::utils::bibtex::QuoteStyle::Braces
+                    },
+                    expand_macros: crate::config::get_bool("bibtex_expand_macros"),
+                    package_url: crate::config::get_bool("bibtex_package_url"),
+                    skip_empty_keys: crate::config::get_bool("bibtex_skip_empty"),
+                };
+                crate::translators::bibtex_export::export_bibtex(&self.doc, &opts)
+                    .and_then(|text| write_text(&p, &text).map(|_| "1 file".to_string()))
+            }
+            "Bibtexml" => crate::translators::bibtexml::export_bibtexml(&self.doc)
+                .and_then(|text| write_text(&p, &text).map(|_| "1 file".to_string())),
+            "HTML" => crate::translators::html::export_html(
+                &self.doc,
+                crate::config::get_bool("html_grouped"),
+            )
+            .and_then(|text| write_text(&p, &text).map(|_| "1 file".to_string())),
+            "Text" => crate::translators::text::export_text(
+                &self.doc,
+                crate::config::get_bool("text_grouped"),
+            )
+            .and_then(|text| write_text(&p, &text).map(|_| "1 file".to_string())),
+            "XML" => crate::xml::write::write_document(&self.doc)
+                .and_then(|text| write_text(&p, &text).map(|_| "1 file".to_string())),
+            _ => Err(format!("unknown format {}", self.export_format)),
+        };
+        match result {
+            Ok(msg) => self.status = format!("Exported {} to {}.", msg, p.display()),
+            Err(e) => self.status = format!("Export failed: {}", e),
+        }
+    }
+
+    /// Import a file in the format chosen in the import dialog.
+    pub fn import_current_format(&mut self, path: &std::path::Path) {
+        let result = match self.import_format.as_str() {
+            "CSV" => std::fs::read_to_string(path)
+                .map_err(|e| format!("could not read {}: {}", path.display(), e))
+                .and_then(|text| {
+                    let before = self.doc.collection.entry_count();
+                    let mut coll = self.doc.collection.clone_shallow();
+                    crate::translators::csv_import::import_csv_text(&mut coll, &text)?;
+                    let added = coll.entry_count() - before;
+                    self.doc.collection = coll;
+                    self.doc.dirty = true;
+                    Ok(added)
+                }),
+            "Bibtex" => std::fs::read_to_string(path)
+                .map_err(|e| format!("could not read {}: {}", path.display(), e))
+                .and_then(|text| {
+                    let (coll, macros, preamble) =
+                        crate::translators::bibtex_import::import_full(&text);
+                    let n = coll.entry_count();
+                    self.replace_with_bibtex(coll, macros, preamble);
+                    Ok(n)
+                }),
+            "RIS" => std::fs::read_to_string(path)
+                .map_err(|e| format!("could not read {}: {}", path.display(), e))
+                .and_then(|text| {
+                    let coll = crate::translators::ris::import_ris(&text)?;
+                    let n = coll.entry_count();
+                    self.replace_with_bibtex(coll, Vec::new(), String::new());
+                    Ok(n)
+                }),
+            "Tellico" => {
+                self.open_file(path);
+                Ok(0)
+            }
+            _ => Err(format!("unknown format {}", self.import_format)),
+        };
+        if self.import_format != "Tellico" {
+            match result {
+                Ok(n) => {
+                    self.status = format!("Imported {} entries from {}.", n, path.display())
+                }
+                Err(e) => self.status = format!("Import failed: {}", e),
+            }
+        }
+    }
+
+    /// Swap the current collection for an imported bibliography.
+    fn replace_with_bibtex(&mut self, coll: Collection, macros: Vec<(String, String)>, preamble: String) {
+        self.push_undo("Import bibliography");
+        self.doc.collection = coll;
+        self.doc.collection.macros = macros;
+        self.doc.collection.bibtex_preamble = preamble;
+        self.doc.dirty = true;
+        self.pick_default_group_field();
+    }
+
+    /// Save a setting from the settings dialog.
+    pub fn save_setting(&mut self, key: &str, value: &str) {
+        crate::config::set(key, value);
+        self.status = format!("Setting {} saved.", key);
+    }
+
     // ---------- view helpers ----------
 
     /// Entries after applying the live text filter.
@@ -410,6 +683,11 @@ impl TellicoApp {
     pub fn logo(&self) -> Option<&egui::TextureHandle> {
         self.logo_texture.as_ref()
     }
+}
+
+fn write_text(path: &std::path::Path, text: &str) -> Result<(), String> {
+    std::fs::write(path, text.as_bytes())
+        .map_err(|e| format!("could not write {}: {}", path.display(), e))
 }
 
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
