@@ -10,22 +10,9 @@ use crate::charts::{compute, ReportType};
 use crate::fetch::FetchKey;
 
 impl TellicoApp {
-    pub fn draw_extra_dialogs(&mut self, ctx: &egui::Context) {
-        match self.dialog.clone() {
-            Dialog::Fetch => self.dialog_fetch(ctx),
-            Dialog::Filter => self.dialog_filter(ctx),
-            Dialog::Report => self.dialog_report(ctx),
-            Dialog::Export => self.dialog_export(ctx),
-            Dialog::Import => self.dialog_import(ctx),
-            Dialog::Merge => self.dialog_merge(ctx),
-            Dialog::Settings => self.dialog_settings(ctx),
-            _ => {}
-        }
-    }
-
     // ---------- Fetch dialog (fetchdialog.cpp) ----------
 
-    fn dialog_fetch(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dialog_fetch(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_search = false;
         let mut do_add = false;
@@ -160,7 +147,7 @@ impl TellicoApp {
                 }
             });
         if !open || do_close {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Fetch);
         }
         if do_search {
             self.run_fetch();
@@ -172,7 +159,7 @@ impl TellicoApp {
 
     // ---------- Filter dialog (filterdialog.cpp) ----------
 
-    fn dialog_filter(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dialog_filter(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_apply = false;
         egui::Window::new("Edit Filter")
@@ -233,22 +220,22 @@ impl TellicoApp {
                         do_apply = true;
                     }
                     if ui.button("Cancel").clicked() {
-                        self.dialog = Dialog::None;
+                        self.close_dialog_now(&Dialog::Filter);
                     }
                 });
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Filter);
         }
         if do_apply {
             self.apply_filter_rules();
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Filter);
         }
     }
 
     // ---------- Report dialog (reportdialog.cpp) ----------
 
-    fn dialog_report(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dialog_report(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_render = false;
         egui::Window::new("Chart Report")
@@ -332,7 +319,7 @@ impl TellicoApp {
                 }
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Report);
         }
         if do_render {
             self.status = format!("Chart rendered: {}", self.report_kind.title());
@@ -341,7 +328,7 @@ impl TellicoApp {
 
     // ---------- Export dialog (exportdialog.cpp) ----------
 
-    fn dialog_export(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dialog_export(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_export = false;
         egui::Window::new("Export Collection")
@@ -375,21 +362,21 @@ impl TellicoApp {
                     do_export = true;
                 }
                 if ui.button("Cancel").clicked() {
-                    self.dialog = Dialog::None;
+                    self.close_dialog_now(&Dialog::Export);
                 }
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Export);
         }
         if do_export {
             self.export_current_format();
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Export);
         }
     }
 
     // ---------- Import dialog (importdialog.cpp) ----------
 
-    fn dialog_import(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dialog_import(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut picked: Option<std::path::PathBuf> = None;
         egui::Window::new("Import")
@@ -445,21 +432,21 @@ impl TellicoApp {
                         .pick_file();
                 }
                 if ui.button("Cancel").clicked() {
-                    self.dialog = Dialog::None;
+                    self.close_dialog_now(&Dialog::Import);
                 }
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Import);
         }
         if let Some(p) = picked {
             self.import_current_format(&p);
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Import);
         }
     }
 
     // ---------- Merge dialog (entrymerger) ----------
 
-    fn dialog_merge(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dialog_merge(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_merge = false;
         egui::Window::new("Merge Entries")
@@ -477,22 +464,22 @@ impl TellicoApp {
                         do_merge = true;
                     }
                     if ui.button("Cancel").clicked() {
-                        self.dialog = Dialog::None;
+                        self.close_dialog_now(&Dialog::Merge);
                     }
                 });
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Merge);
         }
         if do_merge {
             self.merge_selected();
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Merge);
         }
     }
 
     // ---------- Settings (configdialog.cpp) ----------
 
-    fn dialog_settings(&mut self, ctx: &egui::Context) {
+    pub(crate) fn dialog_settings(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_save = false;
         // load current values into the buffer once
@@ -537,12 +524,12 @@ impl TellicoApp {
                         do_save = true;
                     }
                     if ui.button("Cancel").clicked() {
-                        self.dialog = Dialog::None;
+                        self.close_dialog_now(&Dialog::Settings);
                     }
                 });
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Settings);
         }
         if do_save {
             for (k, v) in self.settings_buf.clone() {
@@ -553,7 +540,7 @@ impl TellicoApp {
             }
             self.status = "Settings saved.".into();
             self.settings_buf.clear();
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Settings);
         }
         let _ = saved_key;
     }

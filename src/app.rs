@@ -64,6 +64,25 @@ pub struct TellicoApp {
     pub dialog_extra: Vec<Dialog>,
     /// cascade slot handed to the next dialog window
     pub dialog_slot: usize,
+    /// z-order of the open dialog windows: the LAST one is drawn on
+    /// top; clicking a window's title bar moves it to the top
+    pub dialog_z: Vec<Dialog>,
+    /// id of the dialog the unsaved-changes warning is about
+    pub warn_close: Option<Dialog>,
+    /// snapshot of the collection fields taken when Поля коллекции
+    /// opened (for the unsaved-changes check)
+    pub fields_snapshot: Vec<String>,
+    /// snapshot of the edited entry's buffers taken when the editor
+    /// opened (for the unsaved-changes check)
+    pub edit_snapshot: Vec<(String, String)>,
+    /// after answering the unsaved warning, open a blank new-entry editor
+    pub warn_new_after: bool,
+    /// after answering the unsaved warning, open this dialog
+    pub warn_open_after: Option<Dialog>,
+    /// pending TELLICO_SHOT mode (applied after the window settles)
+    pub shot_mode: String,
+    /// frames drawn (to defer test dialogs until the window is sized)
+    pub frame_count: u32,
     /// entries currently selected in the list (ids)
     pub selected: HashSet<EntryId>,
     /// entry shown in the details pane
@@ -162,6 +181,14 @@ impl TellicoApp {
             dialog: Dialog::None,
             dialog_extra: Vec::new(),
             dialog_slot: 0,
+            dialog_z: Vec::new(),
+            warn_close: None,
+            fields_snapshot: Vec::new(),
+            edit_snapshot: Vec::new(),
+            warn_new_after: false,
+            warn_open_after: None,
+            shot_mode: String::new(),
+            frame_count: 0,
             selected: HashSet::new(),
             current_entry: None,
             filter_text: String::new(),
@@ -236,8 +263,36 @@ impl TellicoApp {
         }
     }
 
+    /// Snapshot the fields structure for the dirty check.
+    pub(crate) fn take_fields_snapshot(&mut self) {
+        self.fields_snapshot = self.fields_signature();
+    }
+
+    /// A comparable signature of the collection fields (name, title,
+    /// category, type, flags, allowed — everything the dialog edits).
+    pub(crate) fn fields_signature(&self) -> Vec<String> {
+        self.doc
+            .collection
+            .fields
+            .iter()
+            .map(|f| {
+                let fb = f.borrow();
+                format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    fb.name,
+                    fb.title,
+                    fb.category,
+                    fb.field_type.to_int(),
+                    fb.flags,
+                    fb.allowed.join(";")
+                )
+            })
+            .collect()
+    }
+
     /// Open the Поля коллекции dialog prefilled (screenshot/test helper).
     pub fn open_fields_dialog(&mut self) {
+        self.take_fields_snapshot();
         self.field_editor = self
             .doc
             .collection

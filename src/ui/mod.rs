@@ -54,6 +54,13 @@ impl TellicoApp {
     /// (egui::Panel) are laid out onto it.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // deferred TELLICO_SHOT dialogs: wait for the main window to
+        // reach its real size (egui clamps new-window default sizes to
+        // the content rect at the moment of creation)
+        self.frame_count += 1;
+        if self.frame_count == 3 {
+            crate::apply_shot_mode(self);
+        }
         // menu bar
         egui::Panel::top("menu").show(ui, |ui| {
             self.draw_menu(ui);
@@ -96,26 +103,250 @@ impl TellicoApp {
         egui::CentralPanel::default().show(ui, |ui| {
             self.draw_entries(ui);
         });
-        // modal dialogs: the additional ones (dialog_extra) are drawn
-        // first (they get the lower cascade slots), then the primary —
-        // several windows open at once, all visible side by side
-        self.draw_dialogs(&ctx);
-        self.draw_extra_dialogs(&ctx);
-        // (the dialogs set self.dialog = None when closing; an extra
-        // that closed drops out of the list here)
-        let mut extras = std::mem::take(&mut self.dialog_extra);
-        self.dialog_extra = extras
-            .iter()
-            .filter(|d| **d != crate::app::Dialog::None)
-            .cloned()
-            .collect::<Vec<_>>();
-        for d in &extras {
-            if *d != crate::app::Dialog::None {
-                self.render_dialog(&ctx, d.clone());
-            }
+        // window manager: every open dialog is drawn in self.dialog_z
+        // order (the last one is on top); clicking a window raises it.
+        // The Поля коллекции and Изменение записи windows can be open
+        // at the same time and be switched between by clicking.
+        self.sync_dialog_z();
+        // draw all windows bottom-to-top in one z-order: editors
+        // (Поля коллекции, Изменение записи) and the extra dialogs
+        // (fetch, filter, report, export, import, merge, settings)
+        // alike; clicking a window raises it
+        let order = self.dialog_z.clone();
+        for d in &order {
+            self.render_dialog(&ctx, d.clone());
         }
+        self.dialog_z.retain(|d| *d != Dialog::None);
         // the link "add link" entry picker (LinkFieldWidget)
         self.dialog_link_picker(&ctx);
+        // unsaved-changes warning on top of everything
+        self.dialog_unsaved_warning(&ctx);
+    }
+
+    /// Open a dialog window through the window manager: if another
+    /// switchable editor (Поля коллекции / Изменение записи) is dirty,
+    /// ask first; otherwise push/raise in the z-order.
+    pub fn open_dialog(&mut self, d: Dialog) {
+        // switching away from a dirty editor asks about unsaved changes
+        let cur = self.dialog_z.last().cloned();
+        if let Some(cur) = cur {
+            if cur != d && self.dialog_is_dirty(&cur) {
+                self.warn_close = Some(cur);
+                self.warn_open_after = Some(d);
+                return;
+            }
+        }
+        if let Dialog::Fields = d {
+            self.take_fields_snapshot();
+        }
+        if let Dialog::EditEntry(id) = d {
+            self.begin_edit(id);
+        }
+        // replace an existing slot (re-open = focus) or push on top
+        self.dialog_z.retain(|x| *x != d);
+        self.dialog_z.push(d);
+    }
+
+    /// Raise a dialog window to the top of the z-order (clicked).
+    pub fn raise_dialog(&mut self, d: &Dialog) {
+        if let Some(pos) = self.dialog_z.iter().position(|x| *x == *d) {
+            let d = self.dialog_z.remove(pos);
+            self.dialog_z.push(d);
+        }
+    }
+
+    /// Keep dialog_z in sync with self.dialog: opening a dialog
+    /// (setting self.dialog, or open_dialog) pushes it onto dialog_z;
+    /// dialog_extra windows merge in as well. Closing sets the slot to
+    /// None (legacy dialogs) — remove it from the z-order then.
+    fn sync_dialog_z(&mut self) {
+        // merge dialog_extra into dialog_z (dedup)
+        for d in std::mem::take(&mut self.dialog_extra) {
+            if d != Dialog::None && !self.dialog_z.contains(&d) {
+                self.dialog_z.push(d);
+            }
+        }
+        let cur = std::mem::replace(&mut self.dialog, Dialog::None);
+        match cur {
+            Dialog::None => {}
+            _ if self.dialog_z.contains(&cur) => {
+                // already open: raise it to the top (re-open = focus)
+                let pos = self.dialog_z.iter().position(|d| *d == cur).unwrap();
+                let d = self.dialog_z.remove(pos);
+                self.dialog_z.push(d);
+            }
+            _ => {
+                self.dialog_z.push(cur);
+            }
+        }
+    }
+
+    /// Close a dialog window (removes it from the z-order) without
+    /// the unsaved-changes check — used by the "Сохранить"/"Отмена"
+    /// buttons and after confirmation.
+    pub fn close_dialog_now(&mut self, d: &Dialog) {
+        self.dialog_z.retain(|x| *x != *d);
+        if self.dialog == *d {
+            self.dialog = Dialog::None;
+        }
+        // reset the editors' scratch state of that window
+        match d {
+            Dialog::Fields => {
+                self.field_sel = None;
+            }
+            Dialog::EditEntry(_) => {
+                self.edit_id = 0;
+                self.edit_buf.clear();
+            }
+            _ => {}
+        }
+    }
+
+    /// Request closing a dialog: if it has unsaved changes, ask first
+    /// (warn_close); otherwise close immediately.
+    pub fn request_close_dialog(&mut self, d: &Dialog) {
+        if self.dialog_is_dirty(d) {
+            self.warn_close = Some(d.clone());
+        } else {
+            self.close_dialog_now(d);
+        }
+    }
+
+    /// Whether the dialog window has unsaved changes (снимок при
+    /// открытии сравнивается с текущим содержимым).
+    pub fn dialog_is_dirty(&self, d: &Dialog) -> bool {
+        match d {
+            Dialog::Fields => self.fields_editor_dirty(),
+            Dialog::EditEntry(id) => self.entry_editor_dirty(*id),
+            _ => false,
+        }
+    }
+
+    /// Поля коллекции: dirty when the fields differ from the snapshot
+    /// taken when the dialog opened.
+    fn fields_editor_dirty(&self) -> bool {
+        if self.dialog_z.iter().all(|d| *d != Dialog::Fields) {
+            return false; // window not open — nothing to warn about
+        }
+        self.fields_signature() != self.fields_snapshot
+    }
+
+    /// Dirty check by entry id (used from do_new where the id is
+    /// captured by the closure context).
+    fn entry_editor_dirty_id(&self, id: crate::data::entry::EntryId) -> bool {
+        self.entry_editor_dirty(id)
+    }
+
+    /// Изменение записи: dirty when any buffer differs from the
+    /// snapshot taken when the editor opened.
+    fn entry_editor_dirty(&self, id: crate::data::entry::EntryId) -> bool {
+        if self.dialog_z.iter().all(|d| *d != Dialog::EditEntry(id)) {
+            return false;
+        }
+        // a new entry (id == 0) is dirty when any field is filled in
+        if id == 0 {
+            return self
+                .edit_buf
+                .iter()
+                .any(|(_, v)| !v.trim().is_empty());
+        }
+        // compare the live buffers with the stored entry
+        self.edit_buf != self.edit_snapshot
+    }
+
+    /// The unsaved-changes warning window (like the C++
+    /// configuredialog/entryeditdialog close prompts).
+    fn dialog_unsaved_warning(&mut self, ctx: &egui::Context) {
+        let warn = match self.warn_close.clone() {
+            Some(d) => d,
+            None => return,
+        };
+        let title = match &warn {
+            Dialog::Fields => "Поля коллекции".to_string(),
+            Dialog::EditEntry(_) => {
+                "Изменение записи".to_string()
+            }
+            _ => "диалог".to_string(),
+        };
+        let mut save_and_close = false;
+        let mut discard_and_close = false;
+        let mut cancel = false;
+        egui::Window::new("Несохранённые изменения")
+            .fixed_pos(egui::Pos2::new(300.0, 300.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Окно «{}» содержит несохранённые изменения.\nСохранить их перед закрытием?",
+                    title
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Сохранить").clicked() {
+                        save_and_close = true;
+                    }
+                    if ui.button("Не сохранять").clicked() {
+                        discard_and_close = true;
+                    }
+                    if ui.button("Отмена").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        let new_after = self.warn_new_after;
+        if save_and_close {
+            self.warn_close = None;
+            // apply the buffers/fields, then close
+            match &warn {
+                Dialog::Fields => {
+                    self.doc.dirty = true;
+                    self.status = "Структура полей обновлена.".into();
+                }
+                Dialog::EditEntry(id) => {
+                    let values = self.edit_buf.clone();
+                    let id = *id;
+                    if id == 0 {
+                        self.add_entry(&values);
+                    } else {
+                        self.update_entry(id, &values);
+                    }
+                }
+                _ => {}
+            }
+            self.close_dialog_now(&warn);
+            if new_after {
+                self.warn_new_after = false;
+                self.begin_edit(0);
+            }
+            if let Some(next) = self.warn_open_after.take() {
+                self.open_dialog(next);
+            }
+        }
+        if discard_and_close {
+            self.warn_close = None;
+            self.close_dialog_now(&warn);
+            // restore the editors' state from the collection so the
+            // buffers do not leak into the next editing session
+            if let Dialog::EditEntry(id) = &warn {
+                self.begin_edit(*id); // re-read from the entry
+                self.close_dialog_now(&Dialog::EditEntry(*id));
+            }
+            if warn == Dialog::Fields {
+                self.field_sel = None;
+            }
+            if new_after {
+                self.warn_new_after = false;
+                self.begin_edit(0);
+            }
+            if let Some(next) = self.warn_open_after.take() {
+                self.open_dialog(next);
+            }
+        }
+        if cancel {
+            self.warn_close = None; // stay in the dialog
+            self.warn_new_after = false;
+            self.warn_open_after = None;
+        }
     }
 
     /// Entry picker for adding an entry link (like the C++
@@ -187,7 +418,7 @@ impl TellicoApp {
 
     fn menu_file(&mut self, ui: &mut egui::Ui) {
         if ui.button("Новая коллекция…").clicked() {
-            self.dialog = Dialog::NewCollection;
+            self.open_dialog(Dialog::NewCollection);
             ui.close();
         }
         if ui.button("Открыть…").clicked() {
@@ -218,20 +449,20 @@ impl TellicoApp {
         }
         ui.separator();
         if ui.button("Импорт…").clicked() {
-            self.dialog = Dialog::Import;
+            self.open_dialog(Dialog::Import);
             ui.close();
         }
         if ui.button("Экспорт…").clicked() {
             if self.doc.entry_count() == 0 {
                 self.status = "Нечего экспортировать — коллекция пуста.".into();
             } else {
-                self.dialog = Dialog::Export;
+                self.open_dialog(Dialog::Export);
             }
             ui.close();
         }
         ui.separator();
         if ui.button("Печать…").clicked() {
-            self.dialog = Dialog::Print;
+            self.open_dialog(Dialog::Print);
             ui.close();
         }
         ui.separator();
@@ -261,13 +492,13 @@ impl TellicoApp {
         ui.separator();
         if ui.button("Удалить выделенные…").clicked() {
             if !self.selected.is_empty() {
-                self.dialog = Dialog::ConfirmDelete;
+                self.open_dialog(Dialog::ConfirmDelete);
             }
             ui.close();
         }
         if ui.button("Объединить выделенные…").clicked() {
             if self.selected.len() >= 2 {
-                self.dialog = Dialog::Merge;
+                self.open_dialog(Dialog::Merge);
             } else {
                 self.status = "Выберите хотя бы две записи для объединения.".into();
             }
@@ -297,7 +528,7 @@ impl TellicoApp {
         }
         ui.separator();
         if ui.button("Предпросмотр печати (PDF)…").clicked() {
-            self.dialog = Dialog::Print;
+            self.open_dialog(Dialog::Print);
             ui.close();
         }
     }
@@ -318,7 +549,7 @@ impl TellicoApp {
             self.fetch_results.clear();
             self.fetch_selected.clear();
             self.fetch_error.clear();
-            self.dialog = Dialog::Fetch;
+            self.open_dialog(Dialog::Fetch);
             ui.close();
         }
         if ui.button("Фильтр…").clicked() {
@@ -326,7 +557,7 @@ impl TellicoApp {
                 self.filter_rules
                     .push((String::new(), "contains".into(), String::new()));
             }
-            self.dialog = Dialog::Filter;
+            self.open_dialog(Dialog::Filter);
             ui.close();
         }
         if ui.button("Отчёт-диаграмма…").clicked() {
@@ -340,7 +571,7 @@ impl TellicoApp {
                     .map(|f| f.borrow().name.clone())
                     .unwrap_or_default();
             }
-            self.dialog = Dialog::Report;
+            self.open_dialog(Dialog::Report);
             ui.close();
         }
         ui.separator();
@@ -362,13 +593,13 @@ impl TellicoApp {
                     )
                 })
                 .collect();
-            self.dialog = Dialog::Fields;
+            self.open_dialog(Dialog::Fields);
             ui.close();
         }
         ui.separator();
         if ui.button("Выдать текущую запись…").clicked() {
             if let Some(id) = self.current_entry {
-                self.dialog = Dialog::LendEntry(id);
+                self.open_dialog(Dialog::LendEntry(id));
             }
             ui.close();
         }
@@ -379,7 +610,7 @@ impl TellicoApp {
             ui.close();
         }
         if ui.button("Должники…").clicked() {
-            self.dialog = Dialog::Borrowers;
+            self.open_dialog(Dialog::Borrowers);
             ui.close();
         }
     }
@@ -387,18 +618,18 @@ impl TellicoApp {
     fn menu_settings(&mut self, ui: &mut egui::Ui) {
         if ui.button("Настроить Tellico…").clicked() {
             self.settings_buf.clear();
-            self.dialog = Dialog::Settings;
+            self.open_dialog(Dialog::Settings);
             ui.close();
         }
     }
 
     fn menu_help(&mut self, ui: &mut egui::Ui) {
         if ui.button("Справка…").clicked() {
-            self.dialog = Dialog::About;
+            self.open_dialog(Dialog::About);
             ui.close();
         }
         if ui.button("О программе Tellico").clicked() {
-            self.dialog = Dialog::About;
+            self.open_dialog(Dialog::About);
             ui.close();
         }
     }
@@ -500,7 +731,7 @@ impl TellicoApp {
         ui.add_space(3.0);
         // apply deferred actions (borrow checker safe)
         if act_new_coll {
-            self.dialog = Dialog::NewCollection;
+            self.open_dialog(Dialog::NewCollection);
         }
         if act_open {
             if let Some(p) = rfd::FileDialog::new()
@@ -514,7 +745,7 @@ impl TellicoApp {
             self.save_file(false);
         }
         if act_print {
-            self.dialog = Dialog::Print;
+            self.open_dialog(Dialog::Print);
         }
         if act_add_entry {
             self.begin_edit(0);
@@ -537,7 +768,7 @@ impl TellicoApp {
                     )
                 })
                 .collect();
-            self.dialog = Dialog::Fields;
+            self.open_dialog(Dialog::Fields);
         }
         if act_report {
             if self.report_field.is_empty() {
@@ -550,14 +781,14 @@ impl TellicoApp {
                     .map(|f| f.borrow().name.clone())
                     .unwrap_or_default();
             }
-            self.dialog = Dialog::Report;
+            self.open_dialog(Dialog::Report);
         }
         if act_filter_dialog {
             if self.filter_rules.is_empty() {
                 self.filter_rules
                     .push((String::new(), "contains".into(), String::new()));
             }
-            self.dialog = Dialog::Filter;
+            self.open_dialog(Dialog::Filter);
         }
     }
 
@@ -826,7 +1057,7 @@ impl TellicoApp {
         });
         // keyboard: delete
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !self.selected.is_empty() {
-            self.dialog = Dialog::ConfirmDelete;
+            self.open_dialog(Dialog::ConfirmDelete);
         }
     }
 
@@ -960,7 +1191,7 @@ impl TellicoApp {
                     self.begin_edit(id);
                 }
                 if ui.button("Выдать…").clicked() {
-                    self.dialog = Dialog::LendEntry(id);
+                    self.open_dialog(Dialog::LendEntry(id));
                 }
                 if ui.button("Вернуть").clicked() {
                     self.return_entry(id);
@@ -1001,16 +1232,18 @@ impl TellicoApp {
                 None => Vec::new(),
             }
         };
-        self.dialog = Dialog::EditEntry(id);
-    }
-
-    fn draw_dialogs(&mut self, ctx: &egui::Context) {
-        let d = self.dialog.clone();
-        self.render_dialog(ctx, d);
+        // snapshot for the unsaved-changes check
+        self.edit_snapshot = self.edit_buf.clone();
+        // make sure the window manager knows about this editor
+        if !self.dialog_z.contains(&Dialog::EditEntry(id)) {
+            self.dialog_z.push(Dialog::EditEntry(id));
+        }
     }
 
     /// Render one dialog by its kind (used for both the primary
     /// self.dialog and the side-by-side dialog_extra windows).
+    /// A dialog that has closed itself (dialog=Dialog::None and no
+    /// longer in dialog_z) is not drawn.
     fn render_dialog(&mut self, ctx: &egui::Context, d: Dialog) {
         match d {
             Dialog::None => {}
@@ -1025,6 +1258,13 @@ impl TellicoApp {
             Dialog::Print => self.dialog_print(ctx),
             // the extra dialogs (fetch, filter, report, export, import,
             // merge, settings) are drawn by dialogs.rs
+            Dialog::Fetch => self.dialog_fetch(ctx),
+            Dialog::Filter => self.dialog_filter(ctx),
+            Dialog::Report => self.dialog_report(ctx),
+            Dialog::Export => self.dialog_export(ctx),
+            Dialog::Import => self.dialog_import(ctx),
+            Dialog::Merge => self.dialog_merge(ctx),
+            Dialog::Settings => self.dialog_settings(ctx),
             _ => {}
         }
     }
@@ -1068,11 +1308,11 @@ impl TellicoApp {
                 }
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::NewCollection);
         }
         if let Some(t) = create {
             self.new_collection(t);
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::NewCollection);
         }
     }
 
@@ -1101,11 +1341,11 @@ impl TellicoApp {
                 );
                 ui.separator();
                 if ui.button("Закрыть").clicked() {
-                    self.dialog = Dialog::None;
+                    self.close_dialog_now(&Dialog::About);
                 }
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::About);
         }
     }
 
@@ -1124,16 +1364,16 @@ impl TellicoApp {
                         do_del = true;
                     }
                     if ui.button("Отмена").clicked() {
-                        self.dialog = Dialog::None;
+                        self.close_dialog_now(&Dialog::ConfirmDelete);
                     }
                 });
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::ConfirmDelete);
         }
         if do_del {
             self.delete_selected();
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::ConfirmDelete);
         }
     }
 
@@ -1162,16 +1402,13 @@ impl TellicoApp {
                         do_lend = true;
                     }
                     if ui.button("Отмена").clicked() {
-                        self.dialog = Dialog::None;
                     }
                 });
             });
         if !open {
-            self.dialog = Dialog::None;
         }
         if do_lend {
             self.lend_entry(id, &self.lend_borrower.clone(), &self.lend_due.clone());
-            self.dialog = Dialog::None;
         }
     }
 
@@ -1230,11 +1467,11 @@ impl TellicoApp {
                 }
                 ui.separator();
                 if ui.button("Закрыть").clicked() {
-                    self.dialog = Dialog::None;
+                    self.close_dialog_now(&Dialog::Borrowers);
                 }
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Borrowers);
         }
     }
 
@@ -1256,11 +1493,11 @@ impl TellicoApp {
                     do_pdf = true;
                 }
                 if ui.button("Отмена").clicked() {
-                    self.dialog = Dialog::None;
+                    self.close_dialog_now(&Dialog::Print);
                 }
             });
         if !open {
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Print);
         }
         if do_pdf {
             let path = rfd::FileDialog::new()
@@ -1274,7 +1511,7 @@ impl TellicoApp {
                     Err(e) => self.status = format!("Печать не удалась: {}", e),
                 }
             }
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::Print);
         }
     }
     fn dialog_edit_entry(&mut self, ctx: &egui::Context, id: crate::data::entry::EntryId) {
@@ -1282,7 +1519,7 @@ impl TellicoApp {
         let mut do_save = false;
         let mut do_delete = false;
         let mut do_new = false;
-        egui::Window::new(if id == 0 { "Новая запись" } else { "Изменение записи" })
+        let window = egui::Window::new(if id == 0 { "Новая запись" } else { "Изменение записи" })
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
@@ -1632,8 +1869,10 @@ impl TellicoApp {
                                     .collect::<Vec<_>>()
                                     .join("; ");
                                 // double-click opens the linked entry editor
+                                // (through the window manager, so a dirty
+                                // current editor asks about unsaved changes)
                                 if let Some(lid) = open_id {
-                                    self.begin_edit(lid);
+                                    self.open_dialog(Dialog::EditEntry(lid));
                                 }
                             }
                             _ => {
@@ -1652,7 +1891,7 @@ impl TellicoApp {
                         do_new = true;
                     }
                     if ui.button("Закрыть").clicked() {
-                        self.dialog = Dialog::None;
+                        self.request_close_dialog(&Dialog::EditEntry(id));
                     }
                     if ui.button("Сохранить запись").clicked() {
                         do_save = true;
@@ -1663,17 +1902,33 @@ impl TellicoApp {
                 });
             });
         if !open {
-            self.dialog = Dialog::None;
+            // the [x] button: unsaved-changes check
+            self.request_close_dialog(&Dialog::EditEntry(id));
+        }
+        // clicking the window body raises it to the top
+        if let Some(ir) = &window {
+            if ir.response.clicked() {
+                self.raise_dialog(&Dialog::EditEntry(id));
+            }
         }
         if do_delete {
             self.selected.clear();
             self.selected.insert(id);
             self.delete_selected();
-            self.dialog = Dialog::None;
+            self.close_dialog_now(&Dialog::EditEntry(id));
         }
         if do_new {
-            // keep the dialog open with cleared fields (entryeditdialog)
-            self.begin_edit(0);
+            if self.entry_editor_dirty_id(id) {
+                // switching to a new entry asks about unsaved changes
+                self.warn_close = Some(Dialog::EditEntry(id));
+                self.warn_new_after = true;
+            } else {
+                // keep the dialog open with cleared fields (entryeditdialog)
+                self.begin_edit(0);
+                self.raise_dialog(&Dialog::EditEntry(0));
+                // replace the z-order slot of the old id with the new one
+                self.dialog_z.retain(|d| *d != Dialog::EditEntry(id));
+            }
         }
         if do_save {
             let values = self.edit_buf.clone();
@@ -1682,7 +1937,8 @@ impl TellicoApp {
             } else {
                 self.update_entry(id, &values);
             }
-            self.dialog = Dialog::None;
+            self.take_fields_snapshot();
+            self.close_dialog_now(&Dialog::EditEntry(id));
         }
     }
 
@@ -1715,39 +1971,71 @@ impl TellicoApp {
             .position(|f| f.borrow().name == sel_name);
         let field_count = self.doc.collection.fields.len();
 
-        egui::Window::new("Поля коллекции")
+        // clicking the window raises it to the top of the z-order
+        let mut raise = false;
+        let window = egui::Window::new("Поля коллекции")
             .default_pos(self.dialog_pos())
             .open(&mut open)
-            .default_size(egui::vec2(740.0, 560.0))
+            .default_size(egui::vec2(760.0, 560.0))
+            .resize(|r| r.min_size(egui::vec2(700.0, 560.0)).resizable(true))
             .show(ctx, |ui| {
+                // ============ bottom buttons (docked first so the
+                // two-column area above gets the remaining height) ====
+                egui::Panel::bottom("fields-dialog-buttons")
+                    .exact_size(46.0)
+                    .show(ui, |ui| {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("По умолчанию").clicked() {
+                                do_defaults = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Справка").clicked() {
+                                        self.status =
+                                            "Поля коллекции: настройка структуры полей.".into();
+                                    }
+                                    if ui.button("Применить").clicked() {
+                                        do_apply = true;
+                                    }
+                                    if ui.button("Отмена").clicked() {
+                                        self.request_close_dialog(&Dialog::Fields);
+                                    }
+                                    if ui.button("OK").clicked() {
+                                        do_ok = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
                 // ================ two columns ================
-                ui.horizontal(|ui| {
-                    // ---- left column: Текущие поля ----
-                    let left_w = 180.0;
-                    ui.vertical(|ui| {
-                        ui.set_width(left_w);
+                // egui::Panel::left inside the window: the canonical
+                // full-height layout. The left column (Текущие поля
+                // + Создать/Удалить/↑/↓ above the list) takes the full
+                // remaining height; the list's scrollbar spans the
+                // whole panel width. The window resizes vertically
+                // like it already does horizontally.
+                egui::Panel::left("fields-dialog-left")
+                    .resizable(true)
+                    .exact_size(230.0)
+                    .show(ui, |ui| {
+                        ui.set_min_width(220.0);
                         ui.label(egui::RichText::new("Текущие поля").strong());
                         ui.separator();
-                        egui::ScrollArea::vertical()
-                            .id_salt("fields-list")
-                            .max_height(240.0)
-                            .show(ui, |ui| {
-                                for i in 0..field_count {
-                                    let f = self.doc.collection.fields[i].borrow();
-                                    let is_sel = Some(f.name.clone()) == self.field_sel;
-                                    if ui
-                                        .selectable_label(is_sel, &f.title)
-                                        .clicked()
-                                    {
-                                        self.field_sel = Some(f.name.clone());
-                                    }
-                                }
-                            });
-                        ui.separator();
-                        // Создать / Удалить / ↑ / ↓
+                        // Создать / Удалить / ↑ / ↓ — above the list
                         ui.horizontal(|ui| {
                             if ui.button("Создать…").clicked() {
                                 do_add = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    sel_idx.is_some(),
+                                    egui::Button::new("Удалить"),
+                                )
+                                .clicked()
+                            {
+                                do_delete = sel_idx;
                             }
                         });
                         ui.horizontal(|ui| {
@@ -1770,21 +2058,33 @@ impl TellicoApp {
                                 do_down = sel_idx;
                             }
                         });
-                        if ui
-                            .add_enabled(
-                                sel_idx.is_some(),
-                                egui::Button::new("Удалить"),
-                            )
-                            .clicked()
-                        {
-                            do_delete = sel_idx;
-                        }
-                    });
-
-                    ui.separator();
-
-                    // ---- right column: field properties ----
-                    ui.vertical(|ui| {
+                        ui.separator();
+                        // the list fills the rest of the panel height;
+                        // auto_shrink(false) makes the scroll area use
+                        // the whole width and height
+                        egui::ScrollArea::vertical()
+                            .id_salt("fields-list")
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                for i in 0..field_count {
+                                    let f = self.doc.collection.fields[i].borrow();
+                                    let is_sel = Some(f.name.clone()) == self.field_sel;
+                                    if ui
+                                        .selectable_label(is_sel, &f.title)
+                                        .clicked()
+                                    {
+                                        self.field_sel = Some(f.name.clone());
+                                    }
+                                }
+                            });
+                    }); // left Panel::show
+                // ---- right column: field properties ----
+                // ScrollArea fills the remaining width and height; the
+                // properties of the selected field scroll if needed
+                egui::ScrollArea::vertical()
+                    .id_salt("field-props-scroll")
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
                         match sel_idx {
                             None => {
                                 ui.label("Выберите поле слева.");
@@ -1908,37 +2208,17 @@ impl TellicoApp {
                                 *self.doc.collection.fields[i].borrow_mut() = fb;
                             }
                         }
-                    });
-                });
-
-                // ============ bottom buttons ============
-                ui.add_space(6.0);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("По умолчанию").clicked() {
-                        do_defaults = true;
-                    }
-                    // right-aligned group, laid out inside the same row
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Справка").clicked() {
-                            self.status = "Поля коллекции: настройка структуры полей.".into();
-                        }
-                        if ui.button("Применить").clicked() {
-                            do_apply = true;
-                        }
-                        if ui.button("Отмена").clicked() {
-                            self.dialog = Dialog::None;
-                            self.field_sel = None;
-                        }
-                        if ui.button("OK").clicked() {
-                            do_ok = true;
-                        }
-                    });
-                });
+                    }); // right column ScrollArea::show
             });
+        // clicking anywhere in the window body raises it
+        if let Some(ir) = &window {
+            if ir.response.clicked() {
+                raise = true;
+            }
+        }
         if !open {
-            self.field_sel = None;
-            self.dialog = Dialog::None;
+            // the [x] button: unsaved-changes check
+            self.request_close_dialog(&Dialog::Fields);
         }
         if let Some(i) = do_delete {
             // like the C++ removeField: refuse to remove mandatory fields
@@ -1967,7 +2247,7 @@ impl TellicoApp {
             }
         }
         if do_add {
-            self.dialog = Dialog::AddField;
+            self.open_dialog(Dialog::AddField);
         }
         if do_defaults {
             // restore this collection type's default fields
@@ -1983,9 +2263,13 @@ impl TellicoApp {
             self.doc.dirty = true;
             self.status = "Структура полей обновлена.".into();
         }
+        if raise {
+            self.raise_dialog(&Dialog::Fields);
+        }
         if do_ok {
             self.field_sel = None;
-            self.dialog = Dialog::None;
+            self.take_fields_snapshot(); // structure saved — new baseline
+            self.close_dialog_now(&Dialog::Fields);
         }
     }
 
@@ -2055,13 +2339,13 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         do_create = true;
                     }
                     if ui.button("Cancel").clicked() {
-                        self.dialog = Dialog::Fields;
+                        self.open_dialog(Dialog::Fields);
                     }
                 });
             });
         if !open {
             self.new_field_name = None;
-            self.dialog = Dialog::Fields;
+            self.open_dialog(Dialog::Fields);
         }
         if do_create {
             let name = name.trim().to_string();
@@ -2093,7 +2377,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 self.doc.dirty = true;
                 self.status = format!("Field '{}' added.", name);
                 self.new_field_name = None;
-                self.dialog = Dialog::Fields;
+                self.open_dialog(Dialog::Fields);
             }
         } else {
             self.new_field_name = Some((name, title, ftype, category, allowed, default_v));

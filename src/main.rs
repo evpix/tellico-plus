@@ -50,33 +50,59 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             let mut app = app::TellicoApp::new(cc);
-            match shot.as_str() {
-                "fields" => app.open_fields_dialog(),
-                "multi" => {
-                    // several dialogs open at once: they must be
-                    // positioned side by side, not covering each other
-                    app.open_fields_dialog(); // dialog = Fields
-                    let fields = app.dialog.clone();
-                    app.begin_edit(0); // dialog = EditEntry
-                    let edit = app.dialog.clone();
-                    // primary stays the edit dialog; fields and
-                    // borrowers render as side-by-side windows
-                    app.dialog_extra.push(fields);
-                    app.dialog_extra.push(crate::app::Dialog::Borrowers);
-                    app.dialog = edit;
-                }
-                "edit" => app.begin_edit(0),
-                "newcoll" => {
-                    app.dialog = app::Dialog::NewCollection;
-                }
-                "book" => {
-                    app.new_collection(crate::data::collection::CollectionType::Book);
-                }
-                _ => {}
-            }
+            // store the mode: dialogs open a few frames later, once
+            // the main window has its real size (egui clamps a new
+            // window's default_size to the content rect of the moment,
+            // which is tiny on the very first frames)
+            app.shot_mode = shot;
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Open the requested TELLICO_SHOT dialogs — called from the app's
+/// draw() once the main window has settled (frame counter ≥ 3).
+pub fn apply_shot_mode(app: &mut app::TellicoApp) {
+    let shot = app.shot_mode.clone();
+    if shot.is_empty() {
+        return;
+    }
+    match shot.as_str() {
+        "fields" => app.open_fields_dialog(),
+        "multi" => {
+            // Fields + EditEntry open at the same time (the
+            // window manager z-order keeps both on screen); the
+            // third window demonstrates more than two
+            app.open_fields_dialog();
+            app.open_dialog(crate::app::Dialog::EditEntry(0));
+            app.open_dialog(crate::app::Dialog::Borrowers);
+        }
+        "warn" => {
+            // an entry editor with unsaved changes: opening
+            // another dialog (Fields) must show the warning and
+            // NOT switch until the user answers
+            app.begin_edit(0);
+            app.edit_buf.push(("title".into(), "Черновик".into()));
+            app.open_dialog(crate::app::Dialog::Fields);
+        }
+        "raise" => {
+            // z-order self-test: two windows open; simulate
+            // clicking the Fields window raises it on top
+            app.open_fields_dialog();
+            app.open_dialog(crate::app::Dialog::EditEntry(0));
+            // the edit editor is on top; now "click" Fields
+            app.raise_dialog(&crate::app::Dialog::Fields);
+        }
+        "edit" => app.begin_edit(0),
+        "newcoll" => {
+            app.dialog = app::Dialog::NewCollection;
+        }
+        "book" => {
+            app.new_collection(crate::data::collection::CollectionType::Book);
+        }
+        _ => {}
+    }
+    app.shot_mode.clear();
 }
 
 /// App icon = the embedded icons/32-apps-tellico.png (KDE app icon),
