@@ -145,6 +145,10 @@ impl Field {
         f
     }
 
+    pub fn allows_completion(&self) -> bool {
+        self.flags & ALLOW_COMPLETION != 0
+    }
+
     pub fn allows_multiple(&self) -> bool {
         self.flags & ALLOW_MULTIPLE != 0
     }

@@ -82,6 +82,31 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("cite", "cite.png"),
     icon!("person", "person.png"),
     icon!("person_open", "person-open.png"),
+    // generated Breeze-style toolbar icons (16x16, scripts/
+    // gen_toolbar_icons.py) — match the C++ KDE actions
+    icon!("tb-new-collection", "tb-new-collection.png"),
+    icon!("tb-open", "tb-open.png"),
+    icon!("tb-save", "tb-save.png"),
+    icon!("tb-print", "tb-print.png"),
+    icon!("tb-add-entry", "tb-add-entry.png"),
+    icon!("tb-fields", "tb-fields.png"),
+    icon!("tb-reports", "tb-reports.png"),
+    icon!("tb-filter", "tb-filter.png"),
+    icon!("tb-group", "tb-group.png"),
+    icon!("tb-view-list", "tb-view-list.png"),
+    icon!("tb-view-icons", "tb-view-icons.png"),
+    icon!("tb-undo", "tb-undo.png"),
+    icon!("tb-redo", "tb-redo.png"),
+    icon!("tb-delete", "tb-delete.png"),
+    icon!("tb-check", "tb-check.png"),
+    icon!("tb-close", "tb-close.png"),
+    icon!("tb-help", "tb-help.png"),
+    icon!("tb-configure", "tb-configure.png"),
+    icon!("tb-find", "tb-find.png"),
+    icon!("tb-up", "tb-up.png"),
+    icon!("tb-down", "tb-down.png"),
+    icon!("tb-updown", "tb-updown.png"),
+    icon!("tb-defaults", "tb-defaults.png"),
 ];
 
 /// The icon bytes for a name.

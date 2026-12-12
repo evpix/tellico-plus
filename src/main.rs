@@ -17,6 +17,7 @@ mod exporters;
 mod fetch;
 mod filter_parser;
 mod merger;
+mod breeze;
 mod icons;
 mod print;
 mod translators;
@@ -27,6 +28,9 @@ mod xml;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // screenshot helper (testing): TELLICO_SHOT=fields|edit|newcoll
+    // opens the given dialog on the first frame
+    let shot = std::env::var("TELLICO_SHOT").unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 700.0])
@@ -39,7 +43,21 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Tellico+",
         options,
-        Box::new(|cc| Ok(Box::new(app::TellicoApp::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = app::TellicoApp::new(cc);
+            match shot.as_str() {
+                "fields" => app.open_fields_dialog(),
+                "edit" => app.begin_edit(0),
+                "newcoll" => {
+                    app.dialog = app::Dialog::NewCollection;
+                }
+                "book" => {
+                    app.new_collection(crate::data::collection::CollectionType::Book);
+                }
+                _ => {}
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 

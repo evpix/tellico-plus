@@ -91,6 +91,8 @@ pub struct TellicoApp {
     pub lend_due: String,
     /// fields viewer rows: (name, title, category, type, flags, allowed)
     pub field_editor: Vec<(String, String, String, i64, u64, String)>,
+    /// selected field name in the Поля коллекции dialog
+    pub field_sel: Option<String>,
     /// add-field dialog buffer: (name, title, type int, category,
     /// allowed, default)
     pub new_field_name: Option<(String, String, i64, String, String, String)>,
@@ -135,6 +137,8 @@ pub struct TellicoApp {
 
 impl TellicoApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> TellicoApp {
+        // Breeze Dark like the KDE original (screenshots)
+        crate::breeze::apply(&cc.egui_ctx);
         // preload the logo
         let logo_texture = load_logo(&cc.egui_ctx);
         let mut app = TellicoApp {
@@ -146,7 +150,7 @@ impl TellicoApp {
             group_field: String::new(),
             undo: Vec::new(),
             redo: Vec::new(),
-            status: String::from("Welcome to Tellico+ — create or open a collection."),
+            status: String::from("Готово."),
             logo_texture,
             cover_textures: std::collections::HashMap::new(),
             icon_cache: crate::icons::IconCache::default(),
@@ -157,6 +161,7 @@ impl TellicoApp {
             lend_borrower: String::new(),
             lend_due: String::new(),
             field_editor: Vec::new(),
+            field_sel: None,
             new_field_name: None,
             view_icons: false,
             print_grouped: true,
@@ -181,6 +186,28 @@ impl TellicoApp {
         // group by the first groupable field
         app.pick_default_group_field();
         app
+    }
+
+    /// Open the Поля коллекции dialog prefilled (screenshot/test helper).
+    pub fn open_fields_dialog(&mut self) {
+        self.field_editor = self
+            .doc
+            .collection
+            .fields
+            .iter()
+            .map(|f| {
+                let fb = f.borrow();
+                (
+                    fb.name.clone(),
+                    fb.title.clone(),
+                    fb.category.clone(),
+                    fb.field_type.to_int(),
+                    fb.flags,
+                    fb.allowed.join(";"),
+                )
+            })
+            .collect();
+        self.dialog = Dialog::Fields;
     }
 
     fn pick_default_group_field(&mut self) {
@@ -759,21 +786,13 @@ fn write_text(path: &std::path::Path, text: &str) -> Result<(), String> {
 }
 
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    // the logo lives next to the executable / at the repo root
-    let candidates = [
-        std::path::PathBuf::from("logo.png"),
-        std::path::PathBuf::from("../logo.png"),
-        std::path::PathBuf::from("/usr/share/tellico-plus/logo.png"),
-    ];
-    for p in candidates {
-        if let Ok(data) = std::fs::read(&p) {
-            if let Ok(decoded) = image::load_from_memory(&data) {
-                let rgba = decoded.to_rgba8();
-                let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-                let color = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
-                return Some(ctx.load_texture("logo", color, egui::TextureOptions::default()));
-            }
-        }
+    // the logo is compiled in (icons/48-apps-tellico.png) — no disk lookup
+    let data: &[u8] = include_bytes!("../icons/48-apps-tellico.png");
+    if let Ok(decoded) = image::load_from_memory(data) {
+        let rgba = decoded.to_rgba8();
+        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+        let color = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
+        return Some(ctx.load_texture("logo", color, egui::TextureOptions::default()));
     }
     None
 }
