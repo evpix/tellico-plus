@@ -39,6 +39,31 @@ impl Entry {
         self.fields.get(name).cloned().unwrap_or_default()
     }
 
+    /// Entry ids contained in a link field, in the order the links
+    /// were added (port of C++ Entry::linkIds, commit 69ccad2).
+    /// A link field value is a semicolon-separated list of entry ids.
+    pub fn link_ids(&self, name: &str) -> Vec<EntryId> {
+        let value = self.field(name);
+        if value.is_empty() {
+            return Vec::new();
+        }
+        value
+            .split(';')
+            .filter_map(|p| p.trim().parse::<EntryId>().ok())
+            .filter(|id| *id > -1)
+            .collect()
+    }
+
+    /// Set a link field to the given list of entry ids.
+    pub fn set_link_ids(&mut self, name: &str, ids: &[EntryId]) {
+        let value = ids
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        self.set_field(name, &value, true);
+    }
+
     /// Set a field value; updates mdate when asked (mirrors C++ setField).
     pub fn set_field(&mut self, name: &str, value: &str, update_mdate: bool) {
         self.fields.insert(name.to_string(), value.to_string());
@@ -55,6 +80,11 @@ impl Entry {
         }
         if f.field_type == super::field::FieldType::Bool {
             return if raw == "true" { "true".into() } else { "false".into() };
+        }
+        // link fields hold entry ids; display them as ids (the GUI
+        // resolves them to titles where the collection is available)
+        if f.field_type == super::field::FieldType::Link {
+            return raw.split(';').map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ");
         }
         if f.allows_multiple() {
             let parts: Vec<String> = raw

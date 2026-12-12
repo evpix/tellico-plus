@@ -31,6 +31,7 @@ impl TellicoApp {
         let mut do_add = false;
         let mut do_close = false;
         egui::Window::new("Internet Search")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(560.0)
             .default_height(420.0)
@@ -175,6 +176,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_apply = false;
         egui::Window::new("Edit Filter")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
@@ -250,6 +252,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_render = false;
         egui::Window::new("Chart Report")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
@@ -342,6 +345,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_export = false;
         egui::Window::new("Export Collection")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 let mut formats = vec!["CSV", "HTML", "Text", "XML"];
@@ -389,6 +393,7 @@ impl TellicoApp {
         let mut open = true;
         let mut picked: Option<std::path::PathBuf> = None;
         egui::Window::new("Import")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 let mut formats = vec![
@@ -458,6 +463,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_merge = false;
         egui::Window::new("Merge Entries")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(format!(
@@ -514,6 +520,7 @@ impl TellicoApp {
         }
         let mut saved_key: Option<String> = None;
         egui::Window::new("Settings")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {

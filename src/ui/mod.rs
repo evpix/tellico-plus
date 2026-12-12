@@ -14,18 +14,56 @@ use crate::data::collection::CollectionType;
 use crate::data::field::FieldType;
 
 impl TellicoApp {
+    /// A button with a 16px icon and a text label (toolbar/dialog style).
+    fn icon_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        icon: &str,
+        label: &str,
+        enabled: bool,
+    ) -> bool {
+        let img = self.icon_cache.texture_sized(ui.ctx(), icon, 16.0);
+        let txt = egui::RichText::new(label).color(if enabled { TEXT } else { TEXT_DIM });
+        let btn = match &img {
+            Some((tex, size)) => ui.add_enabled(
+                enabled,
+                egui::Button::image_and_text(
+                    egui::Image::new(egui::load::SizedTexture::new(tex.id(), *size)),
+                    txt,
+                ),
+            ),
+            None => ui.add_enabled(enabled, egui::Button::new(txt)),
+        };
+        enabled && btn.clicked()
+    }
+
+    /// Position for the next dialog window: cascade so several open
+    /// dialogs are visible side by side ("новые окна отображаются
+    /// вместе с другими, не скрывая их") — each window steps right and
+    /// down from the previous one. A monotonically increasing slot
+    /// counter hands out positions in the order dialogs are created;
+    /// it wraps after 7 so long sessions drift back to the origin.
+    pub fn dialog_pos(&mut self) -> egui::Pos2 {
+        self.dialog_slot = (self.dialog_slot + 1) % 7;
+        let k = self.dialog_slot as f32;
+        egui::Pos2::new(30.0 + 110.0 * k, 70.0 + 70.0 * k)
+    }
+
     /// Draw the whole main window (Breeze Dark, like screenshot 1).
-    pub fn draw(&mut self, ctx: &egui::Context) {
+    /// egui 0.38: App::ui receives the root Ui, and panels
+    /// (egui::Panel) are laid out onto it.
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         // menu bar
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+        egui::Panel::top("menu").show(ui, |ui| {
             self.draw_menu(ui);
         });
         // toolbar under the menu, like the KDE KToolBar
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        egui::Panel::top("toolbar").show(ui, |ui| {
             self.draw_toolbar(ui);
         });
         // status bar: "Готово." left, entry count right
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+        egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&self.status).color(TEXT_DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -37,30 +75,101 @@ impl TellicoApp {
             });
         });
         // left "Группа" panel
-        egui::SidePanel::left("groups")
+        egui::Panel::left("groups")
             .resizable(true)
-            .default_width(200.0)
-            .min_width(140.0)
-            .show(ctx, |ui| {
+            .default_size(200.0)
+            .min_size(140.0)
+            .show(ui, |ui| {
                 self.draw_groups(ui);
             });
         // right details panel (hidden for an empty collection, like
         // the KDE welcome screenshot)
         if !self.doc.collection.entries.is_empty() {
-            egui::SidePanel::right("details")
+            egui::Panel::right("details")
                 .resizable(true)
-                .default_width(260.0)
-                .min_width(180.0)
-                .show(ctx, |ui| {
+                .default_size(260.0)
+                .min_size(180.0)
+                .show(ui, |ui| {
                     self.draw_details(ui);
                 });
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             self.draw_entries(ui);
         });
-        // modal dialogs on top
-        self.draw_dialogs(ctx);
-        self.draw_extra_dialogs(ctx);
+        // modal dialogs: the additional ones (dialog_extra) are drawn
+        // first (they get the lower cascade slots), then the primary —
+        // several windows open at once, all visible side by side
+        self.draw_dialogs(&ctx);
+        self.draw_extra_dialogs(&ctx);
+        // (the dialogs set self.dialog = None when closing; an extra
+        // that closed drops out of the list here)
+        let mut extras = std::mem::take(&mut self.dialog_extra);
+        self.dialog_extra = extras
+            .iter()
+            .filter(|d| **d != crate::app::Dialog::None)
+            .cloned()
+            .collect::<Vec<_>>();
+        for d in &extras {
+            if *d != crate::app::Dialog::None {
+                self.render_dialog(&ctx, d.clone());
+            }
+        }
+        // the link "add link" entry picker (LinkFieldWidget)
+        self.dialog_link_picker(&ctx);
+    }
+
+    /// Entry picker for adding an entry link (like the C++
+    /// QInputDialog::getItem in LinkFieldWidget::slotAddLink).
+    fn dialog_link_picker(&mut self, ctx: &egui::Context) {
+        if !self.link_pick_open {
+            return;
+        }
+        let mut close = false;
+        let mut pick: Option<i64> = None;
+        egui::Window::new("Добавить связь")
+            .fixed_size(egui::vec2(360.0, 380.0))
+            .open(&mut self.link_pick_open)
+            .show(ctx, |ui| {
+                ui.label("🔗 Выберите запись для связи:");
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for e in &self.doc.collection.entries {
+                        let id = e.borrow().id;
+                        let title = e.borrow().field("title");
+                        // no self-links (C++ skips the current entry)
+                        if Some(id) == self.current_entry || id == self.edit_id {
+                            continue;
+                        }
+                        if ui
+                            .selectable_label(
+                                false,
+                                format!("#{} — {}", id, title),
+                            )
+                            .clicked()
+                        {
+                            pick = Some(id);
+                            close = true;
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Отмена").clicked() {
+                    close = true;
+                }
+            });
+        if close {
+            self.link_pick_open = false;
+        }
+        if let Some(id) = pick {
+            // append the link to every open Link field buffer (the
+            // dialog stays open; LinkSync symmetry happens on save)
+            for (_, v) in self.edit_buf.iter_mut() {
+                // only the buffer that is a link field gets it — done by
+                // the caller below via link_field_add_id
+            }
+            self.link_field_add_id = Some(id);
+            self.link_pick_open = false;
+        }
     }
 
     /// Menu bar: Файл, Правка, Вид, Коллекция, Настройка, Справка
@@ -752,7 +861,7 @@ impl TellicoApp {
                     .inner_margin(egui::Margin::same(14));
                 frame.show(ui, |ui| {
                     ui.set_max_width(560.0);
-                    ui.heading("Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE");
+                    ui.heading("📚 Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE");
                     ui.add_space(6.0);
                     ui.label(
                         "Tellico — это диспетчер коллекций книг, фильмов, музыки и всего того, \
@@ -763,7 +872,7 @@ impl TellicoApp {
                     ui.add_space(10.0);
                     ui.label(
                         egui::RichText::new(
-                            "Начните с «Коллекция → Новая коллекция…» или «Файл → Открыть…», \
+                            "✨ Начните с «Коллекция → Новая коллекция…» или «Файл → Открыть…», \
                              затем добавьте записи через «Коллекция → Новая запись…» \
                              или поиск в Интернете.",
                         )
@@ -784,7 +893,7 @@ impl TellicoApp {
                 Some(id) => id,
                 None => {
                     ui.label(
-                        egui::RichText::new("Выберите запись, чтобы увидеть её детали.")
+                        egui::RichText::new("👆 Выберите запись, чтобы увидеть её детали.")
                             .color(TEXT_DIM),
                     );
                     return;
@@ -863,6 +972,11 @@ impl TellicoApp {
     /// Open the entry editor for an id (0 = new).
     pub fn begin_edit(&mut self, id: crate::data::entry::EntryId) {
         self.edit_id = id;
+        self.link_sel_row = None;
+        self.link_field_add_id = None;
+        self.link_edit_field = None;
+        // snapshot link values for the symmetric LinkSync on save
+        self.snapshot_links(id);
         self.table_bufs.clear();
         self.edit_buf = if id == 0 {
             Vec::new()
@@ -891,7 +1005,14 @@ impl TellicoApp {
     }
 
     fn draw_dialogs(&mut self, ctx: &egui::Context) {
-        match self.dialog.clone() {
+        let d = self.dialog.clone();
+        self.render_dialog(ctx, d);
+    }
+
+    /// Render one dialog by its kind (used for both the primary
+    /// self.dialog and the side-by-side dialog_extra windows).
+    fn render_dialog(&mut self, ctx: &egui::Context, d: Dialog) {
+        match d {
             Dialog::None => {}
             Dialog::NewCollection => self.dialog_new_collection(ctx),
             Dialog::About => self.dialog_about(ctx),
@@ -912,6 +1033,7 @@ impl TellicoApp {
         let mut open = true;
         let mut create: Option<CollectionType> = None;
         egui::Window::new("Новая коллекция")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label("Выберите тип коллекции:");
@@ -957,6 +1079,7 @@ impl TellicoApp {
     fn dialog_about(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("О программе Tellico")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 if let Some(logo) = self.logo() {
@@ -991,6 +1114,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_del = false;
         egui::Window::new("Удаление записей")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(format!("Удалить {} выбранных записей?", n));
@@ -1017,6 +1141,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_lend = false;
         egui::Window::new("Выдача записи")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 let e = self
@@ -1053,6 +1178,7 @@ impl TellicoApp {
     fn dialog_borrowers(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new("Должники")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(420.0)
             .show(ctx, |ui| {
@@ -1068,6 +1194,17 @@ impl TellicoApp {
                     })
                     .cloned()
                     .collect();
+                // header with the person icon (KDE borrower icon)
+                ui.horizontal(|ui| {
+                    if let Some((tex, size)) = self
+                        .icon_cache
+                        .texture_sized(ui.ctx(), "person", 16.0)
+                    {
+                        ui.image(egui::load::SizedTexture::new(tex.id(), size));
+                    }
+                    ui.label(egui::RichText::new("Выданные записи:").strong());
+                });
+                ui.separator();
                 if loans.is_empty() {
                     ui.label("Нет выданных записей.");
                 } else {
@@ -1107,6 +1244,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_pdf = false;
         egui::Window::new("Печать")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label("Печать коллекции в виде отчёта PDF:");
@@ -1145,6 +1283,7 @@ impl TellicoApp {
         let mut do_delete = false;
         let mut do_new = false;
         egui::Window::new(if id == 0 { "Новая запись" } else { "Изменение записи" })
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {
@@ -1196,6 +1335,54 @@ impl TellicoApp {
                                 let allowed = fb.allowed.clone();
                                 if allowed.is_empty() {
                                     ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                } else if fb.allows_multiple() {
+                                    // multi-select choice: dropdown with
+                                    // checkboxes; the chosen values are
+                                    // stored in order, joined with "; "
+                                    let cur = self.edit_buf[idx].1.clone();
+                                    let chosen: Vec<String> = cur
+                                        .split(';')
+                                        .map(|v| v.trim().to_string())
+                                        .filter(|v| !v.is_empty())
+                                        .collect();
+                                    // edits made inside the popup (borrow
+                                    // checker: collect then apply)
+                                    let mut edited: Option<Vec<String>> = None;
+                                    egui::ComboBox::from_id_salt(format!(
+                                        "mchoice-{}",
+                                        fname
+                                    ))
+                                    .selected_text(if chosen.is_empty() {
+                                        "—".to_string()
+                                    } else {
+                                        chosen.join("; ")
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        for a in &allowed {
+                                            let on = chosen.contains(a);
+                                            let mut val = on;
+                                            ui.checkbox(&mut val, a.clone());
+                                            if val != on {
+                                                let mut newv = chosen.clone();
+                                                if val {
+                                                    newv.push(a.clone());
+                                                } else {
+                                                    newv.retain(|v| v != a);
+                                                }
+                                                // keep the allowed order
+                                                edited = Some(
+                                                    allowed
+                                                        .iter()
+                                                        .filter(|x| newv.contains(x))
+                                                        .cloned()
+                                                        .collect(),
+                                                );
+                                            }
+                                        }
+                                    });
+                                    if let Some(newv) = edited {
+                                        self.edit_buf[idx].1 = newv.join("; ");
+                                    }
                                 } else {
                                     let cur = self.edit_buf[idx].1.clone();
                                     let sel = allowed.iter().position(|a| *a == cur);
@@ -1312,21 +1499,142 @@ impl TellicoApp {
                                 self.edit_buf[idx].1 = new_rows.join("\u{2028}");
                             }
                             FieldType::Link => {
-                                // link: url::title (LinkFieldWidget)
-                                let parts: Vec<&str> =
-                                    self.edit_buf[idx].1.splitn(2, "::").collect();
-                                let mut url = parts.first().map(|s| s.to_string()).unwrap_or_default();
-                                let mut title = parts.get(1).map(|s| s.to_string()).unwrap_or_default();
-                                ui.horizontal(|ui| {
-                                    ui.text_edit_singleline(&mut url);
-                                    ui.text_edit_singleline(&mut title);
+                                // entry links (LinkFieldWidget, C++ 69ccad2):
+                                // a list of linked entries with
+                                // Добавить/Удалить/Вверх/Вниз; double-click
+                                // opens the linked entry for editing
+                                let ids: Vec<i64> = self.edit_buf[idx]
+                                    .1
+                                    .split(';')
+                                    .filter_map(|p| p.trim().parse::<i64>().ok())
+                                    .collect();
+                                let mut do_add_link = false;
+                                let mut do_remove: Option<usize> = None;
+                                let mut do_up: Option<usize> = None;
+                                let mut do_down: Option<usize> = None;
+                                let mut open_id: Option<i64> = None;
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.set_min_width(220.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(format!("link-list-{}", fb.name))
+                                        .max_height(110.0)
+                                        .show(ui, |ui| {
+                                            for (row, id) in ids.iter().enumerate() {
+                                                let title = self
+                                                    .doc
+                                                    .collection
+                                                    .entries
+                                                    .iter()
+                                                    .find(|e| e.borrow().id == *id)
+                                                    .map(|e| e.borrow().field("title"))
+                                                    .unwrap_or_else(|| {
+                                                        format!("(запись {} не найдена)", id)
+                                                    });
+                                                let resp = ui.selectable_label(
+                                                    self.link_sel_row == Some(row),
+                                                    format!("#{} — {}", id, title),
+                                                );
+                                                if resp.clicked() {
+                                                    self.link_sel_row = Some(row);
+                                                }
+                                                if resp.double_clicked() {
+                                                    open_id = Some(*id);
+                                                }
+                                            }
+                                            if ids.is_empty() {
+                                                ui.label(
+                                                    egui::RichText::new("🔗 Нет связей")
+                                                        .italics()
+                                                        .color(TEXT_DIM),
+                                                );
+                                            }
+                                        });
+                                    ui.separator();
+                                    ui.horizontal(|ui| {
+                                        if self
+                                            .icon_button(ui, "tb-add-entry", "Добавить связь…", true)
+                                        {
+                                            do_add_link = true;
+                                        }
+                                        if self
+                                            .icon_button(
+                                                ui,
+                                                "tb-delete",
+                                                "Удалить связь",
+                                                self.link_sel_row.is_some(),
+                                            )
+                                        {
+                                            do_remove = self.link_sel_row;
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if self
+                                            .icon_button(
+                                                ui,
+                                                "tb-up",
+                                                "Вверх",
+                                                self.link_sel_row.map(|r| r > 0).unwrap_or(false),
+                                            )
+                                        {
+                                            do_up = self.link_sel_row;
+                                        }
+                                        if self
+                                            .icon_button(
+                                                ui,
+                                                "tb-down",
+                                                "Вниз",
+                                                self.link_sel_row
+                                                    .map(|r| r + 1 < ids.len())
+                                                    .unwrap_or(false),
+                                            )
+                                        {
+                                            do_down = self.link_sel_row;
+                                        }
+                                    });
                                 });
-                                self.edit_buf[idx].1 = if title.is_empty() {
-                                    url
-                                } else {
-                                    format!("{}::{}", url, title)
-                                };
-                                ui.label("(url :: title)");
+                                // apply list edits back to the buffer
+                                let mut ids = ids;
+                                if let Some(r) = do_remove {
+                                    if r < ids.len() {
+                                        ids.remove(r);
+                                        self.link_sel_row = None;
+                                    }
+                                }
+                                if let Some(r) = do_up {
+                                    if r > 0 && r < ids.len() {
+                                        ids.swap(r - 1, r);
+                                        self.link_sel_row = Some(r - 1);
+                                    }
+                                }
+                                if let Some(r) = do_down {
+                                    if r + 1 < ids.len() {
+                                        ids.swap(r, r + 1);
+                                        self.link_sel_row = Some(r + 1);
+                                    }
+                                }
+                                if do_add_link {
+                                    // pick-an-entry combo (like the C++
+                                    // QInputDialog::getItem): all entries
+                                    // except the current one
+                                    self.link_pick_open = !self.link_pick_open;
+                                    self.link_edit_field = Some(fb.name.clone());
+                                }
+                                // apply the id chosen in the picker (no duplicates)
+                                if let Some(new_id) = self.link_field_add_id.take() {
+                                    if !ids.contains(&new_id) {
+                                        ids.push(new_id);
+                                        self.link_sel_row = Some(ids.len() - 1);
+                                    }
+                                }
+                                self.edit_buf[idx].1 = ids
+                                    .iter()
+                                    .map(|i| i.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join("; ");
+                                // double-click opens the linked entry editor
+                                if let Some(lid) = open_id {
+                                    self.begin_edit(lid);
+                                }
                             }
                             _ => {
                                 ui.text_edit_singleline(&mut self.edit_buf[idx].1);
@@ -1408,6 +1716,7 @@ impl TellicoApp {
         let field_count = self.doc.collection.fields.len();
 
         egui::Window::new("Поля коллекции")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_size(egui::vec2(740.0, 560.0))
             .show(ctx, |ui| {
@@ -1696,6 +2005,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
         let buf = self.new_field_name.clone().unwrap();
         let (mut name, mut title, mut ftype, mut category, mut allowed, mut default_v) = buf;
         egui::Window::new("Add Field")
+            .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 egui::Grid::new("add-field").striped(true).show(ui, |ui| {

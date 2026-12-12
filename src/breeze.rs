@@ -17,7 +17,9 @@ pub const NEGATIVE: egui::Color32 = egui::Color32::from_rgb(239, 107, 100);
 
 /// Apply the Breeze Dark visuals to an egui context.
 pub fn apply(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
+    // egui 0.38: styles are per-theme; the app is always Breeze Dark
+    ctx.set_theme(egui::ThemePreference::Dark);
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     let v = &mut style.visuals;
 
     // Breeze panel colors
@@ -25,7 +27,10 @@ pub fn apply(ctx: &egui::Context) {
     v.window_fill = BG_PANEL;
     v.faint_bg_color = BG_WINDOW;
     v.extreme_bg_color = BG_FIELD;
-    v.code_bg_color = BG_FIELD;
+    v.code = egui::style::CodeVisuals {
+        bg_color: BG_FIELD,
+        ..v.code
+    };
     v.widgets = widget_styles();
     for wv in [
         &mut v.widgets.noninteractive,
@@ -47,7 +52,7 @@ pub fn apply(ctx: &egui::Context) {
     // hover/active Breeze blue
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    ctx.set_style(style);
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
 
 fn widget_styles() -> egui::style::Widgets {

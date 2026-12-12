@@ -44,6 +44,8 @@ struct State {
     macro_name: String,
     prop_name: String,
     entry_field_name: String,
+    /// id attribute of a link field element (authoritative, C++ 69ccad2)
+    link_attr_id: String,
     date_year: String,
     date_month: String,
     date_day: String,
@@ -65,6 +67,7 @@ impl State {
             macro_name: String::new(),
             prop_name: String::new(),
             entry_field_name: String::new(),
+            link_attr_id: String::new(),
             date_year: String::new(),
             date_month: String::new(),
             date_day: String::new(),
@@ -182,6 +185,10 @@ impl State {
                 // or a multi-value container like <authors><author>…</author></authors>.
                 if self.cur_entry.is_some() {
                     self.entry_field_name = name.to_string();
+                    // entry link elements carry an explicit id attribute
+                    if let Some(idv) = attrs.get("id") {
+                        self.link_attr_id = idv.clone();
+                    }
                 }
             }
         }
@@ -326,7 +333,15 @@ impl State {
         if !matches {
             return;
         }
-        let value = self.text.trim().to_string();
+        // for link fields the id attribute is authoritative, the text
+        // only holds the linked entry title for readability
+        let value = if !self.link_attr_id.is_empty() {
+            let v = self.link_attr_id.clone();
+            self.link_attr_id.clear();
+            v
+        } else {
+            self.text.trim().to_string()
+        };
         if !value.is_empty() || name == "loaned" {
             if let Some(en) = self.cur_entry.as_mut() {
                 match en.fields.get_mut(&field_name) {

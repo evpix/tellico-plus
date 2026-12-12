@@ -59,6 +59,11 @@ struct UndoItem {
 pub struct TellicoApp {
     pub doc: Document,
     pub dialog: Dialog,
+    /// additional dialogs open at the same time (shown side by side,
+    /// not replacing the primary one)
+    pub dialog_extra: Vec<Dialog>,
+    /// cascade slot handed to the next dialog window
+    pub dialog_slot: usize,
     /// entries currently selected in the list (ids)
     pub selected: HashSet<EntryId>,
     /// entry shown in the details pane
@@ -93,6 +98,17 @@ pub struct TellicoApp {
     pub field_editor: Vec<(String, String, String, i64, u64, String)>,
     /// selected field name in the Поля коллекции dialog
     pub field_sel: Option<String>,
+    /// selected row in the entry-links editor (LinkFieldWidget)
+    pub link_sel_row: Option<usize>,
+    /// whether the "add link" entry picker is open
+    pub link_pick_open: bool,
+    /// id chosen in the link picker, applied to the open Link editor
+    pub link_field_add_id: Option<i64>,
+    /// name of the Link field whose editor is open (picker target)
+    pub link_edit_field: Option<String>,
+    /// pre-save link values of the edited entry: (entry id, field, ids)
+    pub last_link_snapshot: Vec<(EntryId, String, Vec<i64>)>,
+
     /// add-field dialog buffer: (name, title, type int, category,
     /// allowed, default)
     pub new_field_name: Option<(String, String, i64, String, String, String)>,
@@ -144,6 +160,8 @@ impl TellicoApp {
         let mut app = TellicoApp {
             doc: Document::new(CollectionType::Base),
             dialog: Dialog::None,
+            dialog_extra: Vec::new(),
+            dialog_slot: 0,
             selected: HashSet::new(),
             current_entry: None,
             filter_text: String::new(),
@@ -162,6 +180,12 @@ impl TellicoApp {
             lend_due: String::new(),
             field_editor: Vec::new(),
             field_sel: None,
+            link_sel_row: None,
+            link_pick_open: false,
+            link_field_add_id: None,
+            link_edit_field: None,
+            last_link_snapshot: Vec::new(),
+
             new_field_name: None,
             view_icons: false,
             print_grouped: true,
@@ -186,6 +210,30 @@ impl TellicoApp {
         // group by the first groupable field
         app.pick_default_group_field();
         app
+    }
+
+    /// Snapshot the entry's link values before editing (LinkSync needs
+    /// the pre-edit state to compute the delta).
+    pub fn snapshot_links(&mut self, id: EntryId) {
+        self.last_link_snapshot.clear();
+        if id == 0 {
+            return;
+        }
+        if let Some(e) = self
+            .doc
+            .collection
+            .entries
+            .iter()
+            .find(|e| e.borrow().id == id)
+        {
+            for f in &self.doc.collection.fields {
+                if f.borrow().field_type == crate::data::field::FieldType::Link {
+                    let name = f.borrow().name.clone();
+                    let ids = e.borrow().link_ids(&name);
+                    self.last_link_snapshot.push((id, name, ids));
+                }
+            }
+        }
     }
 
     /// Open the Поля коллекции dialog prefilled (screenshot/test helper).
@@ -349,7 +397,25 @@ impl TellicoApp {
         }
         e.cdate = Some(crate::data::entry::today());
         e.mdate = Some(crate::data::entry::today());
+        // collect the link ids the new entry carries (for LinkSync)
+        let mut link_pairs: Vec<(String, Vec<i64>)> = Vec::new();
+        for f in &self.doc.collection.fields {
+            if f.borrow().field_type == crate::data::field::FieldType::Link {
+                let name = f.borrow().name.clone();
+                if let Some((_, v)) = values.iter().find(|(n, _)| *n == name) {
+                    let ids: Vec<i64> = v
+                        .split(';')
+                        .filter_map(|p| p.trim().parse::<i64>().ok())
+                        .collect();
+                    link_pairs.push((name, ids));
+                }
+            }
+        }
         self.doc.collection.add_entry(e);
+        // add back-references on the entries the new entry links to
+        self.sync_links_(id, Some(link_pairs));
+        // recompute derived field values (derivedvalue.cpp)
+        crate::derived::update_derived_values(&mut self.doc.collection, id);
         self.current_entry = Some(id);
         self.status = format!("Entry #{} added.", id);
     }
@@ -365,12 +431,110 @@ impl TellicoApp {
         {
             let mut eb = e.borrow_mut();
             for (name, value) in values {
-                if !value.is_empty() {
+                // empty link values must clear the field too (removing
+                // the last link), unlike the no-op for other fields
+                let is_link = self
+                    .doc
+                    .collection
+                    .field_by_name(name)
+                    .map(|f| f.borrow().field_type == crate::data::field::FieldType::Link)
+                    .unwrap_or(false);
+                if !value.is_empty() || is_link {
                     eb.set_field(name, value, true);
                 }
             }
         }
+        // keep entry links symmetric (LinkSync, C++ 69ccad2)
+        self.sync_links(id);
+        // recompute derived field values (derivedvalue.cpp)
+        crate::derived::update_derived_values(&mut self.doc.collection, id);
         self.status = format!("Entry #{} updated.", id);
+    }
+
+    /// Port of the C++ LinkSync::apply (commit 69ccad2): after an entry
+    /// was saved, update the link lists of the entries it points to,
+    /// keeping the relation symmetric — removing a link on one entry
+    /// removes the back-reference on the other; adding one appends the
+    /// back-reference at the end of the other list, preserving order.
+    /// `new_ids` overrides the entry's stored value (used from
+    /// add_entry before the entry exists in the collection).
+    fn sync_links_(&mut self, id: EntryId, new_ids: Option<Vec<(String, Vec<i64>)>>) {
+        // link fields of the collection
+        let link_fields: Vec<String> = self
+            .doc
+            .collection
+            .fields
+            .iter()
+            .filter(|f| f.borrow().field_type == crate::data::field::FieldType::Link)
+            .map(|f| f.borrow().name.clone())
+            .collect();
+        if link_fields.is_empty() {
+            return;
+        }
+        // the pre-edit snapshot lives in push_undo; for update_entry the
+        // delta is computed from the old values captured before save
+        // (passed via self.last_link_snapshot)
+        let snapshots = self.last_link_snapshot.clone();
+        for field in &link_fields {
+            // current value after the save
+            let cur: Vec<i64> = match (&new_ids, self.doc.collection.entries.iter().find(|e| e.borrow().id == id)) {
+                (None, Some(e)) => e.borrow().link_ids(field),
+                (Some(pairs), _) => pairs
+                    .iter()
+                    .find(|(n, _)| n == field)
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let old: Vec<i64> = snapshots
+                .iter()
+                .find(|(eid, fname, _)| *eid == id && fname == field)
+                .map(|(_, _, v)| v.clone())
+                .unwrap_or_default();
+            if cur == old {
+                continue; // nothing changed
+            }
+            // ids removed and added by this edit
+            for gone in old.iter().filter(|i| !cur.contains(i)) {
+                if *gone == id {
+                    continue; // no self-links
+                }
+                if let Some(target) = self
+                    .doc
+                    .collection
+                    .entries
+                    .iter()
+                    .find(|e| e.borrow().id == *gone)
+                {
+                    let mut back: Vec<i64> = target.borrow().link_ids(field);
+                    back.retain(|b| *b != id);
+                    target.borrow_mut().set_link_ids(field, &back);
+                }
+            }
+            for added in cur.iter().filter(|i| !old.contains(i)) {
+                if *added == id {
+                    continue;
+                }
+                if let Some(target) = self
+                    .doc
+                    .collection
+                    .entries
+                    .iter()
+                    .find(|e| e.borrow().id == *added)
+                {
+                    let mut back: Vec<i64> = target.borrow().link_ids(field);
+                    if !back.contains(&id) {
+                        back.push(id);
+                    }
+                    target.borrow_mut().set_link_ids(field, &back);
+                }
+            }
+        }
+    }
+
+    /// Public wrapper used by update_entry.
+    pub fn sync_links(&mut self, id: EntryId) {
+        self.sync_links_(id, None);
     }
 
     pub fn delete_selected(&mut self) {
@@ -381,6 +545,37 @@ impl TellicoApp {
         let n = self.selected.len();
         let ids: Vec<EntryId> = self.selected.iter().copied().collect();
         for id in ids {
+            // remove back-references to this entry in link fields
+            // (C++ removeentries + LinkSync)
+            for f in &self.doc.collection.fields {
+                if f.borrow().field_type == crate::data::field::FieldType::Link {
+                    let fname = f.borrow().name.clone();
+                    let holders: Vec<EntryId> = self
+                        .doc
+                        .collection
+                        .entries
+                        .iter()
+                        .filter(|e| e.borrow().link_ids(&fname).contains(&id))
+                        .map(|e| e.borrow().id)
+                        .collect();
+                    for h in holders {
+                        if h == id {
+                            continue;
+                        }
+                        if let Some(e) = self
+                            .doc
+                            .collection
+                            .entries
+                            .iter()
+                            .find(|e| e.borrow().id == h)
+                        {
+                            let mut back = e.borrow().link_ids(&fname);
+                            back.retain(|b| *b != id);
+                            e.borrow_mut().set_link_ids(&fname, &back);
+                        }
+                    }
+                }
+            }
             self.doc.collection.remove_entry(id);
             // also remove loans of that entry
             for b in &mut self.doc.collection.borrowers {

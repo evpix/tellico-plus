@@ -203,6 +203,36 @@ fn write_entry(w: &mut String, e: &Entry, coll: &Collection) {
                     let _ = writeln!(w, "   <{}>{}</{}>", fb.name, esc(&value), fb.name);
                 }
             }
+            FieldType::Link => {
+                // entry links are exported with an explicit id
+                // attribute; the text is the linked entry title for
+                // readability of older Tellico versions (C++ 69ccad2)
+                if value.is_empty() {
+                    continue;
+                }
+                for id_str in value.split(';') {
+                    let id_str = id_str.trim();
+                    if id_str.is_empty() {
+                        continue;
+                    }
+                    if let Ok(id) = id_str.parse::<i64>() {
+                        let title = coll
+                            .entries
+                            .iter()
+                            .find(|e| e.borrow().id == id)
+                            .map(|e| e.borrow().field("title"))
+                            .unwrap_or_default();
+                        let _ = writeln!(
+                            w,
+                            r#"   <{} id="{}">{}</{}>"#,
+                            fb.name,
+                            id,
+                            esc(&title),
+                            fb.name
+                        );
+                    }
+                }
+            }
             _ => {
                 if value.is_empty() {
                     continue;
@@ -273,5 +303,34 @@ mod tests {
         let e = coll.entries[0].borrow();
         assert_eq!(e.field("title"), "A Test Book");
         assert_eq!(e.field("author"), "Author One; Author Two");
+    }
+
+    #[test]
+    fn link_roundtrip_with_id_attribute() {
+        // port of the C++ 69ccad2 XML behavior: link fields export as
+        // <related id="2">Title</related> and the id is authoritative
+        let mut doc = Document::new(CollectionType::Base);
+        let mut lf = crate::data::field::Field::new("related", "Related");
+        lf.field_type = FieldType::Link;
+        doc.collection.add_field(lf);
+        for title in ["First Entry", "Second Entry"] {
+            let id = doc.collection.next_entry_id();
+            let mut e = Entry::new(id);
+            e.set_field("title", title, true);
+            doc.collection.add_entry(e);
+        }
+        // entry #1 links to entry #2
+        if let Some(e) = doc.collection.entries.first() {
+            e.borrow_mut().set_field("related", "2", true);
+        }
+        let xml = write_document(&doc).unwrap();
+        assert!(
+            xml.contains(r#"<related id="2">Second Entry</related>"#),
+            "link export must carry the id attribute and the title text:             {xml}"
+        );
+        // round-trip: the id attribute wins over the text
+        let (coll, _) = crate::xml::read::read_document(&xml).unwrap();
+        let e = coll.entries.first().unwrap().borrow();
+        assert_eq!(e.field("related"), "2");
     }
 }

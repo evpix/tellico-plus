@@ -18,6 +18,7 @@ mod fetch;
 mod filter_parser;
 mod merger;
 mod breeze;
+mod derived;
 mod icons;
 mod print;
 mod translators;
@@ -38,6 +39,10 @@ fn main() -> eframe::Result<()> {
             .with_icon(load_icon()),
         // glow = OpenGL backend; no wgpu/Vulkan anywhere
         renderer: eframe::Renderer::Glow,
+        // load system fonts on demand for glyphs the bundled fonts
+        // lack (CJK, and emoji like ⭐ 😀 ← Noto Color Emoji via
+        // fontconfig)
+        system_font_fallback: true,
         ..Default::default()
     };
     eframe::run_native(
@@ -47,6 +52,19 @@ fn main() -> eframe::Result<()> {
             let mut app = app::TellicoApp::new(cc);
             match shot.as_str() {
                 "fields" => app.open_fields_dialog(),
+                "multi" => {
+                    // several dialogs open at once: they must be
+                    // positioned side by side, not covering each other
+                    app.open_fields_dialog(); // dialog = Fields
+                    let fields = app.dialog.clone();
+                    app.begin_edit(0); // dialog = EditEntry
+                    let edit = app.dialog.clone();
+                    // primary stays the edit dialog; fields and
+                    // borrowers render as side-by-side windows
+                    app.dialog_extra.push(fields);
+                    app.dialog_extra.push(crate::app::Dialog::Borrowers);
+                    app.dialog = edit;
+                }
                 "edit" => app.begin_edit(0),
                 "newcoll" => {
                     app.dialog = app::Dialog::NewCollection;

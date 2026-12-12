@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! eframe App implementation: per-frame update + keyboard shortcuts.
+//! eframe App implementation (egui 0.38): App::ui + keyboard
+//! shortcuts. App::ui receives the root Ui; panels are drawn onto it.
 
 use eframe::egui;
 
 impl eframe::App for crate::app::TellicoApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         // keyboard shortcuts
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl;
@@ -36,6 +38,6 @@ impl eframe::App for crate::app::TellicoApp {
             }
         });
 
-        self.draw(ctx);
+        self.draw(ui);
     }
 }
