@@ -26,6 +26,15 @@ macro_rules! icon {
 
 /// The full registry, name -> png bytes, compiled in.
 pub static ICONS: &[EmbeddedIcon] = &[
+    // colored Twemoji PNGs (egui renders font emoji glyphs
+    // monochrome — CBDT/COLR tables are unsupported — so the UI emoji
+    // are drawn as color PNG icons instead)
+    icon!("tw-books", "tw_books.png"),
+    icon!("tw-sparkles", "tw_sparkles.png"),
+    icon!("tw-point-up", "tw_point_up.png"),
+    icon!("tw-link", "tw_link.png"),
+    icon!("tw-star", "tw_star.png"),
+    icon!("tw-person", "tw_person.png"),
     // collection type icons (C++ entrycollection icons)
     icon!("tellico", "tellico.png"),
     icon!("book", "book.png"),

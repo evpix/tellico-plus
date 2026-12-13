@@ -83,6 +83,9 @@ pub struct TellicoApp {
     pub shot_mode: String,
     /// frames drawn (to defer test dialogs until the window is sized)
     pub frame_count: u32,
+    /// position of the Поля коллекции window (its cascade slot), used
+    /// to place the Add Field dialog beside it, not inside it
+    pub fields_dlg_pos: Option<egui::Pos2>,
     /// entries currently selected in the list (ids)
     pub selected: HashSet<EntryId>,
     /// entry shown in the details pane
@@ -189,6 +192,7 @@ impl TellicoApp {
             warn_open_after: None,
             shot_mode: String::new(),
             frame_count: 0,
+            fields_dlg_pos: None,
             selected: HashSet::new(),
             current_entry: None,
             filter_text: String::new(),
@@ -310,7 +314,13 @@ impl TellicoApp {
                 )
             })
             .collect();
-        self.dialog = Dialog::Fields;
+        // through the window manager (like every dialog): push onto
+        // dialog_z without raising over windows opened after it (the
+        // legacy self.dialog= assignment made sync_dialog_z re-raise
+        // Fields above the Add Field window opened right after)
+        if !self.dialog_z.contains(&Dialog::Fields) {
+            self.dialog_z.push(Dialog::Fields);
+        }
     }
 
     fn pick_default_group_field(&mut self) {

@@ -15,6 +15,17 @@ use crate::data::field::FieldType;
 
 impl TellicoApp {
     /// A button with a 16px icon and a text label (toolbar/dialog style).
+    /// Draw a colored Twemoji icon inline (height matches the body
+    /// text, like an emoji glyph). egui renders font emoji monochrome,
+    /// so color PNGs are used instead (books/sparkles/point_up/link/
+    /// star/person).
+    fn emoji(&mut self, ui: &mut egui::Ui, name: &str) {
+        let h = ui.text_style_height(&egui::TextStyle::Body);
+        if let Some((tex, size)) = self.icon_cache.texture_sized(ui.ctx(), name, h) {
+            ui.image((tex.id(), size));
+        }
+    }
+
     fn icon_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -357,11 +368,22 @@ impl TellicoApp {
         }
         let mut close = false;
         let mut pick: Option<i64> = None;
+        // the emoji texture is loaded before the window closure (the
+        // closure holds &mut self through .open(&mut self.link_pick_open))
+        let link_emoji = self
+            .icon_cache
+            .texture_sized(ctx, "tw-link", 16.0)
+            .map(|(t, sz)| (t, sz));
         egui::Window::new("Добавить связь")
             .fixed_size(egui::vec2(360.0, 380.0))
             .open(&mut self.link_pick_open)
             .show(ctx, |ui| {
-                ui.label("🔗 Выберите запись для связи:");
+                ui.horizontal(|ui| {
+                    if let Some((tex, size)) = &link_emoji {
+                        ui.image((tex.id(), *size));
+                    }
+                    ui.label("Выберите запись для связи:");
+                });
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for e in &self.doc.collection.entries {
@@ -979,7 +1001,14 @@ impl TellicoApp {
 
         let list = self.sorted_visible();
         let row_h = ui.text_style_height(&egui::TextStyle::Body);
-        egui::ScrollArea::vertical().show_rows(ui, row_h, list.len(), |ui, range| {
+        // auto_shrink([false; 2]): the scroll area takes the whole
+        // available width — the scrollbar sits at the right edge of the
+        // panel and does NOT change its position/width with the width
+        // of the entries (Grid) inside; the panel itself narrows when
+        // the entry view (Panel::right) is widened by the user
+        egui::ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show_rows(ui, row_h, list.len(), |ui, range| {
             egui::Grid::new("entries")
                 .striped(true)
                 .num_columns(extra.len() + 1)
@@ -1092,7 +1121,10 @@ impl TellicoApp {
                     .inner_margin(egui::Margin::same(14));
                 frame.show(ui, |ui| {
                     ui.set_max_width(560.0);
-                    ui.heading("📚 Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE");
+                    ui.horizontal(|ui| {
+                        self.emoji(ui, "tw-books");
+                        ui.heading("Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE");
+                    });
                     ui.add_space(6.0);
                     ui.label(
                         "Tellico — это диспетчер коллекций книг, фильмов, музыки и всего того, \
@@ -1101,14 +1133,15 @@ impl TellicoApp {
                          вино и библиографии.",
                     );
                     ui.add_space(10.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "✨ Начните с «Коллекция → Новая коллекция…» или «Файл → Открыть…», \
-                             затем добавьте записи через «Коллекция → Новая запись…» \
-                             или поиск в Интернете.",
-                        )
-                        .color(TEXT_DIM),
-                    );
+                    ui.horizontal(|ui| {
+                        self.emoji(ui, "tw-sparkles");
+                        ui.label(
+                            egui::RichText::new(
+                                "Начните с «Коллекция → Новая коллекция…» или «Файл → Открыть…»,                                  затем добавьте записи через «Коллекция → Новая запись…»                                  или поиск в Интернете.",
+                            )
+                            .color(TEXT_DIM),
+                        );
+                    });
                 });
             });
         });
@@ -1123,10 +1156,13 @@ impl TellicoApp {
             let id = match self.current_entry {
                 Some(id) => id,
                 None => {
-                    ui.label(
-                        egui::RichText::new("👆 Выберите запись, чтобы увидеть её детали.")
-                            .color(TEXT_DIM),
-                    );
+                    ui.horizontal(|ui| {
+                        self.emoji(ui, "tw-point-up");
+                        ui.label(
+                            egui::RichText::new("Выберите запись, чтобы увидеть её детали.")
+                                .color(TEXT_DIM),
+                        );
+                    });
                     return;
                 }
             };
@@ -1168,7 +1204,23 @@ impl TellicoApp {
                 }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
-                    ui.label(value);
+                    if fb.field_type == FieldType::Rating {
+                        // colored rating stars (ratingfieldwidget.cpp)
+                        let stars: i64 = value.trim().parse().unwrap_or(0);
+                        if stars > 0 {
+                            if let Some((tex, size)) = self.icon_cache.texture_sized(
+                                ui.ctx(),
+                                &crate::icons::rating_icon(stars),
+                                14.0,
+                            ) {
+                                ui.image((tex.id(), size));
+                            }
+                        } else {
+                            ui.label(value);
+                        }
+                    } else {
+                        ui.label(value);
+                    }
                 });
             }
             let (cdate, mdate) = {
@@ -1433,12 +1485,7 @@ impl TellicoApp {
                     .collect();
                 // header with the person icon (KDE borrower icon)
                 ui.horizontal(|ui| {
-                    if let Some((tex, size)) = self
-                        .icon_cache
-                        .texture_sized(ui.ctx(), "person", 16.0)
-                    {
-                        ui.image(egui::load::SizedTexture::new(tex.id(), size));
-                    }
+                    self.emoji(ui, "tw-person");
                     ui.label(egui::RichText::new("Выданные записи:").strong());
                 });
                 ui.separator();
@@ -1523,6 +1570,7 @@ impl TellicoApp {
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
+            .default_height(640.0)
             .show(ctx, |ui| {
                 // the "Общее" tab (screenshot 3): an egui::TextEdit-like
                 // tab caption above the framed form
@@ -1779,14 +1827,19 @@ impl TellicoApp {
                                                 }
                                             }
                                             if ids.is_empty() {
-                                                ui.label(
-                                                    egui::RichText::new("🔗 Нет связей")
-                                                        .italics()
-                                                        .color(TEXT_DIM),
-                                                );
+                                                ui.horizontal(|ui| {
+                                                    self.emoji(ui, "tw-link");
+                                                    ui.label(
+                                                        egui::RichText::new("Нет связей")
+                                                            .italics()
+                                                            .color(TEXT_DIM),
+                                                    );
+                                                });
                                             }
                                         });
                                     ui.separator();
+                                    // one horizontal button row, like the
+                                    // C++ LinkFieldWidget toolbar
                                     ui.horizontal(|ui| {
                                         if self
                                             .icon_button(ui, "tb-add-entry", "Добавить связь…", true)
@@ -1797,14 +1850,12 @@ impl TellicoApp {
                                             .icon_button(
                                                 ui,
                                                 "tb-delete",
-                                                "Удалить связь",
+                                                "Удалить",
                                                 self.link_sel_row.is_some(),
                                             )
                                         {
                                             do_remove = self.link_sel_row;
                                         }
-                                    });
-                                    ui.horizontal(|ui| {
                                         if self
                                             .icon_button(
                                                 ui,
@@ -1973,8 +2024,10 @@ impl TellicoApp {
 
         // clicking the window raises it to the top of the z-order
         let mut raise = false;
+        let pos = self.dialog_pos();
+        self.fields_dlg_pos = Some(pos);
         let window = egui::Window::new("Поля коллекции")
-            .default_pos(self.dialog_pos())
+            .default_pos(pos)
             .open(&mut open)
             .default_size(egui::vec2(760.0, 560.0))
             .resize(|r| r.min_size(egui::vec2(700.0, 560.0)).resizable(true))
@@ -2024,6 +2077,8 @@ impl TellicoApp {
                         ui.label(egui::RichText::new("Текущие поля").strong());
                         ui.separator();
                         // Создать / Удалить / ↑ / ↓ — above the list
+                        // one compact button row above the list (like
+                        // the C++ CollectionFieldsDialog toolbar)
                         ui.horizontal(|ui| {
                             if ui.button("Создать…").clicked() {
                                 do_add = true;
@@ -2037,12 +2092,10 @@ impl TellicoApp {
                             {
                                 do_delete = sel_idx;
                             }
-                        });
-                        ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(
                                     sel_idx.map(|i| i > 0).unwrap_or(false),
-                                    egui::Button::new("↑ Вверх"),
+                                    egui::Button::new("↑"),
                                 )
                                 .clicked()
                             {
@@ -2051,14 +2104,14 @@ impl TellicoApp {
                             if ui
                                 .add_enabled(
                                     sel_idx.map(|i| i + 1 < field_count).unwrap_or(false),
-                                    egui::Button::new("↓ Вниз"),
+                                    egui::Button::new("↓"),
                                 )
                                 .clicked()
                             {
                                 do_down = sel_idx;
                             }
                         });
-                        ui.separator();
+                        ui.add_space(4.0);
                         // the list fills the rest of the panel height;
                         // auto_shrink(false) makes the scroll area use
                         // the whole width and height
@@ -2080,11 +2133,13 @@ impl TellicoApp {
                     }); // left Panel::show
                 // ---- right column: field properties ----
                 // ScrollArea fills the remaining width and height; the
-                // properties of the selected field scroll if needed
+                // inner margin mirrors the left panel padding so both
+                // columns sit symmetrically on the separator
                 egui::ScrollArea::vertical()
                     .id_salt("field-props-scroll")
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
+                        ui.add_space(2.0);
                         match sel_idx {
                             None => {
                                 ui.label("Выберите поле слева.");
@@ -2112,10 +2167,51 @@ impl TellicoApp {
                                         fb.set_property("description", &desc);
                                         ui.end_row();
                                         ui.label("Тип:");
-                                        ui.label(
-                                            egui::RichText::new(type_name(fb.field_type.to_int()))
-                                                .color(TEXT_DIM),
-                                        );
+                                        // editable type (like the C++
+                                        // field dialog): switching the
+                                        // type only changes how the
+                                        // values are EDITED, the stored
+                                        // entry values and the other
+                                        // field properties (title,
+                                        // category, flags, allowed,
+                                        // default, format) are kept
+                                        let types: [(i64, &str); 11] = [
+                                            (1, "Простой текст"),
+                                            (2, "Абзац"),
+                                            (3, "Выбор"),
+                                            (4, "Да/Нет"),
+                                            (6, "Число"),
+                                            (7, "Ссылка"),
+                                            (9, "Таблица"),
+                                            (10, "Изображение"),
+                                            (12, "Дата"),
+                                            (14, "Рейтинг"),
+                                            (100, "Ссылка+текст (Link)"),
+                                        ];
+                                        let cur_t = fb.field_type.to_int();
+                                        let pick = types
+                                            .iter()
+                                            .position(|(v, _)| *v == cur_t)
+                                            .unwrap_or(0);
+                                        let mut new_pick = pick;
+                                        egui::ComboBox::from_id_salt("field-type-edit")
+                                            .selected_text(types[new_pick].1)
+                                            .show_ui(ui, |ui| {
+                                                for (j, (_, t)) in types.iter().enumerate() {
+                                                    ui.selectable_value(&mut new_pick, j, *t);
+                                                }
+                                            });
+                                        if types[new_pick].0 != cur_t {
+                                            // type switched: only the
+                                            // field_type changes; the
+                                            // entries keep their stored
+                                            // values (they are re-edited
+                                            // through the new widget type)
+                                            fb.field_type =
+                                                crate::data::field::FieldType::from_int(
+                                                    types[new_pick].0,
+                                                );
+                                        }
                                         ui.end_row();
                                     });
 
@@ -2288,29 +2384,47 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
         }
         let buf = self.new_field_name.clone().unwrap();
         let (mut name, mut title, mut ftype, mut category, mut allowed, mut default_v) = buf;
-        egui::Window::new("Add Field")
-            .default_pos(self.dialog_pos())
+        // positioned beside the Поля коллекции window: past its right
+        // edge when it fits on screen, else below it (the cascade
+        // slot would put this small dialog deep inside the Fields
+        // window where it looks broken)
+        let pos = self.fields_dlg_pos.map(
+            |egui::Pos2 { x, y }| {
+                let w = 430.0;
+                let screen_w = 1280.0_f32; // typical window; heuristic
+                if x + 770.0 + w <= screen_w {
+                    egui::Pos2::new(x + 770.0, y + 60.0)
+                } else {
+                    egui::Pos2::new((x + 40.0).min(screen_w - w - 10.0).max(10.0), y + 610.0)
+                }
+            },
+        ).unwrap_or_else(|| self.dialog_pos());
+        let win = egui::Window::new("Добавить поле")
+            .default_pos(pos)
             .open(&mut open)
+            .default_size(egui::vec2(420.0, 360.0))
+            .min_size(egui::vec2(380.0, 300.0))
             .show(ctx, |ui| {
                 egui::Grid::new("add-field").striped(true).show(ui, |ui| {
-                    ui.label("Name:");
+                    ui.label("Название (имя поля):");
                     ui.text_edit_singleline(&mut name);
                     ui.end_row();
-                    ui.label("Title:");
+                    ui.label("Заголовок:");
                     ui.text_edit_singleline(&mut title);
                     ui.end_row();
-                    ui.label("Type:");
-                    let types: [(&str, i64); 10] = [
-                        ("Line", 1),
-                        ("Paragraph", 2),
-                        ("Choice", 3),
-                        ("Yes/No", 4),
-                        ("Number", 6),
-                        ("URL", 7),
-                        ("Table", 9),
-                        ("Image", 10),
-                        ("Date", 12),
-                        ("Rating", 14),
+                    ui.label("Тип:");
+                    let types: [(&str, i64); 11] = [
+                        ("Простой текст", 1),
+                        ("Абзац", 2),
+                        ("Выбор", 3),
+                        ("Да/Нет", 4),
+                        ("Число", 6),
+                        ("Ссылка (URL)", 7),
+                        ("Таблица", 9),
+                        ("Изображение", 10),
+                        ("Дата", 12),
+                        ("Рейтинг", 14),
+                        ("Ссылки между записями (Link)", 100),
                     ];
                     let cur = types.iter().position(|(_, v)| *v == ftype).unwrap_or(0);
                     let mut sel = cur;
@@ -2323,28 +2437,32 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         });
                     ftype = types[sel].1;
                     ui.end_row();
-                    ui.label("Category:");
+                    ui.label("Категория:");
                     ui.text_edit_singleline(&mut category);
                     ui.end_row();
-                    ui.label("Allowed values (choice/rating):");
+                    ui.label("Допустимые значения (выбор/рейтинг):");
                     ui.text_edit_singleline(&mut allowed);
                     ui.end_row();
-                    ui.label("Default value:");
+                    ui.label("Значение по умолчанию:");
                     ui.text_edit_singleline(&mut default_v);
                     ui.end_row();
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Add").clicked() {
+                    if ui.button("Добавить поле").clicked() {
                         do_create = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("Отмена").clicked() {
+                        self.new_field_name = None;
+                        self.close_dialog_now(&Dialog::AddField);
                         self.open_dialog(Dialog::Fields);
                     }
                 });
             });
+
         if !open {
             self.new_field_name = None;
+            self.close_dialog_now(&Dialog::AddField);
             self.open_dialog(Dialog::Fields);
         }
         if do_create {
@@ -2377,6 +2495,8 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 self.doc.dirty = true;
                 self.status = format!("Field '{}' added.", name);
                 self.new_field_name = None;
+                // close THIS window, then return to Поля коллекции
+                self.close_dialog_now(&Dialog::AddField);
                 self.open_dialog(Dialog::Fields);
             }
         } else {

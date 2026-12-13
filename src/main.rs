@@ -100,6 +100,45 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
         "book" => {
             app.new_collection(crate::data::collection::CollectionType::Book);
         }
+        "bookfull" => {
+            // 30 entries: the list scrolls; the scrollbar must sit at
+            // the right edge of the entries panel at the FULL width
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            for k in 1..=30 {
+                app.add_entry(&[
+                    ("title".into(), format!("Книга {:02} о программировании", k)),
+                    (
+                        "author".into(),
+                        format!("Автор {}{}", "АБВГДЕЖЗИК".chars().nth(k % 10).unwrap(), "ов"),
+                    ),
+                    ("year".into(), format!("{}", 1990 + (k * 7) % 35)),
+                    ("rating".into(), format!("{}", (k % 5) + 1)),
+                ]);
+            }
+        }
+        "addfield" => {
+            // the Add Field dialog on top of Поля коллекции (the
+            // buttons must actually close it)
+            app.open_fields_dialog();
+            app.open_dialog(crate::app::Dialog::AddField);
+        }
+        "linkedit" => {
+            // a collection with a Link field and one entry: the link
+            // editor's buttons must sit in ONE horizontal row
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Related");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.collection.add_field(f);
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+                ("author".into(), "Автор Двоев".into()),
+            ]);
+            app.begin_edit(1);
+        }
         _ => {}
     }
     app.shot_mode.clear();
