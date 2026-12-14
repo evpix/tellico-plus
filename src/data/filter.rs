@@ -24,6 +24,17 @@ pub enum FilterFunction {
 impl FilterFunction {
     pub fn from_str(s: &str) -> FilterFunction {
         match s {
+            // Russian labels (used by the filter dialog UI)
+            "равно" => FilterFunction::Equals,
+            "не равно" => FilterFunction::NotEquals,
+            "содержит" => FilterFunction::Contains,
+            "не содержит" => FilterFunction::NotContains,
+            "начинается с" => FilterFunction::BeginsWith,
+            "заканчивается на" => FilterFunction::EndsWith,
+            "рег. выражение" => FilterFunction::RegExp,
+            "пусто" => FilterFunction::Empty,
+            "не пусто" => FilterFunction::NotEmpty,
+            "любой" => FilterFunction::Any,
             "equals" => FilterFunction::Equals,
             "not-equals" => FilterFunction::NotEquals,
             "contains" => FilterFunction::Contains,
@@ -35,6 +46,21 @@ impl FilterFunction {
             "is-not-empty" | "not-empty" => FilterFunction::NotEmpty,
             "any" => FilterFunction::Any,
             _ => FilterFunction::Contains,
+        }
+    }
+    /// Russian label for the filter dialog UI.
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            FilterFunction::Equals => "равно",
+            FilterFunction::NotEquals => "не равно",
+            FilterFunction::Contains => "содержит",
+            FilterFunction::NotContains => "не содержит",
+            FilterFunction::BeginsWith => "начинается с",
+            FilterFunction::EndsWith => "заканчивается на",
+            FilterFunction::RegExp => "рег. выражение",
+            FilterFunction::Empty => "пусто",
+            FilterFunction::NotEmpty => "не пусто",
+            FilterFunction::Any => "любой",
         }
     }
     pub fn to_str(self) -> &'static str {

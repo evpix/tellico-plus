@@ -6,11 +6,13 @@
 use super::isbn_bands::{Band, BANDS_978, BANDS_979};
 
 /// Strip everything except digits and x/X (like cleanValue).
+#[allow(dead_code)]
 pub fn clean_value(isbn: &str) -> String {
     isbn.chars()
         .filter(|c| c.is_ascii_digit() || *c == 'x' || *c == 'X')
         .collect()
 }
+#[allow(dead_code)]
 
 fn digit_at(s: &str, i: usize) -> u64 {
     s[i..i + 1].parse::<u64>().unwrap_or(0)
@@ -202,7 +204,7 @@ pub fn fixup13(input: &str, validate_only: bool) -> String {
     } else {
         hyphen2_position
     };
-    let hyphen_at_end = after.ends_with('-');
+    let _hyphen_at_end = after.ends_with('-');
 
     after.retain(|c| c != '-');
     after.truncate(10);
@@ -284,6 +286,7 @@ pub fn fixup(input: &str, validate_only: bool) -> String {
     }
 }
 
+#[allow(dead_code)]
 /// Convert an ISBN-13 to ISBN-10 (returns the original if impossible).
 pub fn isbn10(isbn13: &str) -> String {
     let original = isbn13.to_string();
@@ -303,6 +306,7 @@ pub fn isbn10(isbn13: &str) -> String {
     fixup10(&s, false)
 }
 
+#[allow(dead_code)]
 /// Convert an ISBN-10 to ISBN-13.
 pub fn isbn13(isbn10: &str) -> String {
     let mut s = isbn10.replace('-', "");
@@ -338,6 +342,7 @@ pub fn is_valid(input: &str) -> bool {
     }
 }
 
+#[allow(dead_code)]
 /// Compare two ISBN values ignoring formatting and 10/13 differences,
 /// like ISBNComparison.
 pub fn isbn_equal(a: &str, b: &str) -> bool {

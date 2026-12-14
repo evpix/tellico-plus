@@ -1,162 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Extra dialogs — ports of fetchdialog.cpp, filterdialog.cpp,
+//! Extra dialogs — ports of filterdialog.cpp,
 //! reportdialog.cpp, exportdialog.cpp, importdialog.cpp,
 //! configdialog.cpp (settings) on egui.
 
 use eframe::egui;
 
+use crate::i18n::{t, tf};
 use crate::app::{Dialog, TellicoApp};
 use crate::charts::{compute, ReportType};
-use crate::fetch::FetchKey;
 
 impl TellicoApp {
-    // ---------- Fetch dialog (fetchdialog.cpp) ----------
-
-    pub(crate) fn dialog_fetch(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        let mut do_search = false;
-        let mut do_add = false;
-        let mut do_close = false;
-        egui::Window::new("Internet Search")
-            .default_pos(self.dialog_pos())
-            .open(&mut open)
-            .default_width(560.0)
-            .default_height(420.0)
-            .show(ctx, |ui| {
-                // source combo
-                let sources =
-                    crate::fetch::available_fetchers(self.doc.collection.coll_type);
-                ui.horizontal(|ui| {
-                    ui.label("Source:");
-                    if sources.is_empty() {
-                        ui.label(
-                            egui::RichText::new("no source for this collection type").small(),
-                        );
-                    } else {
-                        // the embedded source icon (C++ fetcher icons)
-                        let lower = self.fetch_source.to_lowercase();
-                        let icon_name: &str = match lower.as_str() {
-                            s if s.contains("musicbrainz") => "sru",
-                            s if s.contains("discogs") => "discogs",
-                            s if s.contains("moviedb") || s.contains("tmdb") => "tellico",
-                            _ => "tellico",
-                        };
-                        if let Some((tex, size)) = self
-                            .icon_cache
-                            .texture_sized(ui.ctx(), icon_name, 14.0)
-                        {
-                            ui.image((tex.id(), size));
-                        }
-                        if self.fetch_source.is_empty() {
-                            self.fetch_source = sources[0].to_string();
-                        }
-                        egui::ComboBox::from_id_salt("fetch-source")
-                            .selected_text(&self.fetch_source)
-                            .show_ui(ui, |ui| {
-                                for s in sources {
-                                    if ui
-                                        .selectable_value(&mut self.fetch_source, s.to_string(), s)
-                                        .clicked()
-                                    {
-                                        self.fetch_results.clear();
-                                        self.fetch_selected.clear();
-                                    }
-                                }
-                            });
-                    }
-                });
-                // search key
-                ui.horizontal(|ui| {
-                    ui.label("Search by:");
-                    let keys = match self.fetch_source.as_str() {
-                        "OpenLibrary" => vec![
-                            FetchKey::Title,
-                            FetchKey::Person,
-                            FetchKey::ISBN,
-                            FetchKey::LCCN,
-                        ],
-                        "TheMovieDB" => vec![FetchKey::Title, FetchKey::Person],
-                        _ => vec![FetchKey::Title],
-                    };
-                    if !keys.contains(&self.fetch_key) {
-                        self.fetch_key = keys[0];
-                    }
-                    egui::ComboBox::from_id_salt("fetch-key")
-                        .selected_text(self.fetch_key.label())
-                        .show_ui(ui, |ui| {
-                            for k in keys {
-                                ui.selectable_value(
-                                    &mut self.fetch_key,
-                                    k,
-                                    k.label(),
-                                );
-                            }
-                        });
-                });
-                ui.text_edit_singleline(&mut self.fetch_term);
-                ui.horizontal(|ui| {
-                    if ui.button("Search").clicked() {
-                        do_search = true;
-                    }
-                    if ui.button("Close").clicked() {
-                        do_close = true;
-                    }
-                });
-                if !self.fetch_error.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("Error: {}", self.fetch_error)).color(
-                            egui::Color32::RED,
-                        ),
-                    );
-                }
-                ui.separator();
-                // results list with checkboxes
-                if !self.fetch_results.is_empty() {
-                    ui.label(format!(
-                        "{} results — select to add:",
-                        self.fetch_results.len()
-                    ));
-                    ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (i, r) in self.fetch_results.iter().enumerate() {
-                            let mut checked = self.fetch_selected.contains(&i);
-                            ui.checkbox(&mut checked, &r.title);
-                            if checked {
-                                self.fetch_selected.insert(i);
-                            } else {
-                                self.fetch_selected.remove(&i);
-                            }
-                        }
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button("Add Selected").clicked() {
-                            do_add = true;
-                        }
-                        if ui
-                            .button(format!("Select All ({})", self.fetch_results.len()))
-                            .clicked()
-                        {
-                            for i in 0..self.fetch_results.len() {
-                                self.fetch_selected.insert(i);
-                            }
-                        }
-                    });
-                } else if self.fetch_error.is_empty() {
-                    ui.label("No results yet.");
-                }
-            });
-        if !open || do_close {
-            self.close_dialog_now(&Dialog::Fetch);
-        }
-        if do_search {
-            self.run_fetch();
-        }
-        if do_add {
-            self.add_fetched();
-        }
-    }
-
     // ---------- Filter dialog (filterdialog.cpp) ----------
 
     pub(crate) fn dialog_filter(&mut self, ctx: &egui::Context) {
@@ -168,9 +21,9 @@ impl TellicoApp {
             .default_width(520.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Match:");
-                    ui.selectable_value(&mut self.filter_match_all, true, "all rules");
-                    ui.selectable_value(&mut self.filter_match_all, false, "any rule");
+                    ui.label(t("Совпадение:"));
+                    ui.selectable_value(&mut self.filter_match_all, true, t("все правила"));
+                    ui.selectable_value(&mut self.filter_match_all, false, t("любое правило"));
                 });
                 ui.separator();
                 let field_names: Vec<String> = self.doc.collection.field_names();
@@ -181,12 +34,12 @@ impl TellicoApp {
                             let rule = &mut self.filter_rules[i];
                             egui::ComboBox::from_id_salt(format!("ff{}", i))
                                 .selected_text(if rule.0.is_empty() {
-                                    "(any field)".to_string()
+                                    t("(любое поле)").to_string()
                                 } else {
                                     rule.0.clone()
                                 })
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut rule.0, String::new(), "(any field)");
+                                    ui.selectable_value(&mut rule.0, String::new(), t("(любое поле)"));
                                     for n in &field_names {
                                         ui.selectable_value(&mut rule.0, n.clone(), n.clone());
                                     }
@@ -194,7 +47,7 @@ impl TellicoApp {
                             // function
                             let funcs: Vec<&'static str> = crate::data::filter::FilterFunction::all()
                                 .iter()
-                                .map(|f| f.clone().to_str())
+                                .map(|f| f.clone().label_ru())
                                 .collect();
                             egui::ComboBox::from_id_salt(format!("fop{}", i))
                                 .selected_text(&rule.1)
@@ -210,16 +63,16 @@ impl TellicoApp {
                         });
                     }
                 });
-                if ui.button("+ Add rule").clicked() {
+                if ui.button(t("+ Добавить правило")).clicked() {
                     self.filter_rules
-                        .push((String::new(), "contains".into(), String::new()));
+                        .push((String::new(), t("содержит").into(), String::new()));
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
+                    if ui.button(t("Применить")).clicked() {
                         do_apply = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t("Отмена")).clicked() {
                         self.close_dialog_now(&Dialog::Filter);
                     }
                 });
@@ -244,7 +97,7 @@ impl TellicoApp {
             .default_width(520.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Report:");
+                    ui.label(t("Отчёт:"));
                     for t in [
                         ReportType::GroupSummary,
                         ReportType::CollectionSize,
@@ -263,7 +116,7 @@ impl TellicoApp {
                         .map(|f| f.borrow().name.clone())
                         .collect();
                     ui.horizontal(|ui| {
-                        ui.label("Field:");
+                        ui.label(t("Поле:"));
                         egui::ComboBox::from_id_salt("report-field")
                             .selected_text(if self.report_field.is_empty() {
                                 "—".into()
@@ -277,14 +130,14 @@ impl TellicoApp {
                             });
                     });
                 }
-                if ui.button("Render Chart").clicked() {
+                if ui.button(t("Построить диаграмму")).clicked() {
                     do_render = true;
                 }
                 ui.separator();
                 // bar chart drawn with egui
                 let bars = compute(&self.doc, self.report_kind, &self.report_field);
                 if bars.is_empty() {
-                    ui.label("No data for this report.");
+                    ui.label(t("Нет данных для этого отчёта."));
                 } else {
                     let max: i64 = bars.iter().map(|b| b.value).max().unwrap_or(1).max(1);
                     ui.heading(self.report_kind.title());
@@ -344,7 +197,7 @@ impl TellicoApp {
                 if !formats.contains(&self.export_format.as_str()) {
                     self.export_format = formats[0].to_string();
                 }
-                ui.label("Export format:");
+                ui.label(t("Формат экспорта:"));
                 egui::ComboBox::from_id_salt("export-format")
                     .selected_text(&self.export_format)
                     .show_ui(ui, |ui| {
@@ -358,10 +211,10 @@ impl TellicoApp {
                     self.doc.entry_count()
                 ));
                 ui.separator();
-                if ui.button("Choose File…").clicked() {
+                if ui.button(t("Выбрать файл…")).clicked() {
                     do_export = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(t("Отмена")).clicked() {
                     self.close_dialog_now(&Dialog::Export);
                 }
             });
@@ -383,7 +236,7 @@ impl TellicoApp {
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
-                let mut formats = vec![
+                let formats = vec![
                     "Tellico",
                     "CSV",
                     "Bibtex",
@@ -395,7 +248,7 @@ impl TellicoApp {
                 if !formats.contains(&self.import_format.as_str()) {
                     self.import_format = formats[0].to_string();
                 }
-                ui.label("Import format:");
+                ui.label(t("Формат импорта:"));
                 egui::ComboBox::from_id_salt("import-format")
                     .selected_text(&self.import_format)
                     .show_ui(ui, |ui| {
@@ -417,21 +270,21 @@ impl TellicoApp {
                     "Alexandria (library dir)" | "Audio files (MP3 dir)"
                 );
                 if needs_dir {
-                    if ui.button("Choose Directory…").clicked() {
+                    if ui.button(t("Выбрать каталог…")).clicked() {
                         if let Some(d) = rfd::FileDialog::new()
-                            .set_title("Import directory")
+                            .set_title(t("Каталог импорта"))
                             .pick_folder()
                         {
                             picked = Some(d);
                         }
                     }
-                } else if ui.button("Choose File…").clicked() {
+                } else if ui.button(t("Выбрать файл…")).clicked() {
                     picked = rfd::FileDialog::new()
-                        .set_title("Import file")
+                        .set_title(t("Файл импорта"))
                         .add_filter(filter_name.0, &filter_name.1)
                         .pick_file();
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(t("Отмена")).clicked() {
                     self.close_dialog_now(&Dialog::Import);
                 }
             });
@@ -447,23 +300,19 @@ impl TellicoApp {
     // ---------- Merge dialog (entrymerger) ----------
 
     pub(crate) fn dialog_merge(&mut self, ctx: &egui::Context) {
-        let mut open = true;
+        let open = true;
         let mut do_merge = false;
         egui::Window::new("Merge Entries")
             .default_pos(self.dialog_pos())
-            .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "Merge {} selected entries into the first one?",
-                    self.selected.len()
-                ));
-                ui.label("Empty fields are filled from the others; multi-value fields are unioned; conflicting values keep the first.");
+                ui.label(tf("Объединить {} выбранных записей в первую?", &[&self.selected.len()]));
+                ui.label(t("Пустые поля заполняются из остальных; многозначные поля объединяются; конфликтующие значения берутся из первой записи."));
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Merge").clicked() {
+                    if ui.button(t("Объединить")).clicked() {
                         do_merge = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t("Отмена")).clicked() {
                         self.close_dialog_now(&Dialog::Merge);
                     }
                 });
@@ -482,48 +331,80 @@ impl TellicoApp {
     pub(crate) fn dialog_settings(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_save = false;
-        // load current values into the buffer once
-        if self.settings_buf.is_empty() {
-            self.settings_buf = vec![
-                ("tmdb_token".to_string(), crate::config::get("tmdb_token")),
-                ("musicbrainz_token".to_string(), crate::config::get("musicbrainz_token")),
-                ("discogs_token".to_string(), crate::config::get("discogs_token")),
-                ("quote_style".to_string(), crate::config::get("quote_style")),
-                (
-                    "bibtex_expand_macros".to_string(),
-                    crate::config::get("bibtex_expand_macros"),
-                ),
-                (
-                    "bibtex_package_url".to_string(),
-                    crate::config::get("bibtex_package_url"),
-                ),
-                (
-                    "bibtex_skip_empty".to_string(),
-                    crate::config::get("bibtex_skip_empty"),
-                ),
-                ("html_grouped".to_string(), crate::config::get("html_grouped")),
-                ("text_grouped".to_string(), crate::config::get("text_grouped")),
-            ];
-        }
-        let mut saved_key: Option<String> = None;
-        egui::Window::new("Settings")
+        // live language choice (applied immediately, saved on Save)
+        let mut lang = crate::i18n::lang().to_string();
+        egui::Window::new(t("Настройки"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {
-                ui.heading("Fetch API keys");
-                for row in self.settings_buf.iter_mut() {
-                    ui.horizontal(|ui| {
-                        ui.label(row.0.clone());
-                        ui.text_edit_singleline(&mut row.1);
-                    });
+                ui.heading(t("Язык интерфейса"));
+                ui.horizontal(|ui| {
+                    ui.label(t("Язык:"));
+                    egui::ComboBox::from_id_salt("settings-lang")
+                        .selected_text(if lang == "ru" {
+                            t("Русский")
+                        } else {
+                            t("English")
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut lang,
+                                "ru".to_string(),
+                                t("Русский"),
+                            );
+                            ui.selectable_value(
+                                &mut lang,
+                                "en".to_string(),
+                                t("English"),
+                            );
+                        });
+                    // switching applies live — every label is drawn
+                    // through t() again on the next frame
+                    if crate::i18n::lang() != lang {
+                        crate::i18n::set_lang(&lang);
+                    }
+                });
+                ui.separator();
+                ui.heading(t("Экспорт"));
+                for (key, label) in [
+                    ("quote_style", "Кавычки BibTeX"),
+                    ("bibtex_expand_macros", "Раскрывать макросы BibTeX"),
+                    ("bibtex_package_url", "Добавлять package URL (BibTeX)"),
+                    ("bibtex_skip_empty", "Пропускать пустые поля (BibTeX)"),
+                    ("html_grouped", "Группировать HTML-экспорт"),
+                    ("text_grouped", "Группировать текстовый экспорт"),
+                ] {
+                    let mut v = crate::config::get(key);
+                    let mut checked = v == "1" || v == "true";
+                    if key == "quote_style" {
+                        // a text value, not a checkbox
+                        ui.horizontal(|ui| {
+                            ui.label(t(label));
+                            egui::ComboBox::from_id_salt(key)
+                                .selected_text(v.clone())
+                                .show_ui(ui, |ui| {
+                                    for q in ["braces", "quotes"] {
+                                        ui.selectable_value(&mut v, q.to_string(), q);
+                                    }
+                                });
+                            if v != crate::config::get(key) {
+                                crate::config::set(key, &v);
+                            }
+                        });
+                    } else {
+                        if ui.checkbox(&mut checked, t(label)).changed() {
+                            v = if checked { "1".into() } else { "0".into() };
+                            crate::config::set(key, &v);
+                        }
+                    }
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                    if ui.button(t("Сохранить")).clicked() {
                         do_save = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(t("Отмена")).clicked() {
                         self.close_dialog_now(&Dialog::Settings);
                     }
                 });
@@ -532,16 +413,9 @@ impl TellicoApp {
             self.close_dialog_now(&Dialog::Settings);
         }
         if do_save {
-            for (k, v) in self.settings_buf.clone() {
-                crate::config::set(&k, &v);
-                if k == "tmdb_token" {
-                    saved_key = Some(v.clone());
-                }
-            }
-            self.status = "Settings saved.".into();
-            self.settings_buf.clear();
+            crate::config::set("lang", &lang);
+            self.status = t("Настройки сохранены.").into();
             self.close_dialog_now(&Dialog::Settings);
         }
-        let _ = saved_key;
     }
 }

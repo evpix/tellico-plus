@@ -26,15 +26,6 @@ macro_rules! icon {
 
 /// The full registry, name -> png bytes, compiled in.
 pub static ICONS: &[EmbeddedIcon] = &[
-    // colored Twemoji PNGs (egui renders font emoji glyphs
-    // monochrome — CBDT/COLR tables are unsupported — so the UI emoji
-    // are drawn as color PNG icons instead)
-    icon!("tw-books", "tw_books.png"),
-    icon!("tw-sparkles", "tw_sparkles.png"),
-    icon!("tw-point-up", "tw_point_up.png"),
-    icon!("tw-link", "tw_link.png"),
-    icon!("tw-star", "tw_star.png"),
-    icon!("tw-person", "tw_person.png"),
     // collection type icons (C++ entrycollection icons)
     icon!("tellico", "tellico.png"),
     icon!("book", "book.png"),
@@ -77,7 +68,6 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("collectorz", "collectorz.png"),
     icon!("datacrow", "datacrow.png"),
     icon!("deliciouslibrary", "deliciouslibrary.png"),
-    icon!("discogs", "discogs.png"),
     icon!("gcstar", "gcstar.png"),
     icon!("goodreads", "goodreads.png"),
     icon!("griffith", "griffith.png"),
@@ -85,7 +75,6 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("onmyshelf", "onmyshelf.png"),
     icon!("referencer", "referencer.png"),
     icon!("script", "script.png"),
-    icon!("sru", "sru.png"),
     // ui icons
     icon!("checkmark", "checkmark.png"),
     icon!("cite", "cite.png"),
@@ -124,6 +113,7 @@ pub fn icon_bytes(name: &str) -> Option<&'static [u8]> {
 }
 
 /// Does the icon exist (compiled in)?
+#[allow(dead_code)]
 pub fn has_icon(name: &str) -> bool {
     ICONS.iter().any(|i| i.name == name)
 }
@@ -204,7 +194,7 @@ impl IconCache {
         height: f32,
     ) -> Option<(TextureHandle, egui::Vec2)> {
         let t = self.texture(ctx, name)?;
-        let size = t.size_vec2();
+        let size = t.resolution_vec2();
         let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
         Some((t, egui::vec2(size.x * scale, height)))
     }

@@ -5,7 +5,7 @@
 //! keep the first non-empty value and report what was merged).
 
 use crate::data::collection::Collection;
-use crate::data::entry::Entry;
+
 
 /// The outcome of a merge.
 #[derive(Debug, Default)]
@@ -120,6 +120,7 @@ pub fn merge_entries(coll: &mut Collection, ids: &[i64]) -> Result<MergeReport, 
 mod tests {
     use super::*;
     use crate::collections::add_default_fields;
+    use crate::data::entry::Entry;
     use crate::data::collection::{Collection, CollectionType};
 
     #[test]

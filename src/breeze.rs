@@ -12,7 +12,9 @@ pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(29, 153, 243); // #1d9
 pub const TEXT: egui::Color32 = egui::Color32::from_rgb(233, 237, 240); // #e9edf0
 pub const TEXT_DIM: egui::Color32 = egui::Color32::from_rgb(130, 137, 144); // #828990
 pub const SELECTION: egui::Color32 = egui::Color32::from_rgb(42, 100, 166);
+#[allow(dead_code)]
 pub const WARNING: egui::Color32 = egui::Color32::from_rgb(246, 185, 61);
+#[allow(dead_code)]
 pub const NEGATIVE: egui::Color32 = egui::Color32::from_rgb(239, 107, 100);
 
 /// Apply the Breeze Dark visuals to an egui context.

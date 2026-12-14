@@ -9,12 +9,14 @@ use std::io::Write;
 use crate::data::collection::CollectionType;
 use crate::data::document::Document;
 
+#[allow(dead_code)]
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
+#[allow(dead_code)]
 /// Generate the ONIX XML text (the tellico2onix.xsl output structure).
 pub fn onix_text(doc: &Document, sent_date: &str) -> Result<String, String> {
     let coll = &doc.collection;
@@ -103,6 +105,7 @@ pub fn onix_text(doc: &Document, sent_date: &str) -> Result<String, String> {
     Ok(w)
 }
 
+#[allow(dead_code)]
 /// Export as a .zip with onix.xml (+ images/ covers), like the C++ exec().
 pub fn export_onix(doc: &Document, path: &std::path::Path, include_images: bool) -> Result<usize, String> {
     use chrono::Local;

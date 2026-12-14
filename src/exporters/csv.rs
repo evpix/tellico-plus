@@ -49,6 +49,7 @@ pub fn export_csv(doc: &Document, path: &std::path::Path) -> Result<usize, Strin
 }
 
 /// Parse a CSV line honoring quoted fields.
+#[allow(dead_code)]
 fn parse_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut cur = String::new();
@@ -75,6 +76,7 @@ fn parse_line(line: &str) -> Vec<String> {
     fields
 }
 
+#[allow(dead_code)]
 /// Import CSV into the current collection: the first line is the header
 /// with field titles; values are added as new entries. Returns count.
 pub fn import_csv(app: &mut TellicoApp, path: &std::path::Path) -> usize {

@@ -38,6 +38,7 @@ pub fn parse_line(line: &str) -> Vec<String> {
 
 /// Import a CSV file into an existing collection (matching headers to
 /// field titles first, then names). Returns the number of entries added.
+#[allow(dead_code)]
 pub fn import_csv_advanced(coll: &mut Collection, path: &std::path::Path) -> Result<usize, String> {
     let file = std::fs::File::open(path)
         .map_err(|e| format!("could not open {}: {}", path.display(), e))?;

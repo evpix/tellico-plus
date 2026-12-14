@@ -69,6 +69,7 @@ impl FieldType {
 pub const ALLOW_MULTIPLE: u64 = 1 << 0;
 pub const ALLOW_GROUPED: u64 = 1 << 1;
 pub const ALLOW_COMPLETION: u64 = 1 << 2;
+#[allow(dead_code)]
 pub const NO_DELETE: u64 = 1 << 3;
 pub const NO_EDIT: u64 = 1 << 4;
 pub const DERIVED: u64 = 1 << 5;

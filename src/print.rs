@@ -159,6 +159,7 @@ impl PrintReport {
 
     /// Lay out the report into A4 pages of content streams.
     fn pages(&self, include_headers: bool) -> Vec<String> {
+        #[allow(dead_code)]
         const PAGE_W: f64 = 595.0; // A4 points
         const PAGE_H: f64 = 842.0;
         const MARGIN: f64 = 56.0;
@@ -237,7 +238,7 @@ impl PrintReport {
             "xref\n0 {}\n0000000000 65535 f \n",
             objs.len() + 1
         ));
-        for (num, off) in &xref {
+        for (_num, off) in &xref {
             out.push_str(&format!("{:010} 00000 n \n", off));
         }
         out.push_str(&format!(
@@ -268,6 +269,7 @@ fn pages_count(report: &PrintReport, include_headers: bool) -> usize {
     report.pages(include_headers).len()
 }
 
+#[allow(dead_code)]
 /// The cover image field of a collection, if any.
 pub fn cover_field(coll: &Collection) -> Option<String> {
     coll.fields

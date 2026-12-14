@@ -7,21 +7,22 @@
 pub mod dialogs;
 
 use eframe::egui;
+use crate::i18n::{t, tf};
 
 use crate::app::{Dialog, TellicoApp};
-use crate::breeze::{ACCENT, BG_FIELD, BG_PANEL, BG_WINDOW, SELECTION, TEXT, TEXT_DIM};
+use crate::breeze::{ACCENT, BG_PANEL, BG_WINDOW, SELECTION, TEXT, TEXT_DIM};
 use crate::data::collection::CollectionType;
 use crate::data::field::FieldType;
 
 impl TellicoApp {
     /// A button with a 16px icon and a text label (toolbar/dialog style).
-    /// Draw a colored Twemoji icon inline (height matches the body
-    /// text, like an emoji glyph). egui renders font emoji monochrome,
-    /// so color PNGs are used instead (books/sparkles/point_up/link/
-    /// star/person).
-    fn emoji(&mut self, ui: &mut egui::Ui, name: &str) {
+    /// Draw a COLORED emoji inline, rasterized from the system emoji
+    /// font (fontconfig + swash CBDT/COLR — exactly how GTK and Qt load
+    /// emoji). egui's own font rasterizer is monochrome only, so color
+    /// emoji are drawn as textures from the EmojiCache.
+    fn emoji(&mut self, ui: &mut egui::Ui, c: char) {
         let h = ui.text_style_height(&egui::TextStyle::Body);
-        if let Some((tex, size)) = self.icon_cache.texture_sized(ui.ctx(), name, h) {
+        if let Some((tex, size)) = self.emoji_cache.texture(ui.ctx(), c, h) {
             ui.image((tex.id(), size));
         }
     }
@@ -86,7 +87,7 @@ impl TellicoApp {
                 ui.label(egui::RichText::new(&self.status).color(TEXT_DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        egui::RichText::new(format!("Всего записей: {}", self.doc.entry_count()))
+                        egui::RichText::new(tf("Всего записей: {}", &[&self.doc.entry_count()]))
                             .color(TEXT),
                     );
                 });
@@ -103,10 +104,13 @@ impl TellicoApp {
         // right details panel (hidden for an empty collection, like
         // the KDE welcome screenshot)
         if !self.doc.collection.entries.is_empty() {
+            // the width does NOT follow the entry content (the panel
+            // keeps its user/default size; values wrap inside); the
+            // min width keeps the resize handle comfortable to grab
             egui::Panel::right("details")
                 .resizable(true)
-                .default_size(260.0)
-                .min_size(180.0)
+                .default_size(320.0)
+                .min_size(240.0)
                 .show(ui, |ui| {
                     self.draw_details(ui);
                 });
@@ -121,7 +125,7 @@ impl TellicoApp {
         self.sync_dialog_z();
         // draw all windows bottom-to-top in one z-order: editors
         // (Поля коллекции, Изменение записи) and the extra dialogs
-        // (fetch, filter, report, export, import, merge, settings)
+        // (filter, report, export, import, merge, settings)
         // alike; clicking a window raises it
         let order = self.dialog_z.clone();
         for d in &order {
@@ -273,33 +277,30 @@ impl TellicoApp {
             None => return,
         };
         let title = match &warn {
-            Dialog::Fields => "Поля коллекции".to_string(),
+            Dialog::Fields => t("Поля коллекции").to_string(),
             Dialog::EditEntry(_) => {
-                "Изменение записи".to_string()
+                t("Изменение записи").to_string()
             }
-            _ => "диалог".to_string(),
+            _ => t("диалог").to_string(),
         };
         let mut save_and_close = false;
         let mut discard_and_close = false;
         let mut cancel = false;
-        egui::Window::new("Несохранённые изменения")
+        egui::Window::new(t("Несохранённые изменения"))
             .fixed_pos(egui::Pos2::new(300.0, 300.0))
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "Окно «{}» содержит несохранённые изменения.\nСохранить их перед закрытием?",
-                    title
-                ));
+                ui.label(tf("Окно «{}» содержит несохранённые изменения.\nСохранить их перед закрытием?", &[&title]));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Сохранить").clicked() {
+                    if ui.button(t("Сохранить")).clicked() {
                         save_and_close = true;
                     }
-                    if ui.button("Не сохранять").clicked() {
+                    if ui.button(t("Не сохранять")).clicked() {
                         discard_and_close = true;
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(t("Отмена")).clicked() {
                         cancel = true;
                     }
                 });
@@ -311,7 +312,7 @@ impl TellicoApp {
             match &warn {
                 Dialog::Fields => {
                     self.doc.dirty = true;
-                    self.status = "Структура полей обновлена.".into();
+                    self.status = t("Структура полей обновлена.").into();
                 }
                 Dialog::EditEntry(id) => {
                     let values = self.edit_buf.clone();
@@ -370,27 +371,46 @@ impl TellicoApp {
         let mut pick: Option<i64> = None;
         // the emoji texture is loaded before the window closure (the
         // closure holds &mut self through .open(&mut self.link_pick_open))
-        let link_emoji = self
-            .icon_cache
-            .texture_sized(ctx, "tw-link", 16.0)
-            .map(|(t, sz)| (t, sz));
-        egui::Window::new("Добавить связь")
-            .fixed_size(egui::vec2(360.0, 380.0))
+        let link_emoji = self.emoji_cache.texture(ctx, '🔗', 16.0).map(|(t, sz)| (t, sz));
+        egui::Window::new(t("Добавить связь"))
+            .default_size(egui::vec2(380.0, 420.0))
+            .min_size(egui::vec2(320.0, 300.0))
             .open(&mut self.link_pick_open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if let Some((tex, size)) = &link_emoji {
                         ui.image((tex.id(), *size));
                     }
-                    ui.label("Выберите запись для связи:");
+                    ui.label(t("Выберите запись для связи:"));
+                });
+                // live search box: filters the entries below by title
+                ui.horizontal(|ui| {
+                    ui.label(t("Поиск:"));
+                    let mut q = self.link_pick_query.clone();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut q)
+                            .hint_text(t("Название записи…"))
+                            .desired_width(ui.available_width() - 70.0),
+                    );
+                    if q != self.link_pick_query {
+                        self.link_pick_query = q;
+                    }
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                    let query = self.link_pick_query.trim().to_lowercase();
                     for e in &self.doc.collection.entries {
                         let id = e.borrow().id;
                         let title = e.borrow().field("title");
-                        // no self-links (C++ skips the current entry)
-                        if Some(id) == self.current_entry || id == self.edit_id {
+                        // the CURRENT entry is listed too — a link can
+                        // point at the record being edited (self-links
+                        // are kept in sync like every other link)
+                        if !query.is_empty()
+                            && !title.to_lowercase().contains(&query)
+                            && !format!("#{}", id).contains(&query)
+                        {
                             continue;
                         }
                         if ui
@@ -406,7 +426,7 @@ impl TellicoApp {
                     }
                 });
                 ui.separator();
-                if ui.button("Отмена").clicked() {
+                if ui.button(t("Отмена")).clicked() {
                     close = true;
                 }
             });
@@ -416,7 +436,7 @@ impl TellicoApp {
         if let Some(id) = pick {
             // append the link to every open Link field buffer (the
             // dialog stays open; LinkSync symmetry happens on save)
-            for (_, v) in self.edit_buf.iter_mut() {
+            for (_, _v) in self.edit_buf.iter_mut() {
                 // only the buffer that is a link field gets it — done by
                 // the caller below via link_field_add_id
             }
@@ -429,21 +449,21 @@ impl TellicoApp {
     /// (the screenshots show the KDE Russian menu order).
     fn draw_menu(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.menu_button("Файл", |ui| self.menu_file(ui));
-            ui.menu_button("Правка", |ui| self.menu_edit(ui));
-            ui.menu_button("Вид", |ui| self.menu_view(ui));
-            ui.menu_button("Коллекция", |ui| self.menu_collection(ui));
-            ui.menu_button("Настройка", |ui| self.menu_settings(ui));
-            ui.menu_button("Справка", |ui| self.menu_help(ui));
+            ui.menu_button(t("Файл"), |ui| self.menu_file(ui));
+            ui.menu_button(t("Правка"), |ui| self.menu_edit(ui));
+            ui.menu_button(t("Вид"), |ui| self.menu_view(ui));
+            ui.menu_button(t("Коллекция"), |ui| self.menu_collection(ui));
+            ui.menu_button(t("Настройка"), |ui| self.menu_settings(ui));
+            ui.menu_button(t("Справка"), |ui| self.menu_help(ui));
         });
     }
 
     fn menu_file(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Новая коллекция…").clicked() {
+        if ui.button(t("Новая коллекция…")).clicked() {
             self.open_dialog(Dialog::NewCollection);
             ui.close();
         }
-        if ui.button("Открыть…").clicked() {
+        if ui.button(t("Открыть…")).clicked() {
             if let Some(p) = rfd::FileDialog::new()
                 .add_filter("Tellico files", &["tc", "xml"])
                 .pick_file()
@@ -452,7 +472,7 @@ impl TellicoApp {
             }
             ui.close();
         }
-        ui.menu_button("Открыть недавние", |ui| {
+        ui.menu_button(t("Открыть недавние"), |ui| {
             for p in self.recent_files.clone() {
                 if ui.button(p.display().to_string()).clicked() {
                     self.open_file(&p);
@@ -461,76 +481,76 @@ impl TellicoApp {
             }
         });
         ui.separator();
-        if ui.button("Сохранить").clicked() {
+        if ui.button(t("Сохранить")).clicked() {
             self.save_file(false);
             ui.close();
         }
-        if ui.button("Сохранить как…").clicked() {
+        if ui.button(t("Сохранить как…")).clicked() {
             self.save_file(true);
             ui.close();
         }
         ui.separator();
-        if ui.button("Импорт…").clicked() {
+        if ui.button(t("Импорт…")).clicked() {
             self.open_dialog(Dialog::Import);
             ui.close();
         }
-        if ui.button("Экспорт…").clicked() {
+        if ui.button(t("Экспорт…")).clicked() {
             if self.doc.entry_count() == 0 {
-                self.status = "Нечего экспортировать — коллекция пуста.".into();
+                self.status = t("Нечего экспортировать — коллекция пуста.").into();
             } else {
                 self.open_dialog(Dialog::Export);
             }
             ui.close();
         }
         ui.separator();
-        if ui.button("Печать…").clicked() {
+        if ui.button(t("Печать…")).clicked() {
             self.open_dialog(Dialog::Print);
             ui.close();
         }
         ui.separator();
-        if ui.button("Выход").clicked() {
+        if ui.button(t("Выход")).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
     fn menu_edit(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Отменить").clicked() {
+        if ui.button(t("Отменить")).clicked() {
             self.undo();
             ui.close();
         }
-        if ui.button("Повторить").clicked() {
+        if ui.button(t("Повторить")).clicked() {
             self.redo();
             ui.close();
         }
         ui.separator();
-        if ui.button("Выделить всё").clicked() {
+        if ui.button(t("Выделить всё")).clicked() {
             self.selected = self.visible_entries().iter().map(|e| e.borrow().id).collect();
             ui.close();
         }
-        if ui.button("Снять выделение").clicked() {
+        if ui.button(t("Снять выделение")).clicked() {
             self.selected.clear();
             ui.close();
         }
         ui.separator();
-        if ui.button("Удалить выделенные…").clicked() {
+        if ui.button(t("Удалить выделенные…")).clicked() {
             if !self.selected.is_empty() {
                 self.open_dialog(Dialog::ConfirmDelete);
             }
             ui.close();
         }
-        if ui.button("Объединить выделенные…").clicked() {
+        if ui.button(t("Объединить выделенные…")).clicked() {
             if self.selected.len() >= 2 {
                 self.open_dialog(Dialog::Merge);
             } else {
-                self.status = "Выберите хотя бы две записи для объединения.".into();
+                self.status = t("Выберите хотя бы две записи для объединения.").into();
             }
             ui.close();
         }
-        if ui.button("Цитировать выделенные (\\cite)").clicked() {
+        if ui.button(t("Цитировать выделенные (\\cite)")).clicked() {
             if !self.selected.is_empty() {
                 self.cite_selected();
             } else {
-                self.status = "Выберите записи для цитирования.".into();
+                self.status = t("Выберите записи для цитирования.").into();
             }
             ui.close();
         }
@@ -538,43 +558,36 @@ impl TellicoApp {
 
     fn menu_view(&mut self, ui: &mut egui::Ui) {
         if ui
-            .selectable_label(!self.view_icons, "Обычный вид (таблица)")
+            .selectable_label(!self.view_icons, t("Обычный вид (таблица)"))
             .clicked()
         {
             self.view_icons = false;
             ui.close();
         }
-        if ui.selectable_label(self.view_icons, "Вид значками (обложки)").clicked() {
+        if ui.selectable_label(self.view_icons, t("Вид значками (обложки)")).clicked() {
             self.view_icons = true;
             ui.close();
         }
         ui.separator();
-        if ui.button("Предпросмотр печати (PDF)…").clicked() {
+        if ui.button(t("Предпросмотр печати (PDF)…")).clicked() {
             self.open_dialog(Dialog::Print);
             ui.close();
         }
     }
 
     fn menu_collection(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Новая запись…").clicked() {
+        if ui.button(t("Новая запись…")).clicked() {
             self.begin_edit(0);
             ui.close();
         }
-        if ui.button("Изменить запись…").clicked() {
+        if ui.button(t("Изменить запись…")).clicked() {
             if let Some(id) = self.current_entry {
                 self.begin_edit(id);
             }
             ui.close();
         }
         ui.separator();
-        if ui.button("Поиск в Интернете…").clicked() {
-            self.fetch_results.clear();
-            self.fetch_selected.clear();
-            self.fetch_error.clear();
-            self.open_dialog(Dialog::Fetch);
-            ui.close();
-        }
-        if ui.button("Фильтр…").clicked() {
+        if ui.button(t("Фильтр…")).clicked() {
             if self.filter_rules.is_empty() {
                 self.filter_rules
                     .push((String::new(), "contains".into(), String::new()));
@@ -582,7 +595,7 @@ impl TellicoApp {
             self.open_dialog(Dialog::Filter);
             ui.close();
         }
-        if ui.button("Отчёт-диаграмма…").clicked() {
+        if ui.button(t("Отчёт-диаграмма…")).clicked() {
             if self.report_field.is_empty() {
                 self.report_field = self
                     .doc
@@ -597,7 +610,7 @@ impl TellicoApp {
             ui.close();
         }
         ui.separator();
-        if ui.button("Поля…").clicked() {
+        if ui.button(t("Поля…")).clicked() {
             self.field_editor = self
                 .doc
                 .collection
@@ -619,38 +632,37 @@ impl TellicoApp {
             ui.close();
         }
         ui.separator();
-        if ui.button("Выдать текущую запись…").clicked() {
+        if ui.button(t("Выдать текущую запись…")).clicked() {
             if let Some(id) = self.current_entry {
                 self.open_dialog(Dialog::LendEntry(id));
             }
             ui.close();
         }
-        if ui.button("Вернуть текущую запись").clicked() {
+        if ui.button(t("Вернуть текущую запись")).clicked() {
             if let Some(id) = self.current_entry {
                 self.return_entry(id);
             }
             ui.close();
         }
-        if ui.button("Должники…").clicked() {
+        if ui.button(t("Должники…")).clicked() {
             self.open_dialog(Dialog::Borrowers);
             ui.close();
         }
     }
 
     fn menu_settings(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Настроить Tellico…").clicked() {
-            self.settings_buf.clear();
+        if ui.button(t("Настроить Tellico…")).clicked() {
             self.open_dialog(Dialog::Settings);
             ui.close();
         }
     }
 
     fn menu_help(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Справка…").clicked() {
+        if ui.button(t("Справка…")).clicked() {
             self.open_dialog(Dialog::About);
             ui.close();
         }
-        if ui.button("О программе Tellico").clicked() {
+        if ui.button(t("О программе Tellico")).clicked() {
             self.open_dialog(Dialog::About);
             ui.close();
         }
@@ -668,40 +680,87 @@ impl TellicoApp {
         let mut act_add_entry = false;
         let mut act_fields = false;
         let mut act_report = false;
-        let mut act_filter_dialog = false;
         ui.add_space(1.0);
-        ui.horizontal(|ui| {
+        // wrap planning: the toolbar splits into four groups (actions,
+        // entries, grouping combo, filter box+button). Groups that do
+        // not fit move to the NEXT line as a whole — the filter box
+        // and the Фильтр button always travel together.
+        let est_w = |ui: &egui::Ui, labels: &[&str]| -> f32 {
+            let fid = egui::TextStyle::Body.resolve(ui.style());
+            let mut w = 0.0;
+            for l in labels {
+                let mut lw = 0.0;
+                ui.ctx().fonts_mut(|f| {
+                    for c in l.chars() {
+                        lw += f.glyph_width(&fid, c);
+                    }
+                });
+                // icon(16) + inner padding + spacing around a button
+                w += 16.0 + 22.0 + lw + 14.0;
+            }
+            w
+        };
+        let avail = ui.available_width();
+        let l1 = [t("Новая коллекция"), t("Открыть"), t("Сохранить"), t("Печать")];
+        let l2 = [t("Добавить запись"), t("Поля"), t("Отчёты")];
+        let l3 = [t("Группировать")];
+        let l4 = [t("Фильтр")];
+        let gw = [
+            est_w(ui, &l1.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
+            est_w(ui, &l2.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
+            est_w(ui, &l3.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 160.0,
+            // the filter box (min 90px) + gap + the button + padding
+            est_w(ui, &l4.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 100.0,
+        ];
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut cur = 0.0;
+        for (gi, w) in gw.iter().enumerate() {
+            if cur > 0.0 && cur + w > avail {
+                rows.push(Vec::new());
+                cur = 0.0;
+            }
+            rows.last_mut().unwrap().push(gi);
+            cur += w + 18.0;
+        }
+        let rows = rows;
+        for row in &rows {
+            ui.horizontal(|ui| {
+                for (ri, gi) in row.iter().enumerate() {
+                    if ri > 0 {
+                        ui.separator();
+                    }
+                    match gi {
             // Новая коллекция
-            if self.tool_clicked(ui, "tb-new-collection", "Новая коллекция") {
+            0 => { if self.tool_clicked(ui, "tb-new-collection", &t("Новая коллекция")) {
                 act_new_coll = true;
             }
             // Открыть
-            if self.tool_clicked(ui, "tb-open", "Открыть") {
+            if self.tool_clicked(ui, "tb-open", &t("Открыть")) {
                 act_open = true;
             }
             // Сохранить (enabled when dirty)
             let dirty = self.doc.dirty;
-            if self.tool_clicked_enabled(ui, "tb-save", "Сохранить", dirty) {
+            if self.tool_clicked_enabled(ui, "tb-save", &t("Сохранить"), dirty) {
                 act_save = true;
             }
             // Печать
-            if self.tool_clicked(ui, "tb-print", "Печать") {
+            if self.tool_clicked(ui, "tb-print", &t("Печать")) {
                 act_print = true;
-            }
-            ui.separator();
+            } }
             // Добавить запись
-            if self.tool_clicked(ui, "tb-add-entry", "Добавить запись") {
+            1 => { if self.tool_clicked(ui, "tb-add-entry", &t("Добавить запись")) {
                 act_add_entry = true;
             }
             // Поля
-            if self.tool_clicked(ui, "tb-fields", "Поля") {
+            if self.tool_clicked(ui, "tb-fields", &t("Поля")) {
                 act_fields = true;
             }
             // Отчёты
-            if self.tool_clicked(ui, "tb-reports", "Отчёты") {
+            if self.tool_clicked(ui, "tb-reports", &t("Отчёты")) {
                 act_report = true;
-            }
-            ui.separator();
+            } }
+            // group-by combo
+            2 => {
             // "Группировать" combo (group-by selector in the toolbar)
             let groupable_any = self
                 .doc
@@ -715,7 +774,7 @@ impl TellicoApp {
                     .collection
                     .field_by_name(&self.group_field)
                     .map(|f| f.borrow().title.clone())
-                    .unwrap_or_else(|| "Группировать".into());
+                    .unwrap_or_else(|| t("Группировать"));
                 egui::ComboBox::from_id_salt("tb-group")
                     .selected_text(cur_title)
                     .width(150.0)
@@ -733,23 +792,36 @@ impl TellicoApp {
                         }
                     });
             }
-            ui.separator();
+            }
+            3 => {
             // Фильтр box + button (accent when a filter is active);
-            // shrink when the toolbar is crowded (egui right panel edge)
+            // the box is a live quick-search field: typing filters the
+            // entry list immediately (the visible_entries() query
+            // matches every field value against this text)
             let mut q = self.filter_text.clone();
             let avail = ui.available_width();
             let w = (avail - 120.0).clamp(90.0, 190.0);
             ui.add(
                 egui::TextEdit::singleline(&mut q)
-                    .hint_text("Фильтр...")
+                    .hint_text(t("Фильтр..."))
                     .desired_width(w),
             );
+            // write the text back — without this the edit was silently
+            // dropped every frame and the box looked read-only
+            self.filter_text = q;
             let filtered = !self.filter_text.is_empty() || self.active_filter.is_some();
             let ftex = if filtered { ACCENT } else { TEXT_DIM };
-            if ui.button(egui::RichText::new("Фильтр").color(ftex)).clicked() {
-                act_filter_dialog = true;
-            }
-        });
+            if ui.button(egui::RichText::new(t("Фильтр")).color(ftex)).clicked() {
+                // the button simply applies what is typed: the text
+                // search runs (it is live) and any rule-based filter
+                // from the advanced dialog is cleared
+                self.active_filter = None;
+            } }
+                    _ => {}
+                    }
+                }
+            });
+        }
         ui.add_space(3.0);
         // apply deferred actions (borrow checker safe)
         if act_new_coll {
@@ -805,13 +877,6 @@ impl TellicoApp {
             }
             self.open_dialog(Dialog::Report);
         }
-        if act_filter_dialog {
-            if self.filter_rules.is_empty() {
-                self.filter_rules
-                    .push((String::new(), "contains".into(), String::new()));
-            }
-            self.open_dialog(Dialog::Filter);
-        }
     }
 
     /// A toolbar button with a 16px icon + text label; true when clicked.
@@ -844,6 +909,7 @@ impl TellicoApp {
     }
 
     /// A toolbar button with a 16px icon + text label (KDE style).
+    #[allow(dead_code)]
     fn tool_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -884,7 +950,7 @@ impl TellicoApp {
         let frame = egui::Frame::default().fill(BG_PANEL).inner_margin(egui::Margin::same(6));
         frame.show(ui, |ui| {
             // panel caption like the KDE group view ("Группа" header)
-            ui.label(egui::RichText::new("Группа").strong());
+            ui.label(egui::RichText::new(t("Группа")).strong());
             ui.separator();
             // header combo like the KDE group view header
             let groupable: Vec<String> = self
@@ -897,7 +963,7 @@ impl TellicoApp {
                 .collect();
             egui::ComboBox::from_id_salt("groupfield-header")
                 .selected_text(if self.group_field.is_empty() {
-                    "Группа".to_string()
+                    t("Группа").to_string()
                 } else {
                     self.doc
                         .collection
@@ -924,7 +990,7 @@ impl TellicoApp {
 
             // "Все записи" + groups with counts
             let total = self.doc.entry_count();
-            let header = format!("Все записи ({})", total);
+            let header = tf("Все записи ({})", &[&total]);
             if self.group_field.is_empty() {
                 if ui
                     .selectable_label(false, &header)
@@ -1001,48 +1067,93 @@ impl TellicoApp {
 
         let list = self.sorted_visible();
         let row_h = ui.text_style_height(&egui::TextStyle::Body);
-        // auto_shrink([false; 2]): the scroll area takes the whole
-        // available width — the scrollbar sits at the right edge of the
-        // panel and does NOT change its position/width with the width
-        // of the entries (Grid) inside; the panel itself narrows when
-        // the entry view (Panel::right) is widened by the user
-        egui::ScrollArea::vertical()
-            .auto_shrink([false; 2])
-            .show_rows(ui, row_h, list.len(), |ui, range| {
-            egui::Grid::new("entries")
-                .striped(true)
-                .num_columns(extra.len() + 1)
-                .show(ui, |ui| {
-                    // header: "Название" first (screenshot 1)
-                    if ui
-                        .selectable_label(false, egui::RichText::new("Название").strong())
-                        .clicked()
-                    {
-                        self.sort_col = "title".into();
-                        self.sort_asc = if self.sort_col == "title" {
-                            !self.sort_asc
+        // FIXED column widths by content type (egui_extras Table):
+        // a Grid recomputes column widths from the visible rows, so
+        // the columns "jumped" while scrolling; the table builder lays
+        // every row in a column of a constant width chosen from the
+        // field type: rating/date/number are narrow, choice/paragraph
+        // wider, the title takes the remaining width (at least 180px)
+        let avail_w = ui.available_width();
+        let type_w = |name: &str| -> f32 {
+            let ft = self
+                .doc
+                .collection
+                .field_by_name(name)
+                .map(|f| f.borrow().field_type);
+            match ft {
+                Some(FieldType::Rating) => 64.0,
+                Some(FieldType::Number) => 72.0,
+                Some(FieldType::Bool) => 64.0,
+                Some(FieldType::Date) => 96.0,
+                Some(FieldType::Image) => 90.0,
+                Some(FieldType::Url) | Some(FieldType::Link) => 130.0,
+                Some(FieldType::Choice) => 120.0,
+                Some(FieldType::Para) => 170.0,
+                _ => 140.0,
+            }
+        };
+        let mut extra_w: Vec<f32> = extra.iter().map(|c| type_w(c)).collect();
+        // title gets what is left (min 180px); if the extras do not
+        // fit, they shrink proportionally
+        let mut title_w = avail_w - extra_w.iter().sum::<f32>() - 30.0;
+        if title_w < 180.0 {
+            let over = 180.0 - title_w;
+            let sum: f32 = extra_w.iter().sum();
+            if sum > 0.0 {
+                for w in extra_w.iter_mut() {
+                    *w = (*w - over * (*w / sum)).max(48.0);
+                }
+            }
+            title_w = avail_w - extra_w.iter().sum::<f32>() - 30.0;
+        }
+        use egui_extras::{Column, TableBuilder};
+        let mut table = TableBuilder::new(ui)
+            .striped(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::exact(title_w));
+        for w in &extra_w {
+            table = table.column(Column::exact(*w));
+        }
+        table
+            .drag_to_scroll(egui::scroll_area::DragScroll::Never)
+            .min_scrolled_height(row_h)
+            .header(20.0, |mut header| {
+                for (_i, col_name) in std::iter::once(&"title".to_string())
+                    .chain(extra.iter())
+                    .enumerate()
+                {
+                    header.col(|ui| {
+                        let label = if col_name == "title" {
+                            t("Название").to_string()
                         } else {
-                            true
+                            self.doc
+                                .collection
+                                .field_by_name(col_name)
+                                .map(|f| field_title_ru(col_name, &f.borrow().title))
+                                .unwrap_or_else(|| col_name.clone())
                         };
-                    }
-                    for c in &extra {
-                        let ftitle = self
-                            .doc
-                            .collection
-                            .field_by_name(c)
-                            .map(|f| field_title_ru(c, &f.borrow().title))
-                            .unwrap_or_else(|| c.clone());
-                        if ui.selectable_label(false, egui::RichText::new(ftitle).strong()).clicked()
+                        if ui
+                            .selectable_label(false, egui::RichText::new(label).strong())
+                            .clicked()
                         {
-                            self.sort_col = c.clone();
-                            self.sort_asc = !self.sort_asc;
+                            if self.sort_col != *col_name {
+                                self.sort_col = col_name.clone();
+                                self.sort_asc = true;
+                            } else {
+                                self.sort_asc = !self.sort_asc;
+                            }
                         }
-                    }
-                    ui.end_row();
-                    for e in &list[range] {
-                        let id = e.borrow().id;
-                        let selected = self.selected.contains(&id);
-                        let title = e.borrow().field("title");
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(row_h, list.len(), |mut row| {
+                    let ri = row.index();
+                    let e = list[ri].clone();
+                    let id = e.borrow().id;
+                    let selected = self.selected.contains(&id);
+                    let title = e.borrow().field("title");
+                    row.col(|ui| {
                         if ui.selectable_label(selected, title).clicked() {
                             self.current_entry = Some(id);
                             if selected {
@@ -1051,7 +1162,9 @@ impl TellicoApp {
                                 self.selected.insert(id);
                             }
                         }
-                        for c in &extra {
+                    });
+                    for c in &extra {
+                        row.col(|ui| {
                             // rating columns draw as star icons
                             // (ratingfieldwidget.cpp)
                             let is_rating = self
@@ -1079,11 +1192,10 @@ impl TellicoApp {
                             } else {
                                 ui.label(e.borrow().field(c));
                             }
-                        }
-                        ui.end_row();
+                        });
                     }
                 });
-        });
+            });
         // keyboard: delete
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !self.selected.is_empty() {
             self.open_dialog(Dialog::ConfirmDelete);
@@ -1099,7 +1211,7 @@ impl TellicoApp {
                 // logo + big title
                 ui.horizontal(|ui| {
                     if let Some(logo) = self.logo() {
-                        let size = logo.size_vec2();
+                        let size = logo.resolution_vec2();
                         let scale = (56.0 / size.x).min(1.0);
                         ui.image(egui::load::SizedTexture::new(logo.id(), size * scale));
                         ui.add_space(12.0);
@@ -1108,22 +1220,35 @@ impl TellicoApp {
                 });
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Приложение для управления коллекциями, свободное и простое")
+                    egui::RichText::new(t("Приложение для управления коллекциями, свободное и простое"))
                         .italics()
                         .color(TEXT_DIM),
                 );
                 ui.add_space(16.0);
-                // boxed welcome card with the accent border
+                // boxed welcome card with the accent border: centered,
+                // bounded to ~560px so it does not stretch across the
+                // full panel width on wide windows
                 let frame = egui::Frame::default()
                     .fill(BG_WINDOW)
                     .stroke(egui::Stroke::new(1.0, SELECTION))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::same(14));
-                frame.show(ui, |ui| {
-                    ui.set_max_width(560.0);
-                    ui.horizontal(|ui| {
-                        self.emoji(ui, "tw-books");
-                        ui.heading("Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE");
+                // a bounded card centered in the panel: an explicit
+                // 560px vertical Ui holds the frame; the leftover space
+                // on the left centers it
+                let avail = ui.available_width();
+                let left = ((avail - 588.0) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add_space(left);
+                    ui.vertical(|ui| {
+                        ui.set_width(560.0);
+                        frame.show(ui, |ui| {
+                    // horizontal_wrapped: the heading wraps at the card
+                    // width instead of stretching the card to the text
+                    ui.horizontal_wrapped(|ui| {
+                        self.emoji(ui, '📚');
+                        ui.heading(t("Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE"));
                     });
                     ui.add_space(6.0);
                     ui.label(
@@ -1133,17 +1258,19 @@ impl TellicoApp {
                          вино и библиографии.",
                     );
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        self.emoji(ui, "tw-sparkles");
+                    ui.horizontal_wrapped(|ui| {
+                        self.emoji(ui, '✨');
                         ui.label(
                             egui::RichText::new(
-                                "Начните с «Коллекция → Новая коллекция…» или «Файл → Открыть…»,                                  затем добавьте записи через «Коллекция → Новая запись…»                                  или поиск в Интернете.",
+                                "Начните с «Коллекция → Новая коллекция…» или «Файл → Открыть…», затем добавьте записи через «Коллекция → Новая запись…».",
                             )
                             .color(TEXT_DIM),
                         );
                     });
                 });
-            });
+                    }); // welcome card Frame::show
+                    });
+                });
         });
     }
 
@@ -1151,15 +1278,15 @@ impl TellicoApp {
     fn draw_details(&mut self, ui: &mut egui::Ui) {
         let frame = egui::Frame::default().fill(BG_PANEL).inner_margin(egui::Margin::same(6));
         frame.show(ui, |ui| {
-            ui.heading(egui::RichText::new("Детали").strong());
+            ui.heading(egui::RichText::new(t("Детали")).strong());
             ui.separator();
             let id = match self.current_entry {
                 Some(id) => id,
                 None => {
                     ui.horizontal(|ui| {
-                        self.emoji(ui, "tw-point-up");
+                        self.emoji(ui, '👆');
                         ui.label(
-                            egui::RichText::new("Выберите запись, чтобы увидеть её детали.")
+                            egui::RichText::new(t("Выберите запись, чтобы увидеть её детали."))
                                 .color(TEXT_DIM),
                         );
                     });
@@ -1169,7 +1296,7 @@ impl TellicoApp {
             let e = match self.doc.collection.entries.iter().find(|e| e.borrow().id == id) {
                 Some(e) => e.clone(),
                 None => {
-                    ui.label("Запись больше не существует.");
+                    ui.label(t("Запись больше не существует."));
                     return;
                 }
             };
@@ -1185,11 +1312,11 @@ impl TellicoApp {
                 let image_id = e.borrow().field(&fname);
                 if !image_id.is_empty() {
                     if let Some(tex) = self.cover_texture(ui.ctx(), &image_id) {
-                        let size = tex.size_vec2();
+                        let size = tex.resolution_vec2();
                         let scale = (140.0 / size.x).min(1.0);
                         ui.image(egui::load::SizedTexture::new(tex.id(), size * scale));
                     } else {
-                        ui.label("(изображение недоступно)");
+                        ui.label(t("(изображение недоступно)"));
                     }
                 }
             }
@@ -1218,6 +1345,14 @@ impl TellicoApp {
                         } else {
                             ui.label(value);
                         }
+                    } else if fb.field_type == FieldType::Url {
+                        // web links open in the system default browser
+                        // (xdg-open on Linux — like the C++ KRun::openUrl)
+                        if value.starts_with("http://") || value.starts_with("https://") {
+                            ui.hyperlink(&value);
+                        } else {
+                            ui.hyperlink(format!("https://{}", value));
+                        }
                     } else {
                         ui.label(value);
                     }
@@ -1228,24 +1363,24 @@ impl TellicoApp {
                 (eb.cdate.clone(), eb.mdate.clone())
             };
             if let Some(c) = cdate {
-                ui.label(egui::RichText::new(format!("Создано: {}", c)).color(TEXT_DIM).small());
+                ui.label(egui::RichText::new(tf("Создано: {}", &[&c])).color(TEXT_DIM).small());
             }
             if let Some(m) = mdate {
                 ui.label(
-                    egui::RichText::new(format!("Изменено: {}", m))
+                    egui::RichText::new(tf("Изменено: {}", &[&m]))
                         .color(TEXT_DIM)
                         .small(),
                 );
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Изменить…").clicked() {
+                if ui.button(t("Изменить…")).clicked() {
                     self.begin_edit(id);
                 }
-                if ui.button("Выдать…").clicked() {
+                if ui.button(t("Выдать…")).clicked() {
                     self.open_dialog(Dialog::LendEntry(id));
                 }
-                if ui.button("Вернуть").clicked() {
+                if ui.button(t("Вернуть")).clicked() {
                     self.return_entry(id);
                 }
             });
@@ -1308,27 +1443,25 @@ impl TellicoApp {
             Dialog::Fields => self.dialog_fields(ctx),
             Dialog::AddField => self.dialog_add_field(ctx),
             Dialog::Print => self.dialog_print(ctx),
-            // the extra dialogs (fetch, filter, report, export, import,
+            // the extra dialogs (filter, report, export, import,
             // merge, settings) are drawn by dialogs.rs
-            Dialog::Fetch => self.dialog_fetch(ctx),
             Dialog::Filter => self.dialog_filter(ctx),
             Dialog::Report => self.dialog_report(ctx),
             Dialog::Export => self.dialog_export(ctx),
             Dialog::Import => self.dialog_import(ctx),
             Dialog::Merge => self.dialog_merge(ctx),
             Dialog::Settings => self.dialog_settings(ctx),
-            _ => {}
         }
     }
 
     fn dialog_new_collection(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut create: Option<CollectionType> = None;
-        egui::Window::new("Новая коллекция")
+        egui::Window::new(t("Новая коллекция"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("Выберите тип коллекции:");
+                ui.label(t("Выберите тип коллекции:"));
                 ui.spacing();
                 for t in [
                     CollectionType::Book,
@@ -1370,18 +1503,18 @@ impl TellicoApp {
 
     fn dialog_about(&mut self, ctx: &egui::Context) {
         let mut open = true;
-        egui::Window::new("О программе Tellico")
+        egui::Window::new(t("О программе Tellico"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
                 if let Some(logo) = self.logo() {
-                    let size = logo.size_vec2();
+                    let size = logo.resolution_vec2();
                     let scale = (80.0 / size.x).min(1.0);
                     ui.image(egui::load::SizedTexture::new(logo.id(), size * scale));
                 }
                 ui.heading("Tellico+");
-                ui.label("Приложение для управления коллекциями, свободное и простое.");
-                ui.label("Rust + egui порт приложения KDE Tellico.");
+                ui.label(t("Приложение для управления коллекциями, свободное и простое."));
+                ui.label(t("Rust + egui порт приложения KDE Tellico."));
                 ui.separator();
                 ui.label(
                     egui::RichText::new(
@@ -1392,7 +1525,7 @@ impl TellicoApp {
                     .color(TEXT_DIM),
                 );
                 ui.separator();
-                if ui.button("Закрыть").clicked() {
+                if ui.button(t("Закрыть")).clicked() {
                     self.close_dialog_now(&Dialog::About);
                 }
             });
@@ -1405,17 +1538,17 @@ impl TellicoApp {
         let n = self.selected.len();
         let mut open = true;
         let mut do_del = false;
-        egui::Window::new("Удаление записей")
+        egui::Window::new(t("Удаление записей"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(format!("Удалить {} выбранных записей?", n));
+                ui.label(tf("Удалить {} выбранных записей?", &[&n]));
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Удалить").clicked() {
+                    if ui.button(t("Удалить")).clicked() {
                         do_del = true;
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(t("Отмена")).clicked() {
                         self.close_dialog_now(&Dialog::ConfirmDelete);
                     }
                 });
@@ -1432,7 +1565,7 @@ impl TellicoApp {
     fn dialog_lend(&mut self, ctx: &egui::Context, id: i64) {
         let mut open = true;
         let mut do_lend = false;
-        egui::Window::new("Выдача записи")
+        egui::Window::new(t("Выдача записи"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -1443,17 +1576,17 @@ impl TellicoApp {
                     .iter()
                     .find(|e| e.borrow().id == id);
                 let title = e.map(|e| e.borrow().field("title")).unwrap_or_default();
-                ui.label(format!("Выдать «{}»:", title));
-                ui.label("Кому:");
+                ui.label(tf("Выдать «{}»:", &[&title]));
+                ui.label(t("Кому:"));
                 ui.text_edit_singleline(&mut self.lend_borrower);
-                ui.label("До какой даты (гггг-мм-дд):");
+                ui.label(t("До какой даты (гггг-мм-дд):"));
                 ui.text_edit_singleline(&mut self.lend_due);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Выдать").clicked() {
+                    if ui.button(t("Выдать")).clicked() {
                         do_lend = true;
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(t("Отмена")).clicked() {
                     }
                 });
             });
@@ -1466,7 +1599,7 @@ impl TellicoApp {
 
     fn dialog_borrowers(&mut self, ctx: &egui::Context) {
         let mut open = true;
-        egui::Window::new("Должники")
+        egui::Window::new(t("Должники"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(420.0)
@@ -1485,12 +1618,12 @@ impl TellicoApp {
                     .collect();
                 // header with the person icon (KDE borrower icon)
                 ui.horizontal(|ui| {
-                    self.emoji(ui, "tw-person");
-                    ui.label(egui::RichText::new("Выданные записи:").strong());
+                    self.emoji(ui, '👤');
+                    ui.label(egui::RichText::new(t("Выданные записи:")).strong());
                 });
                 ui.separator();
                 if loans.is_empty() {
-                    ui.label("Нет выданных записей.");
+                    ui.label(t("Нет выданных записей."));
                 } else {
                     egui::Grid::new("borrowers").striped(true).show(ui, |ui| {
                         ui.strong("Запись");
@@ -1502,7 +1635,7 @@ impl TellicoApp {
                                 let eb = e.borrow();
                                 (
                                     eb.field("loaned-to"),
-                                    format!("до {}", eb.field("loaned-until")),
+                                    tf("до {}", &[&eb.field("loaned-until")]),
                                 )
                             };
                             ui.label(e.borrow().field("title"));
@@ -1513,7 +1646,7 @@ impl TellicoApp {
                     });
                 }
                 ui.separator();
-                if ui.button("Закрыть").clicked() {
+                if ui.button(t("Закрыть")).clicked() {
                     self.close_dialog_now(&Dialog::Borrowers);
                 }
             });
@@ -1527,19 +1660,19 @@ impl TellicoApp {
     fn dialog_print(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_pdf = false;
-        egui::Window::new("Печать")
+        egui::Window::new(t("Печать"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("Печать коллекции в виде отчёта PDF:");
+                ui.label(t("Печать коллекции в виде отчёта PDF:"));
                 ui.separator();
                 ui.checkbox(&mut self.print_grouped, "Группировать по первому группируемому полю");
                 ui.checkbox(&mut self.print_headers, "Печатать заголовки полей");
                 ui.separator();
-                if ui.button("Сохранить как PDF…").clicked() {
+                if ui.button(t("Сохранить как PDF…")).clicked() {
                     do_pdf = true;
                 }
-                if ui.button("Отмена").clicked() {
+                if ui.button(t("Отмена")).clicked() {
                     self.close_dialog_now(&Dialog::Print);
                 }
             });
@@ -1554,8 +1687,8 @@ impl TellicoApp {
             if let Some(p) = path {
                 match crate::print::export_pdf(&self.doc, &p, self.print_grouped, self.print_headers)
                 {
-                    Ok(n) => self.status = format!("Напечатано {} страниц в {}.", n, p.display()),
-                    Err(e) => self.status = format!("Печать не удалась: {}", e),
+                    Ok(n) => self.status = tf("Напечатано {} страниц в {}.", &[&n, &p.display()]),
+                    Err(e) => self.status = tf("Печать не удалась: {}", &[&e]),
                 }
             }
             self.close_dialog_now(&Dialog::Print);
@@ -1564,7 +1697,7 @@ impl TellicoApp {
     fn dialog_edit_entry(&mut self, ctx: &egui::Context, id: crate::data::entry::EntryId) {
         let mut open = true;
         let mut do_save = false;
-        let mut do_delete = false;
+        let do_delete = false;
         let mut do_new = false;
         let window = egui::Window::new(if id == 0 { "Новая запись" } else { "Изменение записи" })
             .default_pos(self.dialog_pos())
@@ -1575,7 +1708,7 @@ impl TellicoApp {
                 // the "Общее" tab (screenshot 3): an egui::TextEdit-like
                 // tab caption above the framed form
                 ui.horizontal(|ui| {
-                    let tab = egui::RichText::new("Общее").strong().color(ACCENT);
+                    let tab = egui::RichText::new(t("Общее")).strong().color(ACCENT);
                     let resp = ui.selectable_label(true, tab);
                     let _ = resp;
                     ui.separator();
@@ -1584,7 +1717,17 @@ impl TellicoApp {
                     .stroke(egui::Stroke::new(1.0, ACCENT))
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                // max_height keeps the CONTENT below the program window:
+                // egui expands a window to its content size every frame
+                // (desired_size.max(last_content_size)), so without the
+                // cap the entry window could never be made smaller than
+                // the form. With the cap the window stays at its
+                // user-chosen height and the form scrolls inside.
+                let max_h = ctx.input(|i| i.content_rect().height()) - 220.0;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .max_height(max_h)
+                    .show(ui, |ui| {
                     let field_names: Vec<String> = self.doc.collection.field_names();
                     for fname in field_names {
                         // find the field definition
@@ -1798,6 +1941,7 @@ impl TellicoApp {
                                 let mut do_up: Option<usize> = None;
                                 let mut do_down: Option<usize> = None;
                                 let mut open_id: Option<i64> = None;
+                                let mut view_id: Option<i64> = None;
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
                                     ui.set_min_width(220.0);
                                     egui::ScrollArea::vertical()
@@ -1813,7 +1957,7 @@ impl TellicoApp {
                                                     .find(|e| e.borrow().id == *id)
                                                     .map(|e| e.borrow().field("title"))
                                                     .unwrap_or_else(|| {
-                                                        format!("(запись {} не найдена)", id)
+                                                        tf("(запись {} не найдена)", &[&id])
                                                     });
                                                 let resp = ui.selectable_label(
                                                     self.link_sel_row == Some(row),
@@ -1821,6 +1965,9 @@ impl TellicoApp {
                                                 );
                                                 if resp.clicked() {
                                                     self.link_sel_row = Some(row);
+                                                    // open the linked entry in the
+                                                    // VIEW mode (details panel)
+                                                    view_id = Some(*id);
                                                 }
                                                 if resp.double_clicked() {
                                                     open_id = Some(*id);
@@ -1828,9 +1975,9 @@ impl TellicoApp {
                                             }
                                             if ids.is_empty() {
                                                 ui.horizontal(|ui| {
-                                                    self.emoji(ui, "tw-link");
+                                                    self.emoji(ui, '🔗');
                                                     ui.label(
-                                                        egui::RichText::new("Нет связей")
+                                                        egui::RichText::new(t("Нет связей"))
                                                             .italics()
                                                             .color(TEXT_DIM),
                                                     );
@@ -1902,9 +2049,10 @@ impl TellicoApp {
                                 }
                                 if do_add_link {
                                     // pick-an-entry combo (like the C++
-                                    // QInputDialog::getItem): all entries
-                                    // except the current one
+                                    // QInputDialog::getItem); all entries,
+                                    // including the one being edited
                                     self.link_pick_open = !self.link_pick_open;
+                                    self.link_pick_query.clear();
                                     self.link_edit_field = Some(fb.name.clone());
                                 }
                                 // apply the id chosen in the picker (no duplicates)
@@ -1919,6 +2067,11 @@ impl TellicoApp {
                                     .map(|i| i.to_string())
                                     .collect::<Vec<_>>()
                                     .join("; ");
+                                // a single click shows the linked entry in
+                                // the details panel (view mode)
+                                if let Some(lid) = view_id {
+                                    self.current_entry = Some(lid);
+                                }
                                 // double-click opens the linked entry editor
                                 // (through the window manager, so a dirty
                                 // current editor asks about unsaved changes)
@@ -1938,17 +2091,17 @@ impl TellicoApp {
                 // bottom buttons (screenshot 3): Новая запись / Закрыть /
                 // Сохранить запись / Справка
                 ui.horizontal(|ui| {
-                    if ui.button("Новая запись").clicked() {
+                    if ui.button(t("Новая запись")).clicked() {
                         do_new = true;
                     }
-                    if ui.button("Закрыть").clicked() {
+                    if ui.button(t("Закрыть")).clicked() {
                         self.request_close_dialog(&Dialog::EditEntry(id));
                     }
-                    if ui.button("Сохранить запись").clicked() {
+                    if ui.button(t("Сохранить запись")).clicked() {
                         do_save = true;
                     }
-                    if ui.button("Справка").clicked() {
-                        self.status = "Заполните поля записи и нажмите «Сохранить запись».".into();
+                    if ui.button(t("Справка")).clicked() {
+                        self.status = t("Заполните поля записи и нажмите «Сохранить запись».").into();
                     }
                 });
             });
@@ -2026,7 +2179,7 @@ impl TellicoApp {
         let mut raise = false;
         let pos = self.dialog_pos();
         self.fields_dlg_pos = Some(pos);
-        let window = egui::Window::new("Поля коллекции")
+        let window = egui::Window::new(t("Поля коллекции"))
             .default_pos(pos)
             .open(&mut open)
             .default_size(egui::vec2(760.0, 560.0))
@@ -2039,20 +2192,20 @@ impl TellicoApp {
                     .show(ui, |ui| {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if ui.button("По умолчанию").clicked() {
+                            if ui.button(t("По умолчанию")).clicked() {
                                 do_defaults = true;
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button("Справка").clicked() {
+                                    if ui.button(t("Справка")).clicked() {
                                         self.status =
                                             "Поля коллекции: настройка структуры полей.".into();
                                     }
-                                    if ui.button("Применить").clicked() {
+                                    if ui.button(t("Применить")).clicked() {
                                         do_apply = true;
                                     }
-                                    if ui.button("Отмена").clicked() {
+                                    if ui.button(t("Отмена")).clicked() {
                                         self.request_close_dialog(&Dialog::Fields);
                                     }
                                     if ui.button("OK").clicked() {
@@ -2074,19 +2227,19 @@ impl TellicoApp {
                     .exact_size(230.0)
                     .show(ui, |ui| {
                         ui.set_min_width(220.0);
-                        ui.label(egui::RichText::new("Текущие поля").strong());
+                        ui.label(egui::RichText::new(t("Текущие поля")).strong());
                         ui.separator();
                         // Создать / Удалить / ↑ / ↓ — above the list
                         // one compact button row above the list (like
                         // the C++ CollectionFieldsDialog toolbar)
                         ui.horizontal(|ui| {
-                            if ui.button("Создать…").clicked() {
+                            if ui.button(t("Создать…")).clicked() {
                                 do_add = true;
                             }
                             if ui
                                 .add_enabled(
                                     sel_idx.is_some(),
-                                    egui::Button::new("Удалить"),
+                                    egui::Button::new(t("Удалить")),
                                 )
                                 .clicked()
                             {
@@ -2132,41 +2285,48 @@ impl TellicoApp {
                             });
                     }); // left Panel::show
                 // ---- right column: field properties ----
-                // ScrollArea fills the remaining width and height; the
-                // inner margin mirrors the left panel padding so both
-                // columns sit symmetrically on the separator
+                // ScrollArea fills the remaining width and height; a
+                // frame with an inner margin keeps the properties away
+                // from the separator — it used to sit flush against it
                 egui::ScrollArea::vertical()
                     .id_salt("field-props-scroll")
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
-                        ui.add_space(2.0);
+                        egui::Frame::default()
+                            .inner_margin(egui::Margin {
+                                left: 14,
+                                right: 10,
+                                top: 2,
+                                bottom: 4,
+                            })
+                            .show(ui, |ui| {
                         match sel_idx {
                             None => {
-                                ui.label("Выберите поле слева.");
+                                ui.label(t("Выберите поле слева."));
                             }
                             Some(i) => {
                                 let fdef = self.doc.collection.fields[i].clone();
                                 let mut fb = fdef.borrow().clone();
 
                                 // (a) Свойства поля
-                                ui.label(egui::RichText::new("Свойства поля").strong());
+                                ui.label(egui::RichText::new(t("Свойства поля")).strong());
                                 ui.separator();
                                 egui::Grid::new("field-props")
                                     .num_columns(2)
                                     .show(ui, |ui| {
-                                        ui.label("Название:");
+                                        ui.label(t("Название:"));
                                         ui.text_edit_singleline(&mut fb.title);
                                         ui.end_row();
-                                        ui.label("Категория:");
+                                        ui.label(t("Категория:"));
                                         ui.text_edit_singleline(&mut fb.category);
                                         ui.end_row();
-                                        ui.label("Описание:");
+                                        ui.label(t("Описание:"));
                                         let mut desc =
                                             fb.property("description").cloned().unwrap_or_default();
                                         ui.text_edit_singleline(&mut desc);
                                         fb.set_property("description", &desc);
                                         ui.end_row();
-                                        ui.label("Тип:");
+                                        ui.label(t("Тип:"));
                                         // editable type (like the C++
                                         // field dialog): switching the
                                         // type only changes how the
@@ -2217,21 +2377,21 @@ impl TellicoApp {
 
                                 ui.add_space(8.0);
                                 // (b) Параметры значения
-                                ui.label(egui::RichText::new("Параметры значения").strong());
+                                ui.label(egui::RichText::new(t("Параметры значения")).strong());
                                 ui.separator();
                                 egui::Grid::new("field-vals")
                                     .num_columns(2)
                                     .show(ui, |ui| {
-                                        ui.label("Значение по умолчанию:");
+                                        ui.label(t("Значение по умолчанию:"));
                                         ui.text_edit_singleline(&mut fb.default_value);
                                         ui.end_row();
-                                        ui.label("Шаблон значений:");
+                                        ui.label(t("Шаблон значений:"));
                                         let mut tmpl =
                                             fb.property("template").cloned().unwrap_or_default();
                                         ui.text_edit_singleline(&mut tmpl);
                                         fb.set_property("template", &tmpl);
                                         ui.end_row();
-                                        ui.label("Допустимые значения:");
+                                        ui.label(t("Допустимые значения:"));
                                         if fb.field_type == FieldType::Choice {
                                             let mut allowed = fb.allowed.join("; ");
                                             ui.text_edit_singleline(&mut allowed);
@@ -2242,13 +2402,13 @@ impl TellicoApp {
                                                 .collect();
                                         } else {
                                             ui.label(
-                                                egui::RichText::new("(для типа «Выбор»)")
+                                                egui::RichText::new(t("(для типа «Выбор»)"))
                                                     .small()
                                                     .color(TEXT_DIM),
                                             );
                                         }
                                         ui.end_row();
-                                        ui.label("Форматирование:");
+                                        ui.label(t("Форматирование:"));
                                         let fmts: [(&str, i64); 5] = [
                                             ("Без форматирования", 0),
                                             ("Форматировать как заголовок", 1),
@@ -2277,7 +2437,7 @@ impl TellicoApp {
 
                                 ui.add_space(8.0);
                                 // (c) Характеристики поля
-                                ui.label(egui::RichText::new("Характеристики поля").strong());
+                                ui.label(egui::RichText::new(t("Характеристики поля")).strong());
                                 ui.separator();
                                 let mut completion = fb.allows_completion();
                                 ui.checkbox(&mut completion, "Автоматическое дополнение");
@@ -2304,6 +2464,7 @@ impl TellicoApp {
                                 *self.doc.collection.fields[i].borrow_mut() = fb;
                             }
                         }
+                            }); // inner margin Frame::show
                     }); // right column ScrollArea::show
             });
         // clicking anywhere in the window body raises it
@@ -2320,25 +2481,35 @@ impl TellicoApp {
             // like the C++ removeField: refuse to remove mandatory fields
             let name = self.doc.collection.fields[i].borrow().name.clone();
             if ["title", "cdate", "mdate"].contains(&name.as_str()) {
-                self.status = format!("Поле «{}» нельзя удалить.", name);
+                self.status = tf("Поле «{}» нельзя удалить.", &[&name]);
             } else {
                 self.doc.collection.fields.remove(i);
                 self.field_sel = None;
                 self.doc.dirty = true;
-                self.status = format!("Поле «{}» удалено.", name);
+                self.status = tf("Поле «{}» удалено.", &[&name]);
             }
         }
         if let Some(i) = do_up {
             if i > 0 {
                 self.doc.collection.fields.swap(i, i - 1);
-                self.field_sel = None;
+                // keep the selection on the moved field so repeated
+                // ↑ presses keep moving it without re-clicking
+                self.field_sel = self.doc.collection.fields[i - 1]
+                    .borrow()
+                    .name
+                    .clone()
+                    .into();
                 self.doc.dirty = true;
             }
         }
         if let Some(i) = do_down {
             if i + 1 < self.doc.collection.fields.len() {
                 self.doc.collection.fields.swap(i, i + 1);
-                self.field_sel = None;
+                self.field_sel = self.doc.collection.fields[i + 1]
+                    .borrow()
+                    .name
+                    .clone()
+                    .into();
                 self.doc.dirty = true;
             }
         }
@@ -2347,17 +2518,17 @@ impl TellicoApp {
         }
         if do_defaults {
             // restore this collection type's default fields
-            let t = self.doc.collection.coll_type;
-            let mut fresh = crate::data::collection::Collection::new(t);
+            let ct = self.doc.collection.coll_type;
+            let mut fresh = crate::data::collection::Collection::new(ct);
             crate::collections::add_default_fields(&mut fresh);
             self.doc.collection.fields = fresh.fields;
             self.field_sel = None;
             self.doc.dirty = true;
-            self.status = "Поля восстановлены к значениям по умолчанию.".into();
+            self.status = t("Поля восстановлены к значениям по умолчанию.").into();
         }
         if do_apply || do_ok {
             self.doc.dirty = true;
-            self.status = "Структура полей обновлена.".into();
+            self.status = t("Структура полей обновлена.").into();
         }
         if raise {
             self.raise_dialog(&Dialog::Fields);
@@ -2399,20 +2570,20 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 }
             },
         ).unwrap_or_else(|| self.dialog_pos());
-        let win = egui::Window::new("Добавить поле")
+        let _win = egui::Window::new(t("Добавить поле"))
             .default_pos(pos)
             .open(&mut open)
             .default_size(egui::vec2(420.0, 360.0))
             .min_size(egui::vec2(380.0, 300.0))
             .show(ctx, |ui| {
                 egui::Grid::new("add-field").striped(true).show(ui, |ui| {
-                    ui.label("Название (имя поля):");
+                    ui.label(t("Название (имя поля):"));
                     ui.text_edit_singleline(&mut name);
                     ui.end_row();
-                    ui.label("Заголовок:");
+                    ui.label(t("Заголовок:"));
                     ui.text_edit_singleline(&mut title);
                     ui.end_row();
-                    ui.label("Тип:");
+                    ui.label(t("Тип:"));
                     let types: [(&str, i64); 11] = [
                         ("Простой текст", 1),
                         ("Абзац", 2),
@@ -2437,22 +2608,22 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         });
                     ftype = types[sel].1;
                     ui.end_row();
-                    ui.label("Категория:");
+                    ui.label(t("Категория:"));
                     ui.text_edit_singleline(&mut category);
                     ui.end_row();
-                    ui.label("Допустимые значения (выбор/рейтинг):");
+                    ui.label(t("Допустимые значения (выбор/рейтинг):"));
                     ui.text_edit_singleline(&mut allowed);
                     ui.end_row();
-                    ui.label("Значение по умолчанию:");
+                    ui.label(t("Значение по умолчанию:"));
                     ui.text_edit_singleline(&mut default_v);
                     ui.end_row();
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Добавить поле").clicked() {
+                    if ui.button(t("Добавить поле")).clicked() {
                         do_create = true;
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(t("Отмена")).clicked() {
                         self.new_field_name = None;
                         self.close_dialog_now(&Dialog::AddField);
                         self.open_dialog(Dialog::Fields);
@@ -2587,6 +2758,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
 
 }
 
+#[allow(dead_code)]
 
 fn load_rgba(img: &crate::data::image::Image) -> Vec<egui::Color32> {
     if let Ok(d) = image::load_from_memory(&img.data) {
@@ -2600,60 +2772,69 @@ fn load_rgba(img: &crate::data::image::Image) -> Vec<egui::Color32> {
     }
 }
 
-fn type_name(t: i64) -> String {
-    match crate::data::field::FieldType::from_int(t) {
-        crate::data::field::FieldType::Line => "Простой текст".into(),
-        crate::data::field::FieldType::Para => "Абзац".into(),
-        crate::data::field::FieldType::Choice => "Выбор".into(),
-        crate::data::field::FieldType::Bool => "Да/Нет".into(),
-        crate::data::field::FieldType::Number => "Число".into(),
-        crate::data::field::FieldType::Url => "Ссылка".into(),
-        crate::data::field::FieldType::Table2 => "Таблица".into(),
-        crate::data::field::FieldType::Image => "Изображение".into(),
-        crate::data::field::FieldType::Date => "Дата".into(),
-        crate::data::field::FieldType::Rating => "Рейтинг".into(),
-        crate::data::field::FieldType::Link => "Ссылка+текст".into(),
-        _ => "Простой текст".into(),
-    }
+#[allow(dead_code)]
+fn type_name(ti: i64) -> String {
+    type_title(crate::data::field::FieldType::from_int(ti))
+}
+
+#[allow(dead_code)]
+/// The localized name of a field type (immediate-mode: reads the
+/// active language every frame).
+fn type_title(ft: crate::data::field::FieldType) -> String {
+    let ru = match ft {
+        crate::data::field::FieldType::Line => "Простой текст",
+        crate::data::field::FieldType::Para => "Абзац",
+        crate::data::field::FieldType::Choice => "Выбор",
+        crate::data::field::FieldType::Bool => "Да/Нет",
+        crate::data::field::FieldType::Number => "Число",
+        crate::data::field::FieldType::Url => "Ссылка",
+        crate::data::field::FieldType::Table2 => "Таблица",
+        crate::data::field::FieldType::Image => "Изображение",
+        crate::data::field::FieldType::Date => "Дата",
+        crate::data::field::FieldType::Rating => "Рейтинг",
+        crate::data::field::FieldType::Link => "Ссылка+текст",
+        _ => "Простой текст",
+    };
+    crate::i18n::t(ru)
 }
 
 /// Russian titles for the standard field names (the data layer keeps
 /// English names like the C++ .tc files; the UI localizes like i18n).
 fn field_title_ru(name: &str, fallback: &str) -> String {
     match name {
-        "title" => "Название".into(),
-        "cdate" => "Дата создания".into(),
-        "mdate" => "Дата изменения".into(),
-        "loaned" => "Выдано".into(),
-        "cover" => "Обложка".into(),
-        "author" | "authors" => "Автор".into(),
-        "publisher" => "Издательство".into(),
+        "title" => t("Название").into(),
+        "cdate" => t("Дата создания").into(),
+        "mdate" => t("Дата изменения").into(),
+        "loaned" => t("Выдано").into(),
+        "cover" => t("Обложка").into(),
+        "author" | "authors" => t("Автор").into(),
+        "publisher" => t("Издательство").into(),
         "isbn" => "ISBN".into(),
-        "pub_year" | "year" => "Год".into(),
-        "edition" => "Издание".into(),
-        "genre" | "genres" => "Жанр".into(),
-        "language" => "Язык".into(),
-        "series" => "Серия".into(),
-        "keyword" | "keywords" => "Ключевые слова".into(),
-        "rating" => "Рейтинг".into(),
-        "pages" => "Страниц".into(),
-        "notes" => "Заметки".into(),
-        "abstract" => "Аннотация".into(),
-        "translator" => "Переводчик".into(),
-        "artist" => "Художник".into(),
-        "album" => "Альбом".into(),
-        "track" => "Трек".into(),
-        "director" => "Режиссёр".into(),
-        "actor" | "actors" => "Актёры".into(),
-        "producer" => "Продюсер".into(),
-        "writer" => "Сценарист".into(),
-        "studio" => "Студия".into(),
-        "format" => "Формат".into(),
-        "running_time" | "duration" => "Длительность".into(),
-        "certification" => "Возрастной рейтинг".into(),
-        "region" => "Регион".into(),
-        "medium" => "Носитель".into(),
-        "borrower" | "loaned-to" => "Кому выдано".into(),
+        "pub_year" | "year" => t("Год").into(),
+        "edition" => t("Издание").into(),
+        "genre" | "genres" => t("Жанр").into(),
+        "language" => t("Язык").into(),
+        "series" => t("Серия").into(),
+        "keyword" | "keywords" => t("Ключевые слова").into(),
+        "rating" => t("Рейтинг").into(),
+        "pages" => t("Страниц").into(),
+        "notes" => t("Заметки").into(),
+        "abstract" => t("Аннотация").into(),
+        "translator" => t("Переводчик").into(),
+        "artist" => t("Художник").into(),
+        "album" => t("Альбом").into(),
+        "track" => t("Трек").into(),
+        "director" => t("Режиссёр").into(),
+        "actor" | "actors" => t("Актёры").into(),
+        "producer" => t("Продюсер").into(),
+        "writer" => t("Сценарист").into(),
+        "studio" => t("Студия").into(),
+        "format" => t("Формат").into(),
+        "running_time" | "duration" => t("Длительность").into(),
+        "certification" => t("Возрастной рейтинг").into(),
+        "region" => t("Регион").into(),
+        "medium" => t("Носитель").into(),
+        "borrower" | "loaned-to" => t("Кому выдано").into(),
         _ => fallback.to_string(),
     }
 }

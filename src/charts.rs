@@ -3,7 +3,7 @@
 //! collectionsizereport, yeardistributionreport) as data for a bar
 //! chart drawn with egui primitives (no QtCharts).
 
-use crate::data::collection::Collection;
+
 use crate::data::document::Document;
 
 /// One bar in a report.

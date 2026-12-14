@@ -52,6 +52,7 @@ pub fn cite_clipboard(entries: &[&Entry], coll_type: CollectionType) -> Result<S
 
 /// Send the cite text to a LyX pipe (Cite::Lyxpipe) — the C++ version
 /// writes "LYXCMD:tellico:citation:" + keys into ~/.lyxpipe.in.
+#[allow(dead_code)]
 pub fn cite_lyxpipe(entries: &[&Entry], coll_type: CollectionType) -> Result<String, String> {
     let text = cite_text(entries, coll_type)
         .ok_or_else(|| "cite needs a bibliography collection with entries".to_string())?;

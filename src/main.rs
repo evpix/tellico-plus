@@ -14,11 +14,12 @@ mod config;
 mod data;
 mod data_tests;
 mod exporters;
-mod fetch;
 mod filter_parser;
 mod merger;
 mod breeze;
 mod derived;
+mod emoji;
+mod i18n;
 mod icons;
 mod print;
 mod translators;
@@ -29,6 +30,8 @@ mod xml;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // the saved interface language (Settings → Язык)
+    crate::i18n::set_lang(&crate::config::get("lang"));
     // screenshot helper (testing): TELLICO_SHOT=fields|edit|newcoll
     // opens the given dialog on the first frame
     let shot = std::env::var("TELLICO_SHOT").unwrap_or_default();
@@ -121,6 +124,23 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             // buttons must actually close it)
             app.open_fields_dialog();
             app.open_dialog(crate::app::Dialog::AddField);
+        }
+        "en" => {
+            // English UI over a full book collection: the table columns,
+            // toolbar and menu all switch through t()
+            crate::i18n::set_lang("en");
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            for k in 1..=25 {
+                app.add_entry(&[
+                    ("title".into(), format!("Programming Book {:02}", k)),
+                    (
+                        "author".into(),
+                        format!("Author {}{}", "ABCDEFGHIJ".chars().nth(k % 10).unwrap(), "son"),
+                    ),
+                    ("year".into(), format!("{}", 1990 + (k * 7) % 35)),
+                    ("rating".into(), format!("{}", (k % 5) + 1)),
+                ]);
+            }
         }
         "linkedit" => {
             // a collection with a Link field and one entry: the link

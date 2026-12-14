@@ -201,8 +201,8 @@ fn decode_comm(frame: &[u8]) -> String {
         }
         i += 1;
     }
-    decode_text(&[enc, 0][..]) // placeholder, not used
-        .clone();
+    // placeholder, not used
+    let _ = decode_text(&[enc, 0][..]);
     // decode the actual text part
     let text_bytes = &frame[i.min(frame.len())..];
     let mut f = Vec::with_capacity(text_bytes.len() + 1);
@@ -265,6 +265,7 @@ fn estimate_duration(data: &[u8]) -> String {
 pub struct AudioOptions {
     pub recursive: bool,
     pub add_file_path: bool,
+#[allow(dead_code)]
     pub add_bitrate: bool,
     pub add_composer: bool,
 }

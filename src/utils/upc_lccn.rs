@@ -4,6 +4,7 @@
 //! normalization (port of src/utils/lccnvalidator.cpp).
 
 /// UPC-A / EAN checksum: sum odd positions *3 + even, check digit.
+#[allow(dead_code)]
 pub fn check_upc(code: &str) -> bool {
     let s: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
     match s.len() {
@@ -23,6 +24,7 @@ pub fn check_upc(code: &str) -> bool {
     check == last
 }
 
+#[allow(dead_code)]
 /// A UPC starting with 978/979 is a book EAN — return the ISBN view.
 pub fn as_isbn(upc: &str) -> Option<String> {
     let s: String = upc.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -34,6 +36,7 @@ pub fn as_isbn(upc: &str) -> Option<String> {
     None
 }
 
+#[allow(dead_code)]
 /// LCCN formalization — port of LCCNValidator::formalize.
 /// Turns "n78-890351" / "78-890351" into "n78-00890351"-style
 /// normalized forms (alpha prefix, year, 6-digit serial).
@@ -79,6 +82,7 @@ pub fn formalize_lccn(value: &str) -> String {
     let serial = format!("{:0>6}", serial_digits);
     format!("{}{}{}{}", alpha, year, serial, suffix)
 }
+#[allow(dead_code)]
 
 /// Compare LCCN values after formalizing both.
 pub fn lccn_equal(a: &str, b: &str) -> bool {

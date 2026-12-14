@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "system_fonts"] }
+egui_extras = { version = "0.38", default-features = false }
 quick-xml = "0.38"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 base64 = "0.22"
@@ -23,9 +24,9 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 # enable it directly on the wayland chain pulled by rfd/ashpd)
 wayland-backend = { version = "0.3", features = ["dlopen"], optional = true }
 chrono = "0.4"
-ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 serde_json = "1"
 arboard = "3"
+swash = { version = "0.2", default-features = false, features = ["scale", "std"] }
 
 [features]
 default = ["wayland-dlopen"]

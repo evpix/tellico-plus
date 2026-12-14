@@ -9,6 +9,7 @@ use crate::data::filter::{Filter, FilterFunction, FilterRule};
 
 /// Options, like the parser's config in the C++ (allow regexp, field matching).
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct ParserOptions {
     pub allow_regexp: bool,
 }
@@ -19,6 +20,7 @@ impl Default for ParserOptions {
     }
 }
 
+#[allow(dead_code)]
 /// Parse a quick-filter text into a filter.
 pub fn parse(text: &str, coll: Option<&Collection>, opts: &ParserOptions) -> Filter {
     let mut filter = Filter::new("");
@@ -55,6 +57,7 @@ pub fn parse(text: &str, coll: Option<&Collection>, opts: &ParserOptions) -> Fil
     }
     filter
 }
+#[allow(dead_code)]
 
 fn append_rule(filter: &mut Filter, field_name: &str, field_text: &str, opts: &ParserOptions) {
     // if the text has non-word chars, treat it as a regexp
@@ -78,6 +81,7 @@ fn append_rule(filter: &mut Filter, field_name: &str, field_text: &str, opts: &P
     });
 }
 
+#[allow(dead_code)]
 /// Test whether an entry passes a quick-filter, with a field getter.
 /// Empty field name = any field.
 pub fn matches_entry(filter: &Filter, getter: impl Fn(&str) -> Vec<String> + Clone) -> bool {

@@ -5,6 +5,7 @@
 /// objValue() — render a JSON value as a Tellico field value string:
 /// strings as-is, numbers without trailing .0, arrays joined with "; ",
 /// like Tellico::objValue.
+#[allow(dead_code)]
 pub fn obj_value(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::Null => String::new(),
@@ -35,6 +36,7 @@ pub fn obj_value(v: &serde_json::Value) -> String {
     }
 }
 
+#[allow(dead_code)]
 /// Walk a JSON object path like objValue(obj, "a", "b") in the C++ code.
 pub fn obj_path(v: &serde_json::Value, path: &[&str]) -> String {
     let mut cur = v;
@@ -47,10 +49,12 @@ pub fn obj_path(v: &serde_json::Value, path: &[&str]) -> String {
     obj_value(cur)
 }
 
+#[allow(dead_code)]
 /// Simplified whitespace, like QString::simplified.
 pub fn simplify(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+#[allow(dead_code)]
 
 /// Capitalize the first letter of each word (used by fetch results).
 pub fn capitalize(s: &str) -> String {

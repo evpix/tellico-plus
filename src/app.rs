@@ -34,8 +34,6 @@ pub enum Dialog {
     AddField,
     /// print preview (PDF export)
     Print,
-    /// fetch dialog (internet search)
-    Fetch,
     /// filter dialog (saved filters / quick filter builder)
     Filter,
     /// chart reports
@@ -83,6 +81,9 @@ pub struct TellicoApp {
     pub shot_mode: String,
     /// frames drawn (to defer test dialogs until the window is sized)
     pub frame_count: u32,
+    /// color emoji rendered from the SYSTEM emoji font (swash,
+    /// CBDT/COLR like GTK/Qt), cached by character
+    pub emoji_cache: crate::emoji::EmojiCache,
     /// position of the Поля коллекции window (its cascade slot), used
     /// to place the Add Field dialog beside it, not inside it
     pub fields_dlg_pos: Option<egui::Pos2>,
@@ -124,6 +125,8 @@ pub struct TellicoApp {
     pub link_sel_row: Option<usize>,
     /// whether the "add link" entry picker is open
     pub link_pick_open: bool,
+    /// live search query of the "Добавить связь" entry picker
+    pub link_pick_query: String,
     /// id chosen in the link picker, applied to the open Link editor
     pub link_field_add_id: Option<i64>,
     /// name of the Link field whose editor is open (picker target)
@@ -142,19 +145,6 @@ pub struct TellicoApp {
     /// sort column and direction
     pub sort_col: String,
     pub sort_asc: bool,
-    // ---- fetch dialog state (fetchdialog.cpp) ----
-    /// chosen source ("OpenLibrary", "TheMovieDB")
-    pub fetch_source: String,
-    /// chosen search key
-    pub fetch_key: crate::fetch::FetchKey,
-    /// search term
-    pub fetch_term: String,
-    /// results of the last search
-    pub fetch_results: Vec<crate::fetch::FetchResult>,
-    /// selected results to add (indices)
-    pub fetch_selected: HashSet<usize>,
-    /// running search state
-    pub fetch_error: String,
     // ---- filter dialog state (filterdialog.cpp) ----
     /// saved/quick filter rules: (field, function label, pattern)
     pub filter_rules: Vec<(String, String, String)>,
@@ -170,7 +160,6 @@ pub struct TellicoApp {
     // ---- import dialog state ----
     pub import_format: String,
     // ---- settings ----
-    pub settings_buf: Vec<(String, String)>,
 }
 
 impl TellicoApp {
@@ -192,6 +181,7 @@ impl TellicoApp {
             warn_open_after: None,
             shot_mode: String::new(),
             frame_count: 0,
+            emoji_cache: crate::emoji::EmojiCache::new(),
             fields_dlg_pos: None,
             selected: HashSet::new(),
             current_entry: None,
@@ -213,6 +203,7 @@ impl TellicoApp {
             field_sel: None,
             link_sel_row: None,
             link_pick_open: false,
+            link_pick_query: String::new(),
             link_field_add_id: None,
             link_edit_field: None,
             last_link_snapshot: Vec::new(),
@@ -223,12 +214,6 @@ impl TellicoApp {
             print_headers: true,
             sort_col: "title".into(),
             sort_asc: true,
-            fetch_source: String::new(),
-            fetch_key: crate::fetch::FetchKey::Title,
-            fetch_term: String::new(),
-            fetch_results: Vec::new(),
-            fetch_selected: HashSet::new(),
-            fetch_error: String::new(),
             filter_rules: Vec::new(),
             filter_match_all: true,
             active_filter: None,
@@ -236,7 +221,6 @@ impl TellicoApp {
             report_field: String::new(),
             export_format: "CSV".into(),
             import_format: "CSV".into(),
-            settings_buf: Vec::new(),
         };
         // group by the first groupable field
         app.pick_default_group_field();
@@ -703,55 +687,6 @@ impl TellicoApp {
                 Err(e) => self.status = format!("Export failed: {}", e),
             }
         }
-    }
-
-    /// Run an internet search (fetchdialog "Search"), collecting results.
-    pub fn run_fetch(&mut self) {
-        if self.fetch_source.is_empty() || self.fetch_term.trim().is_empty() {
-            self.fetch_error = "Choose a source and enter a search term.".into();
-            return;
-        }
-        let request = crate::fetch::FetchRequest::new(self.fetch_key, &self.fetch_term);
-        match crate::fetch::search(&self.fetch_source, &request, self.doc.collection.coll_type) {
-            Ok(results) => {
-                self.fetch_error.clear();
-                self.fetch_selected.clear();
-                self.fetch_results = results;
-                self.status = format!(
-                    "{} returned {} results.",
-                    self.fetch_source,
-                    self.fetch_results.len()
-                );
-            }
-            Err(e) => {
-                self.fetch_results.clear();
-                self.fetch_error = e.clone();
-                self.status = format!("Search failed: {}", e);
-            }
-        }
-    }
-
-    /// Add selected fetch results to the collection.
-    pub fn add_fetched(&mut self) {
-        if self.fetch_selected.is_empty() {
-            return;
-        }
-        self.push_undo("Add fetched entries");
-        let mut added = 0;
-        let indices: Vec<usize> = self.fetch_selected.iter().copied().collect();
-        for i in indices {
-            if let Some(r) = self.fetch_results.get(i) {
-                let id = self.doc.collection.next_entry_id();
-                let mut e = r.entry.clone();
-                e.id = id;
-                e.cdate = Some(crate::data::entry::today());
-                self.doc.collection.add_entry(e);
-                added += 1;
-            }
-        }
-        self.fetch_selected.clear();
-        self.fetch_results.clear();
-        self.status = format!("Added {} fetched entries.", added);
     }
 
     /// Apply the filter-dialog rules to the quick filter view.

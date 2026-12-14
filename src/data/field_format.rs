@@ -7,10 +7,12 @@
 use super::field::FieldFormatType;
 
 pub const SPLIT_STR: &str = "; ";
+#[allow(dead_code)]
 pub const ROW_DELIMITER: &str = "::";
 
 /// The articles that get shifted to the end of a formatted title.
 const ARTICLES: [&str; 5] = ["The", "An", "A", "El", "La"];
+#[allow(dead_code)]
 
 fn cap_word(word: &str) -> String {
     let mut chars = word.chars();
@@ -62,6 +64,7 @@ pub fn pretty_name(name: &str) -> String {
     name.to_string()
 }
 
+#[allow(dead_code)]
 /// Convert "First Last" into "Last, First" (first comma only).
 pub fn canonical_name(name: &str) -> String {
     let name = name.trim();
@@ -129,6 +132,7 @@ pub fn sort_key_title(value: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 /// Sort key for a name: "Last, First" so sorting is by family name.
 pub fn sort_key_name(value: &str) -> String {
     value

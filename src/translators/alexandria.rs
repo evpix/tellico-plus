@@ -174,7 +174,6 @@ fn parse_yaml_into(text: &str, entry: &mut Entry) {
             "title" => entry.set_field("title", &value, false),
             "publisher" => entry.set_field("publisher", &value, false),
             "translator" => entry.set_field("translator", &value, false),
-            "notes" => {}
             other => {
                 // unknown field: keep by name if it exists
                 if entry.field(other) == "" && !other.is_empty() {

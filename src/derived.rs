@@ -8,7 +8,7 @@
 
 use crate::data::collection::Collection;
 use crate::data::entry::Entry;
-use crate::data::field::{Field, FieldType};
+use crate::data::field::{FieldType};
 
 /// Compute derived values for all derived fields of the collection
 /// (called after an entry is saved; like EntryEditDialog →
@@ -62,6 +62,7 @@ pub fn derive_value(coll: &Collection, entry: &std::rc::Rc<std::cell::RefCell<En
 }
 
 /// Field names referenced by a template (DerivedValue::templateFields).
+#[allow(dead_code)]
 pub fn template_fields(template: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = template;
@@ -82,6 +83,7 @@ pub fn template_fields(template: &str) -> Vec<String> {
     out
 }
 
+#[allow(dead_code)]
 /// Whether a template recursively references its own field
 /// (DerivedValue::isRecursive).
 pub fn is_recursive(coll: &Collection, template: &str, own_name: &str) -> bool {

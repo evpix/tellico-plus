@@ -187,6 +187,7 @@ pub fn export_text(text: &str, macros: &[String], quote: QuoteStyle) -> String {
 }
 
 /// Remove LaTeX commands and braces (like cleanText).
+#[allow(dead_code)]
 pub fn clean_text(text: &str) -> String {
     // remove \cmd{ sequences and stray braces
     let mut out = String::new();

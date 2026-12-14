@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::data::collection::Collection;
+
 use crate::data::document::Document;
 use crate::data::field::FieldType;
 

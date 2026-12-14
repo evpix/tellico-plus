@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::data::collection::{Collection, CollectionType};
 use crate::data::entry::Entry;
-use crate::data::field::{Field, FieldFormatType, FieldType};
+use crate::data::field::{Field, FieldFormatType};
 use crate::collections::add_default_fields;
 use crate::utils::bibtex;
 
@@ -352,6 +352,7 @@ pub fn to_collection(file: &BibtexFile) -> Collection {
 }
 
 /// Read a .bib file into a Collection.
+#[allow(dead_code)]
 pub fn import_bibtex(text: &str) -> Collection {
     to_collection(&parse(text))
 }
