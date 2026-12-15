@@ -66,6 +66,12 @@ impl TellicoApp {
     /// (egui::Panel) are laid out onto it.
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // remember the context for background file-dialog threads and
+        // apply a finished background file dialog before drawing
+        self.last_ctx = Some(ctx.clone());
+        self.poll_file_dialog();
+        // current keyboard modifiers (select_entry reads them)
+        self.modifiers_now = ui.input(|i| i.modifiers);
         // deferred TELLICO_SHOT dialogs: wait for the main window to
         // reach its real size (egui clamps new-window default sizes to
         // the content rect at the moment of creation)
@@ -464,12 +470,7 @@ impl TellicoApp {
             ui.close();
         }
         if ui.button(t("Открыть…")).clicked() {
-            if let Some(p) = rfd::FileDialog::new()
-                .add_filter("Tellico files", &["tc", "xml"])
-                .pick_file()
-            {
-                self.open_file(&p);
-            }
+            self.request_file_dialog(crate::filedlg::FileDialogRequest::OpenCollection);
             ui.close();
         }
         ui.menu_button(t("Открыть недавние"), |ui| {
@@ -794,28 +795,37 @@ impl TellicoApp {
             }
             }
             3 => {
-            // Фильтр box + button (accent when a filter is active);
-            // the box is a live quick-search field: typing filters the
-            // entry list immediately (the visible_entries() query
-            // matches every field value against this text)
-            let mut q = self.filter_text.clone();
+            // Фильтр box + the Поиск button: typing does NOT touch the
+            // entry list — the search runs only when the button (or
+            // Enter) commits the draft
+            let mut q = self.filter_draft.clone();
             let avail = ui.available_width();
             let w = (avail - 120.0).clamp(90.0, 190.0);
-            ui.add(
+            let edit = ui.add(
                 egui::TextEdit::singleline(&mut q)
-                    .hint_text(t("Фильтр..."))
+                    .hint_text(t("Введите текст"))
                     .desired_width(w),
             );
-            // write the text back — without this the edit was silently
-            // dropped every frame and the box looked read-only
-            self.filter_text = q;
+            let mut do_search = false;
+            // Enter commits the draft like the button
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                do_search = true;
+            }
+            self.filter_draft = q;
             let filtered = !self.filter_text.is_empty() || self.active_filter.is_some();
             let ftex = if filtered { ACCENT } else { TEXT_DIM };
-            if ui.button(egui::RichText::new(t("Фильтр")).color(ftex)).clicked() {
-                // the button simply applies what is typed: the text
-                // search runs (it is live) and any rule-based filter
-                // from the advanced dialog is cleared
+            if ui
+                .button(egui::RichText::new(t("Поиск")).color(ftex))
+                .clicked()
+            {
+                do_search = true;
+            }
+            if do_search {
+                // apply the committed text; a rule-based filter from
+                // the advanced dialog is replaced by the text search
+                self.filter_text = self.filter_draft.trim().to_string();
                 self.active_filter = None;
+                self.selection_anchor = None;
             } }
                     _ => {}
                     }
@@ -828,12 +838,7 @@ impl TellicoApp {
             self.open_dialog(Dialog::NewCollection);
         }
         if act_open {
-            if let Some(p) = rfd::FileDialog::new()
-                .add_filter("Tellico files", &["tc", "xml"])
-                .pick_file()
-            {
-                self.open_file(&p);
-            }
+            self.request_file_dialog(crate::filedlg::FileDialogRequest::OpenCollection);
         }
         if act_save {
             self.save_file(false);
@@ -1011,7 +1016,16 @@ impl TellicoApp {
                     for e in &entries {
                         let title = e.borrow().field("title");
                         if ui.selectable_label(false, title).clicked() {
-                            self.current_entry = Some(e.borrow().id);
+                            // like the table: a plain click selects ONE
+                            // entry (the old code only changed the
+                            // details view, leaving a stale selection)
+                            let id = e.borrow().id;
+                            let row = self
+                                .sorted_visible()
+                                .iter()
+                                .position(|x| x.borrow().id == id)
+                                .unwrap_or(0);
+                            self.select_entry(id, row);
                         }
                     }
                 });
@@ -1153,14 +1167,11 @@ impl TellicoApp {
                     let id = e.borrow().id;
                     let selected = self.selected.contains(&id);
                     let title = e.borrow().field("title");
+                    // the row index is needed for Shift-range selection
+                    let list_ri_anchor = ri;
                     row.col(|ui| {
                         if ui.selectable_label(selected, title).clicked() {
-                            self.current_entry = Some(id);
-                            if selected {
-                                self.selected.remove(&id);
-                            } else {
-                                self.selected.insert(id);
-                            }
+                            self.select_entry(id, list_ri_anchor.clone());
                         }
                     });
                     for c in &extra {
@@ -1189,6 +1200,37 @@ impl TellicoApp {
                                 } else {
                                     ui.label("-");
                                 }
+                            } else if self
+                                .doc
+                                .collection
+                                .field_by_name(c)
+                                .map(|f| f.borrow().field_type == FieldType::Link)
+                                .unwrap_or(false)
+                            {
+                                // links display as "id — title", never as
+                                // a bare comma-joined id list
+                                let names: Vec<String> = e
+                                    .borrow()
+                                    .link_ids(c)
+                                    .iter()
+                                    .map(|lid| {
+                                        self.doc
+                                            .collection
+                                            .entries
+                                            .iter()
+                                            .find(|x| x.borrow().id == *lid)
+                                            .map(|x| {
+                                                format!("#{} — {}", lid, x.borrow().field("title"))
+                                            })
+                                            .unwrap_or_else(|| {
+                                                crate::i18n::tf(
+                                                    "(запись {} не найдена)",
+                                                    &[&lid],
+                                                )
+                                            })
+                                    })
+                                    .collect();
+                                ui.label(names.join("; "));
                             } else {
                                 ui.label(e.borrow().field(c));
                             }
@@ -1329,32 +1371,85 @@ impl TellicoApp {
                 if value.is_empty() {
                     continue;
                 }
-                ui.horizontal(|ui| {
+                if fb.field_type == FieldType::Link {
+                    // every link on its own line as "id — title",
+                    // clickable to open that entry in the view mode
                     ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
-                    if fb.field_type == FieldType::Rating {
-                        // colored rating stars (ratingfieldwidget.cpp)
-                        let stars: i64 = value.trim().parse().unwrap_or(0);
-                        if stars > 0 {
-                            if let Some((tex, size)) = self.icon_cache.texture_sized(
-                                ui.ctx(),
-                                &crate::icons::rating_icon(stars),
-                                14.0,
-                            ) {
-                                ui.image((tex.id(), size));
+                    let ids = e.borrow().link_ids(&fb.name);
+                    if ids.is_empty() {
+                        ui.label(
+                            egui::RichText::new(t("Нет связей")).italics().color(TEXT_DIM),
+                        );
+                    }
+                    for lid in ids {
+                        let title = self
+                            .doc
+                            .collection
+                            .entries
+                            .iter()
+                            .find(|x| x.borrow().id == lid)
+                            .map(|x| x.borrow().field("title"))
+                            .unwrap_or_else(|| {
+                                crate::i18n::tf("(запись {} не найдена)", &[&lid])
+                            });
+                        let text = format!("#{} — {}", lid, title);
+                        let resp = ui
+                            .selectable_label(false, egui::RichText::new(&text).color(ACCENT))
+                            .on_hover_text(&text);
+                        if resp.clicked() {
+                            self.current_entry = Some(lid);
+                        }
+                    }
+                    continue;
+                }
+                // horizontal_wrapped: a long value wraps to the next
+                // line instead of being cut off at the panel edge
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
+                    match fb.field_type {
+                        FieldType::Rating => {
+                            // colored rating stars (ratingfieldwidget.cpp)
+                            let stars: i64 = value.trim().parse().unwrap_or(0);
+                            if stars > 0 {
+                                if let Some((tex, size)) = self.icon_cache.texture_sized(
+                                    ui.ctx(),
+                                    &crate::icons::rating_icon(stars),
+                                    14.0,
+                                ) {
+                                    ui.image((tex.id(), size));
+                                }
+                            } else {
+                                ui.label(value);
                             }
-                        } else {
+                        }
+                        FieldType::Url => {
+                            // web links open in the system default browser
+                            // (xdg-open on Linux — like the C++ KRun::openUrl).
+                            // A wrapping click Label keeps the WHOLE long
+                            // URL one single clickable element even when
+                            // it spans several lines.
+                            let url = if value.starts_with("http://")
+                                || value.starts_with("https://")
+                            {
+                                value.clone()
+                            } else {
+                                format!("https://{}", value)
+                            };
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(value).color(ACCENT).underline(),
+                                )
+                                .wrap()
+                                .sense(egui::Sense::click()),
+                            );
+                            if resp.clicked() {
+                                ui.ctx()
+                                    .open_url(egui::OpenUrl::new_tab(&url));
+                            }
+                        }
+                        _ => {
                             ui.label(value);
                         }
-                    } else if fb.field_type == FieldType::Url {
-                        // web links open in the system default browser
-                        // (xdg-open on Linux — like the C++ KRun::openUrl)
-                        if value.starts_with("http://") || value.starts_with("https://") {
-                            ui.hyperlink(&value);
-                        } else {
-                            ui.hyperlink(format!("https://{}", value));
-                        }
-                    } else {
-                        ui.label(value);
                     }
                 });
             }
@@ -1680,18 +1775,7 @@ impl TellicoApp {
             self.close_dialog_now(&Dialog::Print);
         }
         if do_pdf {
-            let path = rfd::FileDialog::new()
-                .set_title("Печать в PDF")
-                .add_filter("PDF", &["pdf"])
-                .save_file();
-            if let Some(p) = path {
-                match crate::print::export_pdf(&self.doc, &p, self.print_grouped, self.print_headers)
-                {
-                    Ok(n) => self.status = tf("Напечатано {} страниц в {}.", &[&n, &p.display()]),
-                    Err(e) => self.status = tf("Печать не удалась: {}", &[&e]),
-                }
-            }
-            self.close_dialog_now(&Dialog::Print);
+            self.request_file_dialog(crate::filedlg::FileDialogRequest::SavePdf);
         }
     }
     fn dialog_edit_entry(&mut self, ctx: &egui::Context, id: crate::data::entry::EntryId) {
@@ -1848,23 +1932,12 @@ impl TellicoApp {
                             }
                             FieldType::Image => {
                                 ui.text_edit_singleline(&mut self.edit_buf[idx].1);
-                                if ui.button("Pick image…").clicked() {
-                                    if let Some(p) = rfd::FileDialog::new()
-                                        .add_filter(
-                                            "Images",
-                                            &["png", "jpg", "jpeg", "gif", "bmp"],
-                                        )
-                                        .pick_file()
-                                    {
-                                        let image_id =
-                                            format!("img{}", self.doc.images.len() + 1);
-                                        if let Some(img) =
-                                            crate::data::image::Image::from_file(&image_id, &p)
-                                        {
-                                            self.edit_buf[idx].1 = image_id.clone();
-                                            self.doc.images.insert(img);
-                                        }
-                                    }
+                                if ui.button(t("Выбрать изображение…")).clicked() {
+                                    self.request_file_dialog(
+                                        crate::filedlg::FileDialogRequest::PickImage {
+                                            field: fb.name.clone(),
+                                        },
+                                    );
                                 }
                             }
                             FieldType::Table | FieldType::Table2 => {
@@ -1943,10 +2016,16 @@ impl TellicoApp {
                                 let mut open_id: Option<i64> = None;
                                 let mut view_id: Option<i64> = None;
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    ui.set_min_width(220.0);
+                                    // the widget spans the full form width
+                                    ui.set_min_width(ui.available_width());
+                                    // the height grows with the number of
+                                    // links (every row visible), capped so
+                                    // a long list scrolls instead of
+                                    // stretching the window
+                                    let list_h = ((ids.len() as f32) * 24.0 + 14.0).min(240.0);
                                     egui::ScrollArea::vertical()
                                         .id_salt(format!("link-list-{}", fb.name))
-                                        .max_height(110.0)
+                                        .max_height(list_h)
                                         .show(ui, |ui| {
                                             for (row, id) in ids.iter().enumerate() {
                                                 let title = self
@@ -2056,10 +2135,15 @@ impl TellicoApp {
                                     self.link_edit_field = Some(fb.name.clone());
                                 }
                                 // apply the id chosen in the picker (no duplicates)
-                                if let Some(new_id) = self.link_field_add_id.take() {
-                                    if !ids.contains(&new_id) {
-                                        ids.push(new_id);
-                                        self.link_sel_row = Some(ids.len() - 1);
+                                // ONLY to the field whose «Добавить связь…»
+                                // opened the picker — with several Link fields
+                                // the link used to land in the first one
+                                if self.link_edit_field.as_deref() == Some(fb.name.as_str()) {
+                                    if let Some(new_id) = self.link_field_add_id.take() {
+                                        if !ids.contains(&new_id) {
+                                            ids.push(new_id);
+                                            self.link_sel_row = Some(ids.len() - 1);
+                                        }
                                     }
                                 }
                                 self.edit_buf[idx].1 = ids
@@ -2346,7 +2430,7 @@ impl TellicoApp {
                                             (10, "Изображение"),
                                             (12, "Дата"),
                                             (14, "Рейтинг"),
-                                            (100, "Ссылка+текст (Link)"),
+                                            (100, "Связи записей"),
                                         ];
                                         let cur_t = fb.field_type.to_int();
                                         let pick = types
@@ -2355,10 +2439,14 @@ impl TellicoApp {
                                             .unwrap_or(0);
                                         let mut new_pick = pick;
                                         egui::ComboBox::from_id_salt("field-type-edit")
-                                            .selected_text(types[new_pick].1)
+                                            .selected_text(t(types[new_pick].1))
                                             .show_ui(ui, |ui| {
-                                                for (j, (_, t)) in types.iter().enumerate() {
-                                                    ui.selectable_value(&mut new_pick, j, *t);
+                                                for (j, (_, tn)) in types.iter().enumerate() {
+                                                    ui.selectable_value(
+                                                        &mut new_pick,
+                                                        j,
+                                                        t(tn),
+                                                    );
                                                 }
                                             });
                                         if types[new_pick].0 != cur_t {
@@ -2595,15 +2683,15 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         ("Изображение", 10),
                         ("Дата", 12),
                         ("Рейтинг", 14),
-                        ("Ссылки между записями (Link)", 100),
+                        ("Связи записей", 100),
                     ];
                     let cur = types.iter().position(|(_, v)| *v == ftype).unwrap_or(0);
                     let mut sel = cur;
                     egui::ComboBox::from_id_salt("new-field-type")
-                        .selected_text(types[sel.min(types.len() - 1)].0)
+                        .selected_text(t(types[sel.min(types.len() - 1)].0))
                         .show_ui(ui, |ui| {
-                            for (i, (t, _)) in types.iter().enumerate() {
-                                ui.selectable_value(&mut sel, i, *t);
+                            for (i, (tn, _)) in types.iter().enumerate() {
+                                ui.selectable_value(&mut sel, i, &t(*tn));
                             }
                         });
                     ftype = types[sel].1;
@@ -2735,13 +2823,16 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                                 })
                                 .response;
                             if resp.clicked() {
-                                self.selected.clear();
-                                self.selected.insert(id);
-                                self.current_entry = Some(id);
+                                let row = self
+                                    .sorted_visible()
+                                    .iter()
+                                    .position(|x| x.borrow().id == id)
+                                    .unwrap_or(0);
+                                self.select_entry(id, row);
                             }
                             ui.label(
-                                egui::RichText::new(if title.len() > 18 {
-                                    format!("{}…", &title[..17])
+                                egui::RichText::new(if title.chars().count() > 18 {
+                                    format!("{}…", title.chars().take(17).collect::<String>())
                                 } else {
                                     title.clone()
                                 })
@@ -2792,7 +2883,7 @@ fn type_title(ft: crate::data::field::FieldType) -> String {
         crate::data::field::FieldType::Image => "Изображение",
         crate::data::field::FieldType::Date => "Дата",
         crate::data::field::FieldType::Rating => "Рейтинг",
-        crate::data::field::FieldType::Link => "Ссылка+текст",
+        crate::data::field::FieldType::Link => "Связи записей",
         _ => "Простой текст",
     };
     crate::i18n::t(ru)

@@ -168,6 +168,7 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Выбрать файл…", "Choose File…"),
         ("Формат импорта:", "Import format:"),
         ("Выбрать каталог…", "Choose Directory…"),
+        ("Выбрать изображение…", "Choose Image…"),
         ("Каталог импорта", "Import directory"),
         ("Файл импорта", "Import file"),
         // ---- merge ----
@@ -197,8 +198,7 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Изображение", "Image"),
         ("Дата", "Date"),
         ("Рейтинг", "Rating"),
-        ("Ссылки между записями (Link)", "Links between entries (Link)"),
-        ("Ссылка+текст (Link)", "Link"),
+        ("Связи записей", "Linked entries"),
         // ---- field format names ----
         ("Без форматирования", "No formatting"),
         ("Форматировать как заголовок", "Format as title"),
@@ -221,6 +221,9 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Пропускать пустые поля (BibTeX)", "Skip empty fields (BibTeX)"),
         ("Группировать HTML-экспорт", "Group HTML export"),
         ("Группировать текстовый экспорт", "Group text export"),
+        // ---- quick search ----
+        ("Поиск", "Search"),
+        ("Введите текст", "Enter text"),
         // ---- table header ----
         ("Название", "Title"),
         // ---- standard field titles ----

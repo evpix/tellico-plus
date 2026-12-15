@@ -11,18 +11,16 @@ impl eframe::App for crate::app::TellicoApp {
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl;
             if ctrl && i.key_pressed(egui::Key::O) {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Tellico files", &["tc", "xml"])
-                    .pick_file()
-                {
-                    self.open_file(&p);
-                }
+                // background thread — the sync rfd call froze the UI
+                self.request_file_dialog(crate::filedlg::FileDialogRequest::OpenCollection);
             }
             if ctrl && i.key_pressed(egui::Key::S) {
                 self.save_file(false);
             }
             if ctrl && i.key_pressed(egui::Key::N) {
-                self.dialog = crate::app::Dialog::NewCollection;
+                // through the window manager (z-order + dirty checks),
+                // not a raw field write
+                self.open_dialog(crate::app::Dialog::NewCollection);
             }
             // Ctrl+A selects all ENTRIES only when no text field has
             // the keyboard focus; inside a TextEdit (filter box, entry

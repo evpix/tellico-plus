@@ -5,6 +5,7 @@ pub mod collection;
 pub mod document;
 pub mod entry;
 pub mod field;
+pub mod links;
 pub mod field_format;
 pub mod filter;
 pub mod image;

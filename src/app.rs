@@ -84,6 +84,15 @@ pub struct TellicoApp {
     /// color emoji rendered from the SYSTEM emoji font (swash,
     /// CBDT/COLR like GTK/Qt), cached by character
     pub emoji_cache: crate::emoji::EmojiCache,
+    /// a native file dialog running on a background thread (never
+    /// blocks the UI thread — see src/filedlg.rs)
+    pub file_dialog: Option<crate::filedlg::PendingFileDialog>,
+    /// the egui context of the last frame (for background threads)
+    pub last_ctx: Option<eframe::egui::Context>,
+    /// the row anchor of the last plain click (for Shift ranges)
+    pub selection_anchor: Option<usize>,
+    /// keyboard modifiers of the current frame (read in select_entry)
+    pub modifiers_now: egui::Modifiers,
     /// position of the Поля коллекции window (its cascade slot), used
     /// to place the Add Field dialog beside it, not inside it
     pub fields_dlg_pos: Option<egui::Pos2>,
@@ -93,6 +102,9 @@ pub struct TellicoApp {
     pub current_entry: Option<EntryId>,
     /// live filter text
     pub filter_text: String,
+    /// the uncommitted text of the quick-search box (applied to
+    /// filter_text only by the Поиск button)
+    pub filter_draft: String,
     /// field used for grouping in the left pane
     pub group_field: String,
     /// undo/redo stacks
@@ -182,10 +194,15 @@ impl TellicoApp {
             shot_mode: String::new(),
             frame_count: 0,
             emoji_cache: crate::emoji::EmojiCache::new(),
+            file_dialog: None,
+            last_ctx: None,
+            selection_anchor: None,
+            modifiers_now: egui::Modifiers::default(),
             fields_dlg_pos: None,
             selected: HashSet::new(),
             current_entry: None,
             filter_text: String::new(),
+            filter_draft: String::new(),
             group_field: String::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -414,23 +431,117 @@ impl TellicoApp {
     }
 
     /// Save to the current file, or ask for a path via a native dialog.
+    /// The dialog runs on a background thread (the old synchronous
+    /// rfd call froze the whole program).
     pub fn save_file(&mut self, ask: bool) {
-        let path = if ask || self.doc.filename.is_none() {
-            rfd::FileDialog::new()
-                .set_title("Save collection")
-                .add_filter("Tellico files", &["tc", "xml"])
-                .save_file()
-        } else {
-            self.doc.filename.clone()
+        if ask || self.doc.filename.is_none() {
+            self.request_file_dialog(
+                crate::filedlg::FileDialogRequest::SaveCollectionAs {
+                    file_name: self
+                        .doc
+                        .filename
+                        .as_ref()
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+                },
+            );
+        } else if let Some(p) = self.doc.filename.clone() {
+            self.save_to_path(&p);
+        }
+    }
+
+    /// Write the collection to `path` and update the recent list.
+    pub fn save_to_path(&mut self, p: &std::path::Path) {
+        match self.doc.save(p) {
+            Ok(()) => {
+                self.status = format!("Saved {}.", p.display());
+                self.recent_files.insert(0, p.to_path_buf());
+                self.recent_files.truncate(6);
+            }
+            Err(e) => self.status = format!("Save failed: {}", e),
+        }
+    }
+
+    /// Open a native file dialog on a background thread (no-op when
+    /// one already runs). The result is handled by
+    /// [`Self::poll_file_dialog`].
+    pub fn request_file_dialog(
+        &mut self,
+        request: crate::filedlg::FileDialogRequest,
+    ) {
+        if self.file_dialog.is_some() {
+            // one dialog at a time — ignore extra triggers
+            return;
+        }
+        self.file_dialog = Some(crate::filedlg::spawn(&self.ui_ctx_for_dialogs(), request));
+    }
+
+    /// Context clone for spawning a background thread. The context is
+    /// refreshed every frame in draw().
+    fn ui_ctx_for_dialogs(&self) -> eframe::egui::Context {
+        self.last_ctx
+            .clone()
+            .expect("draw() has run at least once")
+    }
+
+    /// Apply the finished background file dialog (if any). Called
+    /// once per frame before the UI is drawn.
+    pub fn poll_file_dialog(&mut self) {
+        let (request, outcome) = match &self.file_dialog {
+            Some(pd) => (pd.request.clone(), pd.poll()),
+            None => return,
         };
-        if let Some(p) = path {
-            match self.doc.save(&p) {
-                Ok(()) => {
-                    self.status = format!("Saved {}.", p.display());
-                    self.recent_files.insert(0, p.clone());
-                    self.recent_files.truncate(6);
+        if let Some(picked) = outcome {
+            self.file_dialog = None;
+            if let Some(p) = picked {
+                self.apply_file_pick(&request, &p);
+            }
+        }
+    }
+
+    fn apply_file_pick(
+        &mut self,
+        request: &crate::filedlg::FileDialogRequest,
+        p: &std::path::Path,
+    ) {
+        use crate::filedlg::FileDialogRequest as R;
+        match request {
+            R::OpenCollection => self.open_file(p),
+            R::SaveCollectionAs { .. } => self.save_to_path(p),
+            R::ExportCollection { .. } => {
+                self.export_current_format(p);
+                self.close_dialog_now(&Dialog::Export);
+            }
+            R::ImportFile { .. } | R::ImportDirectory { .. } => {
+                self.import_current_format(p);
+                self.close_dialog_now(&Dialog::Import);
+            }
+            R::SavePdf => {
+                match crate::print::export_pdf(&self.doc, p, self.print_grouped, self.print_headers)
+                {
+                    Ok(n) => self.status =
+                        crate::i18n::tf("Напечатано {} страниц в {}.", &[&n, &p.display()]),
+                    Err(e) => self.status = crate::i18n::tf("Печать не удалась: {}", &[&e]),
                 }
-                Err(e) => self.status = format!("Save failed: {}", e),
+                self.close_dialog_now(&Dialog::Print);
+            }
+            R::PickImage { field } => {
+                // load the image into the collection and put its id
+                // into the still-open entry editor buffer
+                let image_id = format!("img{}", self.doc.images.len() + 1);
+                match crate::data::image::Image::from_file(&image_id, p) {
+                    Some(img) => {
+                        if let Some((_, v)) =
+                            self.edit_buf.iter_mut().find(|(n, _)| n == field)
+                        {
+                            *v = image_id.clone();
+                        }
+                        self.doc.images.insert(img);
+                    }
+                    None => {
+                        self.status =
+                            crate::i18n::tf("Не удалось загрузить изображение: {}", &[&p.display()])
+                    }
+                }
             }
         }
     }
@@ -508,82 +619,52 @@ impl TellicoApp {
     /// `new_ids` overrides the entry's stored value (used from
     /// add_entry before the entry exists in the collection).
     fn sync_links_(&mut self, id: EntryId, new_ids: Option<Vec<(String, Vec<i64>)>>) {
-        // link fields of the collection
-        let link_fields: Vec<String> = self
-            .doc
-            .collection
-            .fields
-            .iter()
-            .filter(|f| f.borrow().field_type == crate::data::field::FieldType::Link)
-            .map(|f| f.borrow().name.clone())
-            .collect();
-        if link_fields.is_empty() {
-            return;
-        }
-        // the pre-edit snapshot lives in push_undo; for update_entry the
-        // delta is computed from the old values captured before save
-        // (passed via self.last_link_snapshot)
-        let snapshots = self.last_link_snapshot.clone();
-        for field in &link_fields {
-            // current value after the save
-            let cur: Vec<i64> = match (&new_ids, self.doc.collection.entries.iter().find(|e| e.borrow().id == id)) {
-                (None, Some(e)) => e.borrow().link_ids(field),
-                (Some(pairs), _) => pairs
-                    .iter()
-                    .find(|(n, _)| n == field)
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            let old: Vec<i64> = snapshots
-                .iter()
-                .find(|(eid, fname, _)| *eid == id && fname == field)
-                .map(|(_, _, v)| v.clone())
-                .unwrap_or_default();
-            if cur == old {
-                continue; // nothing changed
-            }
-            // ids removed and added by this edit
-            for gone in old.iter().filter(|i| !cur.contains(i)) {
-                if *gone == id {
-                    continue; // no self-links
-                }
-                if let Some(target) = self
-                    .doc
-                    .collection
-                    .entries
-                    .iter()
-                    .find(|e| e.borrow().id == *gone)
-                {
-                    let mut back: Vec<i64> = target.borrow().link_ids(field);
-                    back.retain(|b| *b != id);
-                    target.borrow_mut().set_link_ids(field, &back);
-                }
-            }
-            for added in cur.iter().filter(|i| !old.contains(i)) {
-                if *added == id {
-                    continue;
-                }
-                if let Some(target) = self
-                    .doc
-                    .collection
-                    .entries
-                    .iter()
-                    .find(|e| e.borrow().id == *added)
-                {
-                    let mut back: Vec<i64> = target.borrow().link_ids(field);
-                    if !back.contains(&id) {
-                        back.push(id);
-                    }
-                    target.borrow_mut().set_link_ids(field, &back);
-                }
-            }
-        }
+        crate::data::links::apply(
+            &mut self.doc.collection,
+            id,
+            &self.last_link_snapshot,
+            new_ids.as_deref(),
+        );
     }
 
     /// Public wrapper used by update_entry.
     pub fn sync_links(&mut self, id: EntryId) {
         self.sync_links_(id, None);
+    }
+
+    /// Click-to-select with the standard modifiers, like the C++
+    /// QListView: a plain click selects ONE entry (replacing the old
+    /// selection — the previous code accumulated selections on every
+    /// click), Ctrl+click toggles one entry, Shift+click selects the
+    /// range from the last plain click.
+    pub fn select_entry(&mut self, id: EntryId, row: usize) {
+        let ctrl = self.modifiers_now.ctrl;
+        let shift = self.modifiers_now.shift;
+        self.current_entry = Some(id);
+        if ctrl {
+            if self.selected.contains(&id) {
+                self.selected.remove(&id);
+            } else {
+                self.selected.insert(id);
+            }
+            self.selection_anchor = Some(row);
+        } else if shift {
+            let anchor = self.selection_anchor.unwrap_or(row);
+            let (lo, hi) = if anchor <= row { (anchor, row) } else { (row, anchor) };
+            let ids: Vec<EntryId> = self
+                .sorted_visible()
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i >= lo && *i <= hi)
+                .map(|(_, e)| e.borrow().id)
+                .collect();
+            self.selected.clear();
+            self.selected.extend(ids);
+        } else {
+            self.selected.clear();
+            self.selected.insert(id);
+            self.selection_anchor = Some(row);
+        }
     }
 
     pub fn delete_selected(&mut self) {
@@ -677,16 +758,9 @@ impl TellicoApp {
     }
 
     pub fn export_csv(&mut self) {
-        let path = rfd::FileDialog::new()
-            .set_title("Export to CSV")
-            .add_filter("CSV", &["csv"])
-            .save_file();
-        if let Some(p) = path {
-            match csv::export_csv(&self.doc, &p) {
-                Ok(n) => self.status = format!("Exported {} entries to {}.", n, p.display()),
-                Err(e) => self.status = format!("Export failed: {}", e),
-            }
-        }
+        self.request_file_dialog(crate::filedlg::FileDialogRequest::ExportCollection {
+            format: "CSV".into(),
+        });
     }
 
     /// Apply the filter-dialog rules to the quick filter view.
@@ -747,14 +821,8 @@ impl TellicoApp {
         }
     }
 
-    /// Export in the format chosen in the export dialog.
-    pub fn export_current_format(&mut self) {
-        let path = rfd::FileDialog::new()
-            .set_title("Export collection")
-            .save_file();
-        let Some(p) = path else {
-            return;
-        };
+    /// Export in the format chosen in the export dialog to `p`.
+    pub fn export_current_format(&mut self, p: &std::path::Path) {
         let result = match self.export_format.as_str() {
             "CSV" => csv::export_csv(&self.doc, &p).map(|n| format!("{} entries", n)),
             "Bibtex" => {

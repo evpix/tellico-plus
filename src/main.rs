@@ -14,6 +14,7 @@ mod config;
 mod data;
 mod data_tests;
 mod exporters;
+mod filedlg;
 mod filter_parser;
 mod merger;
 mod breeze;
@@ -143,12 +144,25 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
         }
         "linkedit" => {
-            // a collection with a Link field and one entry: the link
-            // editor's buttons must sit in ONE horizontal row
+            // a collection with a Link field: the editor's link list
+            // spans the full width, grows with the row count and shows
+            // "id — title" per row
             app.new_collection(crate::data::collection::CollectionType::Book);
-            let mut f = crate::data::field::Field::new("related", "Related");
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
             f.field_type = crate::data::field::FieldType::Link;
             app.doc.collection.add_field(f);
+            // put the link field right after "title" so the widget is
+            // visible without scrolling the editor form
+            if let Some(pos) = app
+                .doc
+                .collection
+                .fields
+                .iter()
+                .position(|x| x.borrow().name == "related")
+            {
+                let f = app.doc.collection.fields.remove(pos);
+                app.doc.collection.fields.insert(1, f);
+            }
             app.add_entry(&[
                 ("title".into(), "Книга одна".into()),
                 ("author".into(), "Автор Разов".into()),
@@ -157,7 +171,39 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "Книга две".into()),
                 ("author".into(), "Автор Двоев".into()),
             ]);
+            app.add_entry(&[
+                ("title".into(), "Книга три".into()),
+                ("author".into(), "Автор Трёшев".into()),
+            ]);
+            // entry 1 links to 2 and 3 (symmetry via LinkSync)
+            app.update_entry(1, &[("related".into(), "2; 3".into())]);
             app.begin_edit(1);
+        }
+        "viewlinks" => {
+            // the details panel of an entry with links (clickable
+            // "id — title" lines) and a long wrapping URL
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.collection.add_field(f);
+            let mut url = crate::data::field::Field::new("url", "Сайт");
+            url.field_type = crate::data::field::FieldType::Url;
+            app.doc.collection.add_field(url);
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                (
+                    "url".into(),
+                    "https://www.example.org/very/long/path/that/does/not/fit/one/line?section=books&lang=ru&id=1234567890".into(),
+                ),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга три".into()),
+            ]);
+            app.update_entry(1, &[("related".into(), "2; 3".into())]);
+            app.current_entry = Some(1);
         }
         _ => {}
     }

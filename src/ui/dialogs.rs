@@ -222,8 +222,11 @@ impl TellicoApp {
             self.close_dialog_now(&Dialog::Export);
         }
         if do_export {
-            self.export_current_format();
-            self.close_dialog_now(&Dialog::Export);
+            // the native dialog runs on a background thread; the
+            // export happens in apply_file_pick when it finishes
+            self.request_file_dialog(crate::filedlg::FileDialogRequest::ExportCollection {
+                format: self.export_format.clone(),
+            });
         }
     }
 
@@ -231,7 +234,7 @@ impl TellicoApp {
 
     pub(crate) fn dialog_import(&mut self, ctx: &egui::Context) {
         let mut open = true;
-        let mut picked: Option<std::path::PathBuf> = None;
+        let mut request_pick: Option<crate::filedlg::FileDialogRequest> = None;
         egui::Window::new("Import")
             .default_pos(self.dialog_pos())
             .open(&mut open)
@@ -257,32 +260,20 @@ impl TellicoApp {
                         }
                     });
                 ui.separator();
-                let filter_name = match self.import_format.as_str() {
-                    "Tellico" => ("Tellico files", vec!["tc", "xml"]),
-                    "CSV" => ("CSV", vec!["csv"]),
-                    "Bibtex" => ("Bibtex", vec!["bib", "txt"]),
-                    "RIS" => ("RIS", vec!["ris", "txt"]),
-                    "CIW (Web of Science)" => ("CIW", vec!["ciw", "txt"]),
-                    _ => ("All files", vec![]),
-                };
                 let needs_dir = matches!(
                     self.import_format.as_str(),
                     "Alexandria (library dir)" | "Audio files (MP3 dir)"
                 );
                 if needs_dir {
                     if ui.button(t("Выбрать каталог…")).clicked() {
-                        if let Some(d) = rfd::FileDialog::new()
-                            .set_title(t("Каталог импорта"))
-                            .pick_folder()
-                        {
-                            picked = Some(d);
-                        }
+                        request_pick = Some(crate::filedlg::FileDialogRequest::ImportDirectory {
+                            format: self.import_format.clone(),
+                        });
                     }
                 } else if ui.button(t("Выбрать файл…")).clicked() {
-                    picked = rfd::FileDialog::new()
-                        .set_title(t("Файл импорта"))
-                        .add_filter(filter_name.0, &filter_name.1)
-                        .pick_file();
+                    request_pick = Some(crate::filedlg::FileDialogRequest::ImportFile {
+                        format: self.import_format.clone(),
+                    });
                 }
                 if ui.button(t("Отмена")).clicked() {
                     self.close_dialog_now(&Dialog::Import);
@@ -291,9 +282,10 @@ impl TellicoApp {
         if !open {
             self.close_dialog_now(&Dialog::Import);
         }
-        if let Some(p) = picked {
-            self.import_current_format(&p);
-            self.close_dialog_now(&Dialog::Import);
+        if let Some(req) = request_pick {
+            // the native dialog runs on a background thread; the
+            // import happens in apply_file_pick when it finishes
+            self.request_file_dialog(req);
         }
     }
 
