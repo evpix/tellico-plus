@@ -91,41 +91,57 @@ impl TellicoApp {
     pub(crate) fn dialog_report(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_render = false;
-        egui::Window::new("Chart Report")
+        egui::Window::new(t("Отчёт-диаграмма"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(t("Отчёт:"));
-                    for t in [
+                    for kind in [
                         ReportType::GroupSummary,
                         ReportType::CollectionSize,
                         ReportType::YearDistribution,
                     ] {
-                        ui.selectable_value(&mut self.report_kind, t, t.title());
+                        ui.selectable_value(&mut self.report_kind, kind, t(kind.title()));
                     }
                 });
                 // group field for GroupSummary/CollectionSize
                 if self.report_kind != ReportType::YearDistribution {
-                    let groupable: Vec<String> = self
+                    // the picker shows the field TITLE (the name
+                    // given when the field was created), not the
+                    // internal field name; the first field is
+                    // preselected so the combo never starts empty
+                    if self.report_field.is_empty() {
+                        if let Some(f) = self.doc.collection.fields.first() {
+                            self.report_field = f.borrow().name.clone();
+                        }
+                    }
+                    let groupable: Vec<(String, String)> = self
                         .doc
                         .collection
                         .fields
                         .iter()
-                        .map(|f| f.borrow().name.clone())
+                        .map(|f| {
+                            let fb = f.borrow();
+                            (
+                                fb.name.clone(),
+                                crate::ui::field_title_ru(&fb.name, &fb.title),
+                            )
+                        })
                         .collect();
                     ui.horizontal(|ui| {
                         ui.label(t("Поле:"));
+                        let sel_title = groupable
+                            .iter()
+                            .find(|(n, _)| *n == self.report_field)
+                            .map(|(_, title)| title.clone())
+                            .unwrap_or_else(|| "—".into());
                         egui::ComboBox::from_id_salt("report-field")
-                            .selected_text(if self.report_field.is_empty() {
-                                "—".into()
-                            } else {
-                                self.report_field.clone()
-                            })
+                            .selected_text(sel_title)
                             .show_ui(ui, |ui| {
-                                for n in groupable {
-                                    ui.selectable_value(&mut self.report_field, n.clone(), n);
+                                for (n, title) in groupable {
+                                    ui.selectable_value(&mut self.report_field, n.clone(), title);
                                 }
                             });
                     });
@@ -184,7 +200,7 @@ impl TellicoApp {
     pub(crate) fn dialog_export(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_export = false;
-        egui::Window::new("Export Collection")
+        egui::Window::new(t("Экспорт"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -206,17 +222,20 @@ impl TellicoApp {
                         }
                     });
                 ui.separator();
-                ui.label(format!(
-                    "{} entries will be exported.",
-                    self.doc.entry_count()
+                ui.label(crate::i18n::tf(
+                    "Будет экспортировано записей: {}",
+                    &[&self.doc.entry_count()],
                 ));
                 ui.separator();
-                if ui.button(t("Выбрать файл…")).clicked() {
-                    do_export = true;
-                }
-                if ui.button(t("Отмена")).clicked() {
-                    self.close_dialog_now(&Dialog::Export);
-                }
+                // «Выбрать файл…» and «Отмена» share ONE row
+                ui.horizontal(|ui| {
+                    if ui.button(t("Выбрать файл…")).clicked() {
+                        do_export = true;
+                    }
+                    if ui.button(t("Отмена")).clicked() {
+                        self.close_dialog_now(&Dialog::Export);
+                    }
+                });
             });
         if !open {
             self.close_dialog_now(&Dialog::Export);
@@ -235,7 +254,7 @@ impl TellicoApp {
     pub(crate) fn dialog_import(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut request_pick: Option<crate::filedlg::FileDialogRequest> = None;
-        egui::Window::new("Import")
+        egui::Window::new(t("Импорт"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -265,18 +284,28 @@ impl TellicoApp {
                     "Alexandria (library dir)" | "Audio files (MP3 dir)"
                 );
                 if needs_dir {
-                    if ui.button(t("Выбрать каталог…")).clicked() {
-                        request_pick = Some(crate::filedlg::FileDialogRequest::ImportDirectory {
-                            format: self.import_format.clone(),
-                        });
-                    }
-                } else if ui.button(t("Выбрать файл…")).clicked() {
-                    request_pick = Some(crate::filedlg::FileDialogRequest::ImportFile {
-                        format: self.import_format.clone(),
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Выбрать каталог…")).clicked() {
+                            request_pick = Some(crate::filedlg::FileDialogRequest::ImportDirectory {
+                                format: self.import_format.clone(),
+                            });
+                        }
+                        if ui.button(t("Отмена")).clicked() {
+                            self.close_dialog_now(&Dialog::Import);
+                        }
                     });
-                }
-                if ui.button(t("Отмена")).clicked() {
-                    self.close_dialog_now(&Dialog::Import);
+                } else {
+                    // «Выбрать файл…» and «Отмена» share ONE row
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Выбрать файл…")).clicked() {
+                            request_pick = Some(crate::filedlg::FileDialogRequest::ImportFile {
+                                format: self.import_format.clone(),
+                            });
+                        }
+                        if ui.button(t("Отмена")).clicked() {
+                            self.close_dialog_now(&Dialog::Import);
+                        }
+                    });
                 }
             });
         if !open {

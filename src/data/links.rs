@@ -112,16 +112,23 @@ pub fn apply(
     }
     // normalization: one link field = one shared group. All members of
     // a connected component list every other member, so a link added
-    // through ANY member shows the same list on every entry.
+    // through ANY member shows the same list on every entry. The
+    // edited entry's ORDER is canonical for its group — the order the
+    // user arranged the links in is preserved on every member.
     for field in &link_fields {
-        normalize_group(coll, field);
+        let anchor = coll
+            .entries
+            .iter()
+            .find(|e| e.borrow().id == id)
+            .map(|e| (id, e.borrow().link_ids(field)));
+        normalize_group(coll, field, anchor);
     }
 }
 
 /// Make the link lists of one field symmetric and complete: every
 /// connected component behaves as one group whose members all list
 /// each other.
-fn normalize_group(coll: &mut Collection, field: &str) {
+fn normalize_group(coll: &mut Collection, field: &str, anchor: Option<(EntryId, Vec<EntryId>)>) {
     // adjacency: id -> the ids it links to
     let mut adj: std::collections::HashMap<EntryId, Vec<EntryId>> =
         std::collections::HashMap::new();
@@ -164,17 +171,34 @@ fn normalize_group(coll: &mut Collection, field: &str) {
             continue; // a lone entry: no links to show
         }
         component.sort();
-        // every member lists all the others (existing order first)
-        for m in &component {
+        // the canonical member order of this group: the edited
+        // entry's own order when it belongs to this component (the
+        // user's arrangement), else the members' existing order
+        let canonical: Vec<EntryId> = match &anchor {
+            Some((a_id, a_list)) if component.contains(a_id) => {
+                // the anchor first, then its order, then any leftover
+                // members not in its list (sorted by id)
+                let mut order: Vec<EntryId> = vec![*a_id];
+                for x in a_list {
+                    if component.contains(x) && !order.contains(x) {
+                        order.push(*x);
+                    }
+                }
+                for x in &component {
+                    if !order.contains(x) {
+                        order.push(*x);
+                    }
+                }
+                order
+            }
+            _ => component.clone(),
+        };
+        // every member lists all the others IN THE CANONICAL ORDER
+        for m in &canonical {
             if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == *m) {
                 let old_list = e.borrow().link_ids(field);
-                // deterministic order: all members sorted by id (the
-                // lists are identical for the whole group anyway)
-                let list: Vec<EntryId> = component
-                    .iter()
-                    .copied()
-                    .filter(|x| x != m)
-                    .collect();
+                let list: Vec<EntryId> =
+                    canonical.iter().copied().filter(|x| x != m).collect();
                 if list != old_list {
                     e.borrow_mut().set_link_ids(field, &list);
                 }
@@ -254,9 +278,10 @@ mod tests {
             e.borrow_mut().set_link_ids(&lf, &[a, c]);
         }
         apply(&mut coll, b, &[], None);
+        // B is now the anchor: the group order is [B, A, C]
         assert_eq!(ids_of(&coll, a, &lf), vec![b, c]);
         assert_eq!(ids_of(&coll, b, &lf), vec![a, c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, b]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, a]);
 
         // 3) edit A: remove ALL its links — the group dissolves: every
         // member loses the others (B and C keep each other only if
@@ -282,14 +307,46 @@ mod tests {
 
         // 5) joining THROUGH a member: E links to B (which is grouped
         // with D) — E becomes part of the group {B, D} and every
-        // member shows the same links
+        // member shows the same links (in E's order: E first)
         let e_id = add(&mut coll, "E");
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
             e.borrow_mut().set_link_ids(&lf, &[b]);
         }
         apply(&mut coll, e_id, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![d, e_id], "B lists D and E");
-        assert_eq!(ids_of(&coll, d, &lf), vec![b, e_id], "D lists B and E");
+        assert_eq!(ids_of(&coll, b, &lf), vec![e_id, d], "B lists E and D");
+        assert_eq!(ids_of(&coll, d, &lf), vec![e_id, b], "D lists E and B");
         assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d], "E lists B and D");
+
+        // 6) the ORDER the user arranged is preserved on EVERY member:
+        // B re-arranges its links to [D, E] — all members list the
+        // group in B's order
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
+            e.borrow_mut().set_link_ids(&lf, &[d, e_id]);
+        }
+        apply(&mut coll, b, &[], None);
+        // B's group order: [B, D, E]
+        assert_eq!(ids_of(&coll, b, &lf), vec![d, e_id]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![b, e_id], "D follows B's order");
+        assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d], "E follows B's order");
+    }
+
+    /// The user's link ORDER is identical on every member of the
+    /// group (the arrangement set in the edited entry wins).
+    #[test]
+    fn link_order_is_shared() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        // A adds C FIRST, then B — the group order is [A, C, B]
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[c, b]);
+        }
+        apply(&mut coll, a, &[], None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c, b]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, c], "B follows A's order");
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, b], "C follows A's order");
     }
 }

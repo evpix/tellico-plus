@@ -206,6 +206,55 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.open_dialog(crate::app::Dialog::Fields);
             app.open_dialog(crate::app::Dialog::AddField);
         }
+        "report" => {
+            // the chart report dialog with the field picker
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[("title".into(), "Книга один".into()), ("author".into(), "Иванов".into())]);
+            app.add_entry(&[("title".into(), "Книга два".into()), ("author".into(), "Петров".into())]);
+            app.add_entry(&[("title".into(), "Книга три".into()), ("author".into(), "Иванов".into())]);
+            app.open_dialog(crate::app::Dialog::Report);
+        }
+        "importdlg" => {
+            // Импорт with the one-line buttons
+            app.open_dialog(crate::app::Dialog::Import);
+        }
+        "exportdlg" => {
+            // Экспорт with the one-line buttons
+            app.open_dialog(crate::app::Dialog::Export);
+        }
+        "linkpick" => {
+            // the editor with the link field + the picker open:
+            // linked entries show ✅ and stay selected
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.collection.add_field(f);
+            if let Some(pos) = app
+                .doc
+                .collection
+                .fields
+                .iter()
+                .position(|x| x.borrow().name == "related")
+            {
+                let f = app.doc.collection.fields.remove(pos);
+                app.doc.collection.fields.insert(1, f);
+            }
+            app.add_entry(&[("title".into(), "Запись один".into())]);
+            app.add_entry(&[("title".into(), "Запись два".into())]);
+            app.add_entry(&[("title".into(), "Запись три".into())]);
+            // entries 2 and 3 linked to entry 1 (group sync makes
+            // all three share the same links)
+            if let Some(e) = app.doc.collection.entries.iter().find(|e| e.borrow().id == 2) {
+                e.borrow_mut().set_link_ids("related", &[1]);
+            }
+            if let Some(e) = app.doc.collection.entries.iter().find(|e| e.borrow().id == 3) {
+                e.borrow_mut().set_link_ids("related", &[1]);
+            }
+            crate::data::links::apply(&mut app.doc.collection, 1, &[], None);
+            app.begin_edit(1);
+            app.link_edit_field = Some("related".into());
+            app.link_pick_open = true;
+        }
         "viewlinks" => {
             // the details panel of an entry with links (clickable
             // "id — title" lines) and a long wrapping URL

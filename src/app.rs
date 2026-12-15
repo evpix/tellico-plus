@@ -181,6 +181,15 @@ impl TellicoApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> TellicoApp {
         // Breeze Dark like the KDE original (screenshots)
         crate::breeze::apply(&cc.egui_ctx);
+        // Labels are NOT text-selectable: egui 0.38's label selection
+        // turns the mouse cursor into a text beam over links (a link
+        // must show the pointing hand) and Ctrl+A with a label
+        // focused selects huge label text into the X11 PRIMARY
+        // selection — a freeze suspect on desktops with clipboard
+        // managers. Text fields keep their own selection/copy.
+        cc.egui_ctx.all_styles_mut(|s| {
+            s.interaction.selectable_labels = false;
+        });
         // preload the logo
         let logo_texture = load_logo(&cc.egui_ctx);
         let mut app = TellicoApp {

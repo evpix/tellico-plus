@@ -378,6 +378,18 @@ impl TellicoApp {
         // the emoji texture is loaded before the window closure (the
         // closure holds &mut self through .open(&mut self.link_pick_open))
         let link_emoji = self.emoji_cache.texture(ctx, '🔗', 16.0).map(|(t, sz)| (t, sz));
+        // the ids ALREADY linked in the field being edited (shown
+        // with a ✅ mark and as selected in the list below)
+        let already_linked: Vec<i64> = self
+            .link_edit_field
+            .as_ref()
+            .and_then(|fname| self.edit_buf.iter().find(|(n, _)| n == fname))
+            .map(|(_, v)| {
+                v.split(';')
+                    .filter_map(|x| x.trim().parse::<i64>().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         egui::Window::new(t("Добавить связь"))
             .default_size(egui::vec2(380.0, 420.0))
             .min_size(egui::vec2(320.0, 300.0))
@@ -419,10 +431,18 @@ impl TellicoApp {
                         {
                             continue;
                         }
+                        // already-linked entries show as selected
+                        // with a ✅ checkmark
+                        let linked = already_linked.contains(&id);
+                        let row_text = if linked {
+                            format!("✅ #{} — {}", id, title)
+                        } else {
+                            format!("#{} — {}", id, title)
+                        };
                         if ui
                             .selectable_label(
-                                false,
-                                format!("#{} — {}", id, title),
+                                linked,
+                                egui::RichText::new(&row_text).color(TEXT),
                             )
                             .clicked()
                         {
@@ -459,9 +479,8 @@ impl TellicoApp {
             ui.menu_button(t("Правка"), |ui| self.menu_edit(ui));
             ui.menu_button(t("Вид"), |ui| self.menu_view(ui));
             ui.menu_button(t("Коллекция"), |ui| self.menu_collection(ui));
-            ui.menu_button(t("Настройка"), |ui| self.menu_settings(ui));
-            // the Справка menu is removed — only a standalone
-            // «О программе» button stays, right-aligned
+            // the Настройка menu is removed too — «Настройки» and
+            // «О программе» are standalone buttons, right-aligned
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
@@ -470,6 +489,12 @@ impl TellicoApp {
                         .clicked()
                     {
                         self.open_dialog(Dialog::About);
+                    }
+                    if ui
+                        .button(egui::RichText::new(t("Настройки")).color(TEXT_DIM))
+                        .clicked()
+                    {
+                        self.open_dialog(Dialog::Settings);
                     }
                 },
             );
@@ -644,30 +669,6 @@ impl TellicoApp {
             self.open_dialog(Dialog::Fields);
             ui.close();
         }
-        ui.separator();
-        if ui.button(t("Выдать текущую запись…")).clicked() {
-            if let Some(id) = self.current_entry {
-                self.open_dialog(Dialog::LendEntry(id));
-            }
-            ui.close();
-        }
-        if ui.button(t("Вернуть текущую запись")).clicked() {
-            if let Some(id) = self.current_entry {
-                self.return_entry(id);
-            }
-            ui.close();
-        }
-        if ui.button(t("Должники…")).clicked() {
-            self.open_dialog(Dialog::Borrowers);
-            ui.close();
-        }
-    }
-
-    fn menu_settings(&mut self, ui: &mut egui::Ui) {
-        if ui.button(t("Настроить Tellico…")).clicked() {
-            self.open_dialog(Dialog::Settings);
-            ui.close();
-        }
     }
 
     /// Toolbar matching screenshot 1: icon+text actions left, the
@@ -710,9 +711,11 @@ impl TellicoApp {
         let gw = [
             est_w(ui, &l1.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
             est_w(ui, &l2.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
-            est_w(ui, &l3.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 160.0,
-            // the filter box (min 90px) + gap + the button + padding
-            est_w(ui, &l4.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 100.0,
+            est_w(ui, &l3.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 170.0,
+            // the filter box grows up to 190px + the Поиск button:
+            // the estimate covers the WIDEST case so this group's row
+            // never overflows (the box and the button stay together)
+            est_w(ui, &l4.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 250.0,
         ];
         let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
         let mut cur = 0.0;
@@ -744,7 +747,10 @@ impl TellicoApp {
                 })
                 .sum();
             let slack = ui.available_width() - row_natural;
-            if slack > 0.0 && btn_n > 0 {
+            // stretch ONLY when everything fits on a single row; when
+            // the groups wrap the natural spacing stays (wrapped rows
+            // must not look spread too far apart)
+            if rows.len() == 1 && slack > 0.0 && btn_n > 0 {
                 ui.spacing_mut().item_spacing.x += slack / (btn_n as f32 + 1.0);
             }
             ui.horizontal(|ui| {
@@ -1192,7 +1198,13 @@ impl TellicoApp {
                     // the row index is needed for Shift-range selection
                     let list_ri_anchor = ri;
                     row.col(|ui| {
-                        if ui.selectable_label(selected, title).clicked() {
+                        if ui
+                            .selectable_label(
+                                selected,
+                                egui::RichText::new(&title).color(TEXT),
+                            )
+                            .clicked()
+                        {
                             self.select_entry(id, list_ri_anchor.clone());
                         }
                     });
@@ -1455,13 +1467,16 @@ impl TellicoApp {
                             } else {
                                 format!("https://{}", value)
                             };
-                            let resp = ui.add(
+                            let mut resp = ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(value).color(ACCENT).underline(),
                                 )
                                 .wrap()
                                 .sense(egui::Sense::click()),
                             );
+                            // a link shows the pointing hand, not
+                            // the text-selection cursor
+                            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             if resp.clicked() {
                                 ui.ctx()
                                     .open_url(egui::OpenUrl::new_tab(&url));
@@ -2413,7 +2428,10 @@ impl TellicoApp {
                                     let f = self.doc.collection.fields[i].borrow();
                                     let is_sel = Some(f.name.clone()) == self.field_sel;
                                     if ui
-                                        .selectable_label(is_sel, &f.title)
+                                        .selectable_label(
+                                            is_sel,
+                                            egui::RichText::new(&f.title).color(TEXT),
+                                        )
                                         .clicked()
                                     {
                                         self.field_sel = Some(f.name.clone());
@@ -2699,18 +2717,18 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
         }
         let buf = self.new_field_name.clone().unwrap();
         let (mut name, mut title, mut ftype, mut category, mut allowed, mut default_v) = buf;
-        // a CHILD window of Поля коллекции: rendered at a fixed
-        // offset INSIDE the parent's rect (it follows the parent when
-        // the parent is dragged) and always ABOVE it — clicking the
-        // parent never raises the parent over the child while the
-        // child is open
+        // a CHILD window of Поля коллекции: it opens NEAR the
+        // parent, drags freely anywhere, and stays ABOVE the parent
+        // the whole time (Order::Foreground) — clicking the parent
+        // never raises the parent over the child while the child is
+        // open
         let w = 430.0;
         let h = 380.0;
         let screen = ctx.viewport_rect();
         let pos = match self.fields_dlg_rect {
             Some(r) => {
-                // keep the child inside the parent where possible,
-                // clamped to the screen when the parent is off-screen
+                // the first position: inside the parent, clamped to
+                // the screen; afterwards the user drags it anywhere
                 let x = r.min.x + 60.0;
                 let y = r.min.y + 90.0;
                 egui::Pos2::new(
@@ -2721,7 +2739,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             None => self.dialog_pos(),
         };
         let _win = egui::Window::new(t("Добавить поле"))
-            .current_pos(pos)
+            .default_pos(pos)
             .order(egui::Order::Foreground)
             .open(&mut open)
             .default_size(egui::vec2(420.0, 360.0))
@@ -2960,8 +2978,21 @@ fn type_title(ft: crate::data::field::FieldType) -> String {
 /// Hovering the LEFT half of a star highlights only that half;
 /// hovering the RIGHT part highlights the whole star. `value` is the
 /// stored field string ("0" … "5", halves as "3.5").
-fn star_rating(ui: &mut egui::Ui, value: &mut String) {
+/// Vertices of a 5-point star polygon (outer/inner radius).
+fn star_points(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
     use std::f32::consts::{FRAC_PI_2, PI};
+    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(10);
+    for k in 0..10 {
+        let ang = -FRAC_PI_2 + k as f32 * PI / 5.0;
+        let rad = if k % 2 == 0 { radius } else { radius * 0.45 };
+        pts.push(center + egui::vec2(ang.cos(), ang.sin()) * rad);
+    }
+    pts
+}
+
+fn star_rating(ui: &mut egui::Ui, value: &mut String) {
+    // golden yellow like the stars{N}.png icons in view mode
+    const STAR: egui::Color32 = egui::Color32::from_rgb(240, 208, 80);
     let pitch = 26.0; // distance between star centers
     let radius = 10.0;
     let (rect, mut resp) = ui.allocate_exact_size(
@@ -2969,7 +3000,8 @@ fn star_rating(ui: &mut egui::Ui, value: &mut String) {
         egui::Sense::click(),
     );
     let cur: f32 = value.trim().parse().unwrap_or(0.0);
-    // value under the pointer (half-star zones)
+    // value under the pointer (half-star zones); the zone boundary is
+    // EXACTLY the vertical axis of each star
     let mut hover_val: Option<f32> = None;
     if let Some(p) = resp.hover_pos() {
         let x = (p.x - rect.left()).clamp(0.0, pitch * 5.0 - 0.01);
@@ -2977,41 +3009,51 @@ fn star_rating(ui: &mut egui::Ui, value: &mut String) {
         let frac = x - idx * pitch;
         hover_val = Some(idx + if frac < pitch * 0.5 { 0.5 } else { 1.0 });
     }
-    let draw_star = |ui: &egui::Ui, center: egui::Pos2, fill: egui::Color32| {
-        let mut pts: Vec<egui::Pos2> = Vec::with_capacity(11);
-        for k in 0..10 {
-            let ang = -FRAC_PI_2 + k as f32 * PI / 5.0;
-            let rad = if k % 2 == 0 { radius } else { radius * 0.42 };
-            pts.push(center + egui::vec2(ang.cos(), ang.sin()) * rad);
+    // a 5-point star is CONCAVE — Shape::convex_polygon tessellates
+    // it wrong ("crooked stars"); draw it as a fan of 10 triangles
+    // from the star center instead (WHITE_UV on the default/font
+    // texture renders a solid color)
+    let draw_star = |painter: &egui::Painter, center: egui::Pos2, fill: egui::Color32| {
+        let pts = star_points(center, radius);
+        let mut mesh = egui::Mesh::default();
+        mesh.vertices.reserve(11);
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center,
+            uv: egui::epaint::WHITE_UV,
+            color: fill,
+        });
+        for p in &pts {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: *p,
+                uv: egui::epaint::WHITE_UV,
+                color: fill,
+            });
         }
-        ui.painter().add(egui::Shape::convex_polygon(
-            pts,
-            fill,
-            egui::Stroke::new(1.0, crate::breeze::TEXT_DIM),
-        ));
+        for k in 0..10 {
+            mesh.indices.push(0);
+            mesh.indices.push(1 + k as u32);
+            mesh.indices.push(1 + (k + 1) % 10);
+        }
+        painter.add(egui::Shape::mesh(mesh));
     };
     let shown = hover_val.unwrap_or(cur);
     for i in 0..5i32 {
         let center = rect.left_top() + egui::vec2(i as f32 * pitch + pitch * 0.5, 12.0);
         let star_val = (i + 1) as f32;
         // empty star background
-        draw_star(ui, center, crate::breeze::BG_FIELD);
+        draw_star(ui.painter(), center, crate::breeze::BG_FIELD);
         if shown >= star_val {
             // fully lit star
-            draw_star(ui, center, crate::breeze::ACCENT);
+            draw_star(ui.painter(), center, STAR);
         } else if shown >= star_val - 0.5 {
-            // half star: draw the star again clipped to its left half
+            // half star: the same star clipped EXACTLY at its
+            // vertical axis (the hover boundary is the same line)
             let left_half = egui::Rect::from_min_max(
                 egui::pos2(center.x - radius - 1.0, center.y - radius - 1.0),
-                egui::pos2(center.x + 0.5, center.y + radius + 1.0),
+                egui::pos2(center.x, center.y + radius + 1.0),
             );
             let clipped = ui.painter().with_clip_rect(left_half);
-            let pts = star_points(center, radius);
-            clipped.add(egui::Shape::convex_polygon(
-                pts,
-                crate::breeze::ACCENT,
-                egui::Stroke::new(1.0, crate::breeze::TEXT_DIM),
-            ));
+            draw_star(&clipped, center, STAR);
         }
     }
     let clicked = resp.clicked();
@@ -3022,18 +3064,6 @@ fn star_rating(ui: &mut egui::Ui, value: &mut String) {
             *value = format!("{:.1}", v);
         }
     }
-}
-
-/// Vertices of a 5-point star polygon.
-fn star_points(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
-    use std::f32::consts::{FRAC_PI_2, PI};
-    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(11);
-    for k in 0..10 {
-        let ang = -FRAC_PI_2 + k as f32 * PI / 5.0;
-        let rad = if k % 2 == 0 { radius } else { radius * 0.42 };
-        pts.push(center + egui::vec2(ang.cos(), ang.sin()) * rad);
-    }
-    pts
 }
 
 /// Russian titles for the standard field names (the data layer keeps

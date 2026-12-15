@@ -23,10 +23,12 @@ pub enum ReportType {
 
 impl ReportType {
     pub fn title(self) -> &'static str {
+        // localized in the UI layer (i18n::t); keep the English
+        // source strings as the dictionary keys like everywhere else
         match self {
-            ReportType::GroupSummary => "Group Summary",
-            ReportType::CollectionSize => "Collection Size",
-            ReportType::YearDistribution => "Year Distribution",
+            ReportType::GroupSummary => "Группировка",
+            ReportType::CollectionSize => "Размер коллекции",
+            ReportType::YearDistribution => "Распределение по годам",
         }
     }
 }

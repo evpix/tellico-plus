@@ -226,6 +226,14 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Введите текст", "Enter text"),
         // ---- table header ----
         ("Название", "Title"),
+        // ---- dialogs ----
+        ("Отчёт-диаграмма", "Chart Report"),
+        ("Группировка", "Group Summary"),
+        ("Размер коллекции", "Collection Size"),
+        ("Распределение по годам", "Year Distribution"),
+        ("Построить диаграмму", "Render Chart"),
+        ("Импорт", "Import"),
+        ("Экспорт", "Export"),
         // ---- standard field titles ----
         ("Название", "Title"),
         ("Дата создания", "Date Created"),
