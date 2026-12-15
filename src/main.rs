@@ -179,6 +179,33 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.update_entry(1, &[("related".into(), "2; 3".into())]);
             app.begin_edit(1);
         }
+        "rating" => {
+            // the editor with the interactive half-star rating picker
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            // move the rating field right after the title
+            if let Some(pos) = app
+                .doc
+                .collection
+                .fields
+                .iter()
+                .position(|x| x.borrow().field_type == crate::data::field::FieldType::Rating)
+            {
+                let f = app.doc.collection.fields.remove(pos);
+                app.doc.collection.fields.insert(1, f);
+            }
+            app.add_entry(&[
+                ("title".into(), "Книга с оценкой".into()),
+                ("rating".into(), "3".into()),
+            ]);
+            app.begin_edit(1);
+        }
+        "fieldsdlg" => {
+            // Поля коллекции + its child window Добавить поле
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[("title".into(), "Книга".into())]);
+            app.open_dialog(crate::app::Dialog::Fields);
+            app.open_dialog(crate::app::Dialog::AddField);
+        }
         "viewlinks" => {
             // the details panel of an entry with links (clickable
             // "id — title" lines) and a long wrapping URL

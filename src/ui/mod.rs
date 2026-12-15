@@ -460,7 +460,19 @@ impl TellicoApp {
             ui.menu_button(t("Вид"), |ui| self.menu_view(ui));
             ui.menu_button(t("Коллекция"), |ui| self.menu_collection(ui));
             ui.menu_button(t("Настройка"), |ui| self.menu_settings(ui));
-            ui.menu_button(t("Справка"), |ui| self.menu_help(ui));
+            // the Справка menu is removed — only a standalone
+            // «О программе» button stays, right-aligned
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if ui
+                        .button(egui::RichText::new(t("О программе")).color(TEXT_DIM))
+                        .clicked()
+                    {
+                        self.open_dialog(Dialog::About);
+                    }
+                },
+            );
         });
     }
 
@@ -658,17 +670,6 @@ impl TellicoApp {
         }
     }
 
-    fn menu_help(&mut self, ui: &mut egui::Ui) {
-        if ui.button(t("Справка…")).clicked() {
-            self.open_dialog(Dialog::About);
-            ui.close();
-        }
-        if ui.button(t("О программе Tellico")).clicked() {
-            self.open_dialog(Dialog::About);
-            ui.close();
-        }
-    }
-
     /// Toolbar matching screenshot 1: icon+text actions left, the
     /// "Группировать" combo, then the filter box and the Фильтр button.
     fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -705,7 +706,7 @@ impl TellicoApp {
         let l1 = [t("Новая коллекция"), t("Открыть"), t("Сохранить"), t("Печать")];
         let l2 = [t("Добавить запись"), t("Поля"), t("Отчёты")];
         let l3 = [t("Группировать")];
-        let l4 = [t("Фильтр")];
+        let l4 = [t("Поиск")];
         let gw = [
             est_w(ui, &l1.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
             est_w(ui, &l2.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
@@ -725,6 +726,27 @@ impl TellicoApp {
         }
         let rows = rows;
         for row in &rows {
+            // fill the whole toolbar width: the free space is spread
+            // between the buttons as extra item spacing (NOTE:
+            // Layout::with_main_justify is NOT used — it blanked the
+            // whole window in egui 0.38)
+            let row_natural: f32 = row.iter().map(|&gi| gw[gi]).sum::<f32>()
+                + ui.style().spacing.item_spacing.x * row.len().max(1) as f32;
+            // buttons per group: toolbar actions, entry actions, the
+            // group combo, the filter box + Поиск button
+            let btn_n: usize = row
+                .iter()
+                .map(|&gi| match gi {
+                    0 => 4,
+                    1 => 3,
+                    2 => 1,
+                    _ => 2,
+                })
+                .sum();
+            let slack = ui.available_width() - row_natural;
+            if slack > 0.0 && btn_n > 0 {
+                ui.spacing_mut().item_spacing.x += slack / (btn_n as f32 + 1.0);
+            }
             ui.horizontal(|ui| {
                 for (ri, gi) in row.iter().enumerate() {
                     if ri > 0 {
@@ -1219,9 +1241,7 @@ impl TellicoApp {
                                             .entries
                                             .iter()
                                             .find(|x| x.borrow().id == *lid)
-                                            .map(|x| {
-                                                format!("#{} — {}", lid, x.borrow().field("title"))
-                                            })
+                                            .map(|x| x.borrow().field("title"))
                                             .unwrap_or_else(|| {
                                                 crate::i18n::tf(
                                                     "(запись {} не найдена)",
@@ -1392,7 +1412,7 @@ impl TellicoApp {
                             .unwrap_or_else(|| {
                                 crate::i18n::tf("(запись {} не найдена)", &[&lid])
                             });
-                        let text = format!("#{} — {}", lid, title);
+                        let text = title.clone();
                         let resp = ui
                             .selectable_label(false, egui::RichText::new(&text).color(ACCENT))
                             .on_hover_text(&text);
@@ -1841,12 +1861,18 @@ impl TellicoApp {
                         ui.label(egui::RichText::new(label).strong());
                         match fb.field_type {
                             FieldType::Para => {
-                                ui.text_edit_multiline(&mut self.edit_buf[idx].1);
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.edit_buf[idx].1)
+                                        .desired_width(f32::INFINITY),
+                                );
                             }
                             FieldType::Choice => {
                                 let allowed = fb.allowed.clone();
                                 if allowed.is_empty() {
-                                    ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
+                                            .desired_width(f32::INFINITY),
+                                    );
                                 } else if fb.allows_multiple() {
                                     // multi-select choice: dropdown with
                                     // checkboxes; the chosen values are
@@ -1920,18 +1946,46 @@ impl TellicoApp {
                                 ui.checkbox(&mut b, "");
                                 self.edit_buf[idx].1 = if b { "true".into() } else { "false".into() };
                             }
-                            FieldType::Number | FieldType::Rating => {
-                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                            FieldType::Rating => {
+                                // interactive half-star picker: click a
+                                // star half to rate 0.5 … 5
+                                star_rating(ui, &mut self.edit_buf[idx].1);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&self.edit_buf[idx].1)
+                                            .color(crate::breeze::TEXT_DIM)
+                                            .small(),
+                                    );
+                                    if ui
+                                        .small_button(t("Сбросить"))
+                                        .on_hover_text(t("Очистить оценку"))
+                                        .clicked()
+                                    {
+                                        self.edit_buf[idx].1 = "0".into();
+                                    }
+                                });
+                            }
+                            FieldType::Number => {
+                                ui.add(
+                                        egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
+                                            .desired_width(f32::INFINITY),
+                                    );
                                 if !self.edit_buf[idx].1.chars().all(|c| c.is_ascii_digit()) {
                                     ui.label("(numbers only)");
                                 }
                             }
                             FieldType::Date => {
-                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                ui.add(
+                                        egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
+                                            .desired_width(f32::INFINITY),
+                                    );
                                 ui.label("(yyyy-mm-dd)");
                             }
                             FieldType::Image => {
-                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                ui.add(
+                                        egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
+                                            .desired_width(f32::INFINITY),
+                                    );
                                 if ui.button(t("Выбрать изображение…")).clicked() {
                                     self.request_file_dialog(
                                         crate::filedlg::FileDialogRequest::PickImage {
@@ -2019,14 +2073,10 @@ impl TellicoApp {
                                     // the widget spans the full form width
                                     ui.set_min_width(ui.available_width());
                                     // the height grows with the number of
-                                    // links (every row visible), capped so
-                                    // a long list scrolls instead of
-                                    // stretching the window
-                                    let list_h = ((ids.len() as f32) * 24.0 + 14.0).min(240.0);
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(format!("link-list-{}", fb.name))
-                                        .max_height(list_h)
-                                        .show(ui, |ui| {
+                                    // links — NO inner scrollbar: every
+                                    // row is visible; the editor form
+                                    // itself scrolls when long
+                                    ui.vertical(|ui| {
                                             for (row, id) in ids.iter().enumerate() {
                                                 let title = self
                                                     .doc
@@ -2164,7 +2214,10 @@ impl TellicoApp {
                                 }
                             }
                             _ => {
-                                ui.text_edit_singleline(&mut self.edit_buf[idx].1);
+                                ui.add(
+                                        egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
+                                            .desired_width(f32::INFINITY),
+                                    );
                             }
                         }
                         ui.spacing();
@@ -2421,7 +2474,7 @@ impl TellicoApp {
                                         // default, format) are kept
                                         let types: [(i64, &str); 11] = [
                                             (1, "Простой текст"),
-                                            (2, "Абзац"),
+                                            (2, "Большой текст"),
                                             (3, "Выбор"),
                                             (4, "Да/Нет"),
                                             (6, "Число"),
@@ -2555,8 +2608,11 @@ impl TellicoApp {
                             }); // inner margin Frame::show
                     }); // right column ScrollArea::show
             });
-        // clicking anywhere in the window body raises it
+        // clicking anywhere in the window body raises it; the real
+        // rect is captured every frame so the Добавить поле child
+        // can follow this window when it is dragged
         if let Some(ir) = &window {
+            self.fields_dlg_rect = Some(ir.response.rect);
             if ir.response.clicked() {
                 raise = true;
             }
@@ -2643,23 +2699,30 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
         }
         let buf = self.new_field_name.clone().unwrap();
         let (mut name, mut title, mut ftype, mut category, mut allowed, mut default_v) = buf;
-        // positioned beside the Поля коллекции window: past its right
-        // edge when it fits on screen, else below it (the cascade
-        // slot would put this small dialog deep inside the Fields
-        // window where it looks broken)
-        let pos = self.fields_dlg_pos.map(
-            |egui::Pos2 { x, y }| {
-                let w = 430.0;
-                let screen_w = 1280.0_f32; // typical window; heuristic
-                if x + 770.0 + w <= screen_w {
-                    egui::Pos2::new(x + 770.0, y + 60.0)
-                } else {
-                    egui::Pos2::new((x + 40.0).min(screen_w - w - 10.0).max(10.0), y + 610.0)
-                }
-            },
-        ).unwrap_or_else(|| self.dialog_pos());
+        // a CHILD window of Поля коллекции: rendered at a fixed
+        // offset INSIDE the parent's rect (it follows the parent when
+        // the parent is dragged) and always ABOVE it — clicking the
+        // parent never raises the parent over the child while the
+        // child is open
+        let w = 430.0;
+        let h = 380.0;
+        let screen = ctx.viewport_rect();
+        let pos = match self.fields_dlg_rect {
+            Some(r) => {
+                // keep the child inside the parent where possible,
+                // clamped to the screen when the parent is off-screen
+                let x = r.min.x + 60.0;
+                let y = r.min.y + 90.0;
+                egui::Pos2::new(
+                    x.clamp(screen.left() + 4.0, (screen.right() - w - 4.0).max(screen.left())),
+                    y.clamp(screen.top() + 4.0, (screen.bottom() - h - 4.0).max(screen.top())),
+                )
+            }
+            None => self.dialog_pos(),
+        };
         let _win = egui::Window::new(t("Добавить поле"))
-            .default_pos(pos)
+            .current_pos(pos)
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .default_size(egui::vec2(420.0, 360.0))
             .min_size(egui::vec2(380.0, 300.0))
@@ -2674,7 +2737,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                     ui.label(t("Тип:"));
                     let types: [(&str, i64); 11] = [
                         ("Простой текст", 1),
-                        ("Абзац", 2),
+                        ("Большой текст", 2),
                         ("Выбор", 3),
                         ("Да/Нет", 4),
                         ("Число", 6),
@@ -2874,7 +2937,7 @@ fn type_name(ti: i64) -> String {
 fn type_title(ft: crate::data::field::FieldType) -> String {
     let ru = match ft {
         crate::data::field::FieldType::Line => "Простой текст",
-        crate::data::field::FieldType::Para => "Абзац",
+        crate::data::field::FieldType::Para => "Большой текст",
         crate::data::field::FieldType::Choice => "Выбор",
         crate::data::field::FieldType::Bool => "Да/Нет",
         crate::data::field::FieldType::Number => "Число",
@@ -2887,6 +2950,90 @@ fn type_title(ft: crate::data::field::FieldType) -> String {
         _ => "Простой текст",
     };
     crate::i18n::t(ru)
+}
+
+
+/// A five-star rating picker with half-star precision (like the C++
+/// RatingFieldWidget): every star is split in two halves — the left
+/// half counts 0.5, the right half a full 1.0 — so dragging from the
+/// left of the first star to the right of the fifth selects 0.5 … 5.
+/// Hovering the LEFT half of a star highlights only that half;
+/// hovering the RIGHT part highlights the whole star. `value` is the
+/// stored field string ("0" … "5", halves as "3.5").
+fn star_rating(ui: &mut egui::Ui, value: &mut String) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let pitch = 26.0; // distance between star centers
+    let radius = 10.0;
+    let (rect, mut resp) = ui.allocate_exact_size(
+        egui::vec2(pitch * 5.0, 24.0),
+        egui::Sense::click(),
+    );
+    let cur: f32 = value.trim().parse().unwrap_or(0.0);
+    // value under the pointer (half-star zones)
+    let mut hover_val: Option<f32> = None;
+    if let Some(p) = resp.hover_pos() {
+        let x = (p.x - rect.left()).clamp(0.0, pitch * 5.0 - 0.01);
+        let idx = (x / pitch).floor();
+        let frac = x - idx * pitch;
+        hover_val = Some(idx + if frac < pitch * 0.5 { 0.5 } else { 1.0 });
+    }
+    let draw_star = |ui: &egui::Ui, center: egui::Pos2, fill: egui::Color32| {
+        let mut pts: Vec<egui::Pos2> = Vec::with_capacity(11);
+        for k in 0..10 {
+            let ang = -FRAC_PI_2 + k as f32 * PI / 5.0;
+            let rad = if k % 2 == 0 { radius } else { radius * 0.42 };
+            pts.push(center + egui::vec2(ang.cos(), ang.sin()) * rad);
+        }
+        ui.painter().add(egui::Shape::convex_polygon(
+            pts,
+            fill,
+            egui::Stroke::new(1.0, crate::breeze::TEXT_DIM),
+        ));
+    };
+    let shown = hover_val.unwrap_or(cur);
+    for i in 0..5i32 {
+        let center = rect.left_top() + egui::vec2(i as f32 * pitch + pitch * 0.5, 12.0);
+        let star_val = (i + 1) as f32;
+        // empty star background
+        draw_star(ui, center, crate::breeze::BG_FIELD);
+        if shown >= star_val {
+            // fully lit star
+            draw_star(ui, center, crate::breeze::ACCENT);
+        } else if shown >= star_val - 0.5 {
+            // half star: draw the star again clipped to its left half
+            let left_half = egui::Rect::from_min_max(
+                egui::pos2(center.x - radius - 1.0, center.y - radius - 1.0),
+                egui::pos2(center.x + 0.5, center.y + radius + 1.0),
+            );
+            let clipped = ui.painter().with_clip_rect(left_half);
+            let pts = star_points(center, radius);
+            clipped.add(egui::Shape::convex_polygon(
+                pts,
+                crate::breeze::ACCENT,
+                egui::Stroke::new(1.0, crate::breeze::TEXT_DIM),
+            ));
+        }
+    }
+    let clicked = resp.clicked();
+    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(v) = hover_val {
+        let _ = resp.on_hover_text(format!("{:.1}", v));
+        if clicked {
+            *value = format!("{:.1}", v);
+        }
+    }
+}
+
+/// Vertices of a 5-point star polygon.
+fn star_points(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut pts: Vec<egui::Pos2> = Vec::with_capacity(11);
+    for k in 0..10 {
+        let ang = -FRAC_PI_2 + k as f32 * PI / 5.0;
+        let rad = if k % 2 == 0 { radius } else { radius * 0.42 };
+        pts.push(center + egui::vec2(ang.cos(), ang.sin()) * rad);
+    }
+    pts
 }
 
 /// Russian titles for the standard field names (the data layer keeps

@@ -96,6 +96,9 @@ pub struct TellicoApp {
     /// position of the Поля коллекции window (its cascade slot), used
     /// to place the Add Field dialog beside it, not inside it
     pub fields_dlg_pos: Option<egui::Pos2>,
+    /// the real rect of the «Поля коллекции» window (captured every
+    /// frame) — child dialogs (Добавить поле) follow it
+    pub fields_dlg_rect: Option<egui::Rect>,
     /// entries currently selected in the list (ids)
     pub selected: HashSet<EntryId>,
     /// entry shown in the details pane
@@ -199,6 +202,7 @@ impl TellicoApp {
             selection_anchor: None,
             modifiers_now: egui::Modifiers::default(),
             fields_dlg_pos: None,
+            fields_dlg_rect: None,
             selected: HashSet::new(),
             current_entry: None,
             filter_text: String::new(),

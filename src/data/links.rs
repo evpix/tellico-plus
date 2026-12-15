@@ -22,7 +22,12 @@ pub fn link_fields(coll: &Collection) -> Vec<String> {
         .collect()
 }
 
-/// Apply the LinkSync delta for entry `id`.
+/// Apply the link delta for entry `id` — GROUP semantics.
+///
+/// The linked entries form one group: after the edit EVERY member of
+/// the group shows the SAME set of links (all the other members),
+/// no matter in which of the entries the links were added. Adding
+/// a link from A to B and C gives A=[B,C], B=[A,C], C=[A,B].
 ///
 /// * `old` — the pre-edit snapshots `(id, field, ids)`; only the rows
 ///   of `id` are used.
@@ -30,8 +35,11 @@ pub fn link_fields(coll: &Collection) -> Vec<String> {
 ///   stored entry (the normal save path). Used with an explicit value
 ///   from `add_entry`, before the entry is stored.
 ///
-/// Every added id gets a back-reference appended on its target (if
-/// missing); every removed id loses its back-reference.
+/// Steps: the edited entry's list is authoritative; direct members
+/// gain/lose their group links; a final normalization pass spreads
+/// the group to INDIRECT members (an entry that joins a group through
+/// one member is linked with all of them) and repairs any leftover
+/// asymmetry.
 pub fn apply(
     coll: &mut Collection,
     id: EntryId,
@@ -65,26 +73,110 @@ pub fn apply(
         if cur == oldv {
             continue; // nothing changed
         }
-        // ids removed and added by this edit
-        for gone in oldv.iter().filter(|i| !cur.contains(i)) {
-            if *gone == id {
-                continue; // no self-links
+        // the group before and after the edit (the edited entry is
+        // always a member of both)
+        let g_old: Vec<i64> = {
+            let mut g = oldv.clone();
+            if !g.contains(&id) {
+                g.push(id);
             }
-            if let Some(target) = coll.entries.iter().find(|e| e.borrow().id == *gone) {
-                let mut back: Vec<i64> = target.borrow().link_ids(field);
-                back.retain(|b| *b != id);
-                target.borrow_mut().set_link_ids(field, &back);
+            g
+        };
+        let g_new: Vec<i64> = {
+            let mut g = cur.clone();
+            if !g.contains(&id) {
+                g.push(id);
+            }
+            g
+        };
+        // every touched member keeps links that are NOT part of the
+        // old group and gains every member of the new group
+        for m in g_old.iter().chain(g_new.iter()).filter(|m| **m != id) {
+            let m = *m;
+            if let Some(entry) = coll.entries.iter().find(|e| e.borrow().id == m) {
+                let mut list = entry.borrow().link_ids(field);
+                // strip the old group's other members
+                let strip: Vec<i64> = g_old.iter().filter(|x| **x != m).copied().collect();
+                list.retain(|x| !strip.contains(x));
+                // add the new group's other members (keep order)
+                if g_new.contains(&m) {
+                    for x in g_new.iter().filter(|x| **x != m) {
+                        if !list.contains(x) {
+                            list.push(*x);
+                        }
+                    }
+                }
+                entry.borrow_mut().set_link_ids(field, &list);
             }
         }
-        for added in cur.iter().filter(|i| !oldv.contains(i)) {
-            if *added == id {
-                continue;
+    }
+    // normalization: one link field = one shared group. All members of
+    // a connected component list every other member, so a link added
+    // through ANY member shows the same list on every entry.
+    for field in &link_fields {
+        normalize_group(coll, field);
+    }
+}
+
+/// Make the link lists of one field symmetric and complete: every
+/// connected component behaves as one group whose members all list
+/// each other.
+fn normalize_group(coll: &mut Collection, field: &str) {
+    // adjacency: id -> the ids it links to
+    let mut adj: std::collections::HashMap<EntryId, Vec<EntryId>> =
+        std::collections::HashMap::new();
+    for e in &coll.entries {
+        let id = e.borrow().id;
+        adj.entry(id).or_default();
+    }
+    for e in &coll.entries {
+        let (id, targets) = {
+            let eb = e.borrow();
+            (eb.id, eb.link_ids(field))
+        };
+        for t in targets {
+            adj.entry(id).or_default().push(t);
+            adj.entry(t).or_default().push(id);
+        }
+    }
+    // connected components over the undirected graph
+    let mut visited: std::collections::HashSet<EntryId> = std::collections::HashSet::new();
+    let ids: Vec<EntryId> = adj.keys().copied().collect();
+    for start in ids {
+        if visited.contains(&start) {
+            continue;
+        }
+        // BFS
+        let mut component: Vec<EntryId> = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(start);
+        visited.insert(start);
+        while let Some(n) = queue.pop_front() {
+            component.push(n);
+            for t in &adj[&n] {
+                if !visited.contains(t) {
+                    visited.insert(*t);
+                    queue.push_back(*t);
+                }
             }
-            if let Some(target) = coll.entries.iter().find(|e| e.borrow().id == *added) {
-                let mut back: Vec<i64> = target.borrow().link_ids(field);
-                if !back.contains(&id) {
-                    back.push(id);
-                    target.borrow_mut().set_link_ids(field, &back);
+        }
+        if component.len() < 2 {
+            continue; // a lone entry: no links to show
+        }
+        component.sort();
+        // every member lists all the others (existing order first)
+        for m in &component {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == *m) {
+                let old_list = e.borrow().link_ids(field);
+                // deterministic order: all members sorted by id (the
+                // lists are identical for the whole group anyway)
+                let list: Vec<EntryId> = component
+                    .iter()
+                    .copied()
+                    .filter(|x| x != m)
+                    .collect();
+                if list != old_list {
+                    e.borrow_mut().set_link_ids(field, &list);
                 }
             }
         }
@@ -137,9 +229,9 @@ mod tests {
         link_fields(coll)[0].clone()
     }
 
-    /// Links added on ONE side must appear as back-references on the
-    /// other side, and removing them must remove the back-references —
-    /// whatever entry the edit happened in.
+    /// The linked entries form ONE group: every member shows the SAME
+    /// links (all the other members), no matter which entry the links
+    /// were added in.
     #[test]
     fn links_stay_symmetric() {
         let mut coll = book_collection();
@@ -148,46 +240,56 @@ mod tests {
         let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        // 1) edit A: link to B and C — both get back-references to A
+        // 1) edit A: link to B and C — the whole group shares the list
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[b, c]);
         }
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a], "B must point back to A");
-        assert_eq!(ids_of(&coll, c, &lf), vec![a], "C must point back to A");
+        assert_eq!(ids_of(&coll, a, &lf), vec![b, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, c], "B shows A and C");
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, b], "C shows A and B");
 
-        // 2) edit B: also link to C — A keeps its links, C gains B
+        // 2) edit B: drop nothing (keep A, add nothing) — unchanged
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
             e.borrow_mut().set_link_ids(&lf, &[a, c]);
         }
         apply(&mut coll, b, &[], None);
         assert_eq!(ids_of(&coll, a, &lf), vec![b, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, c]);
         assert_eq!(ids_of(&coll, c, &lf), vec![a, b]);
 
-        // 3) edit A: remove ALL its links — the back-references on B
-        // and C disappear; the links B/C made THEMSELVES stay
-        let old: Vec<(EntryId, String, Vec<i64>)> =
-            vec![(a, lf.clone(), vec![b, c])];
+        // 3) edit A: remove ALL its links — the group dissolves: every
+        // member loses the others (B and C keep each other only if
+        // they link each other themselves — here the group is gone)
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c])];
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[]);
         }
         apply(&mut coll, a, &old, None);
         assert!(ids_of(&coll, a, &lf).is_empty());
-        assert_eq!(ids_of(&coll, b, &lf), vec![c], "B keeps only its own link to C");
-        assert_eq!(ids_of(&coll, c, &lf), vec![b], "C keeps only its own link to B");
+        assert!(ids_of(&coll, b, &lf).is_empty(), "B loses the group");
+        assert!(ids_of(&coll, c, &lf).is_empty(), "C loses the group");
 
-        // 4) a NEW entry D created with links to B — B gains the
-        // back-reference even though the link was added in D
+        // 4) a NEW entry D created with links to B — B gains D, and D
+        // sees B; the link was added in D, B gets it anyway
         let d = add(&mut coll, "D");
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == d) {
             e.borrow_mut().set_link_ids(&lf, &[b]);
         }
         apply(&mut coll, d, &[], None);
         assert_eq!(ids_of(&coll, d, &lf), vec![b]);
-        assert_eq!(
-            ids_of(&coll, b, &lf),
-            vec![c, d],
-            "B must end up with C (its own) and D (the backref)"
-        );
+        assert_eq!(ids_of(&coll, b, &lf), vec![d]);
+
+        // 5) joining THROUGH a member: E links to B (which is grouped
+        // with D) — E becomes part of the group {B, D} and every
+        // member shows the same links
+        let e_id = add(&mut coll, "E");
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
+            e.borrow_mut().set_link_ids(&lf, &[b]);
+        }
+        apply(&mut coll, e_id, &[], None);
+        assert_eq!(ids_of(&coll, b, &lf), vec![d, e_id], "B lists D and E");
+        assert_eq!(ids_of(&coll, d, &lf), vec![b, e_id], "D lists B and E");
+        assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d], "E lists B and D");
     }
 }

@@ -22,11 +22,16 @@ impl eframe::App for crate::app::TellicoApp {
                 // not a raw field write
                 self.open_dialog(crate::app::Dialog::NewCollection);
             }
-            // Ctrl+A selects all ENTRIES only when no text field has
-            // the keyboard focus; inside a TextEdit (filter box, entry
-            // editor) egui handles Ctrl+A itself (select the text) and
-            // the entry list must NOT be touched
-            if ctrl && i.key_pressed(egui::Key::A) && !ctx.egui_wants_keyboard_input() {
+            // Ctrl+A selects all ENTRIES only in the bare main
+            // window: no dialog may be open (the entry editor's
+            // Ctrl+A must never touch the entry selection behind it)
+            // and no text field may have the keyboard focus (inside a
+            // TextEdit egui handles Ctrl+A itself — select the text)
+            if ctrl
+                && i.key_pressed(egui::Key::A)
+                && self.dialog_z.is_empty()
+                && !ctx.egui_wants_keyboard_input()
+            {
                 self.selected = self.visible_entries().iter().map(|e| e.borrow().id).collect();
             }
             if ctrl && i.key_pressed(egui::Key::Z) {

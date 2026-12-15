@@ -11,7 +11,11 @@ name = "tellico-plus"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "system_fonts"] }
+# links = open URLs in the system browser (ctx.open_url via
+# egui-winit/webbrowser); clipboard = Ctrl+C/X/V in text fields.
+# Both were missing with default-features = false, so links were not
+# clickable on the desktop build.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "system_fonts", "links", "clipboard"] }
 egui_extras = { version = "0.38", default-features = false }
 quick-xml = "0.38"
 zip = { version = "6", default-features = false, features = ["deflate"] }
