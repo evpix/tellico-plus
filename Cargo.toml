@@ -39,3 +39,10 @@ wayland-dlopen = ["dep:wayland-backend"]
 [profile.release]
 opt-level = 2
 lto = true
+
+# Vendored egui-winit with the Linux PRIMARY selection disabled: egui
+# calls set_primary_text (arboard) after every TextSelectionSettled —
+# with a clipboard manager polling PRIMARY this deadlocked the app on
+# Ctrl+A. Ctrl+C/X/V (CLIPBOARD) are unaffected.
+[patch.crates-io]
+egui-winit = { path = "vendor/egui-winit" }

@@ -708,7 +708,12 @@ impl TellicoApp {
         let l2 = [t("Добавить запись"), t("Поля"), t("Отчёты")];
         let l3 = [t("Группировать")];
         let l4 = [t("Поиск")];
-        let gw = [
+        // first frame: static (conservative) estimates. Every later
+        // frame: the widths MEASURED in the previous frame — the
+        // planning then matches what really fits, so groups that fit
+        // on one row are laid out on one row (the estimates alone
+        // wrapped them early, leaving a ~1/3-width gap).
+        let est = [
             est_w(ui, &l1.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
             est_w(ui, &l2.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
             est_w(ui, &l3.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 170.0,
@@ -717,6 +722,13 @@ impl TellicoApp {
             // never overflows (the box and the button stay together)
             est_w(ui, &l4.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 250.0,
         ];
+        let gw: [f32; 4] = std::array::from_fn(|i| {
+            if self.toolbar_gw[i] > 0.0 {
+                self.toolbar_gw[i]
+            } else {
+                est[i]
+            }
+        });
         let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
         let mut cur = 0.0;
         for (gi, w) in gw.iter().enumerate() {
@@ -728,13 +740,18 @@ impl TellicoApp {
             cur += w + 18.0;
         }
         let rows = rows;
+        // per-group widths measured DURING rendering (cursor
+        // positions before/after each group) — the next frame's
+        // planning uses them (see toolbar_gw)
+        let mut measured = self.toolbar_gw;
         for row in &rows {
             // fill the whole toolbar width: the free space is spread
             // between the buttons as extra item spacing (NOTE:
             // Layout::with_main_justify is NOT used — it blanked the
             // whole window in egui 0.38)
+            let base_sp = ui.style().spacing.item_spacing.x;
             let row_natural: f32 = row.iter().map(|&gi| gw[gi]).sum::<f32>()
-                + ui.style().spacing.item_spacing.x * row.len().max(1) as f32;
+                + base_sp * row.len().max(1) as f32;
             // buttons per group: toolbar actions, entry actions, the
             // group combo, the filter box + Поиск button
             let btn_n: usize = row
@@ -758,6 +775,7 @@ impl TellicoApp {
                     if ri > 0 {
                         ui.separator();
                     }
+                    let x0 = ui.cursor().left();
                     match gi {
             // Новая коллекция
             0 => { if self.tool_clicked(ui, "tb-new-collection", &t("Новая коллекция")) {
@@ -827,8 +845,10 @@ impl TellicoApp {
             // entry list — the search runs only when the button (or
             // Enter) commits the draft
             let mut q = self.filter_draft.clone();
-            let avail = ui.available_width();
-            let w = (avail - 120.0).clamp(90.0, 190.0);
+            // FIXED width: the adaptive width (based on the remaining
+            // space) made the group's measured width change with the
+            // wrap layout every frame
+            let w = 170.0;
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut q)
                     .hint_text(t("Введите текст"))
@@ -857,9 +877,26 @@ impl TellicoApp {
             } }
                     _ => {}
                     }
+                    let x1 = ui.cursor().left();
+                    // the natural (unstretched) group width: x1-x0
+                    // spans the group's widgets plus the stretched
+                    // item spacing — subtract the extra that the
+                    // single-row stretch added (n widget gaps)
+                    let extra = (ui.style().spacing.item_spacing.x - base_sp).max(0.0);
+                    let n_gaps = match gi {
+                        0 => 4.0,
+                        1 => 3.0,
+                        2 => 1.0,
+                        _ => 2.0,
+                    };
+                    measured[*gi] = (x1 - x0 - extra * n_gaps).max(0.0);
                 }
             });
         }
+        // remember the measured group widths — the next frame's wrap
+        // planning uses the real sizes instead of the estimates
+        self.toolbar_gw = measured;
+
         ui.add_space(3.0);
         // apply deferred actions (borrow checker safe)
         if act_new_coll {
@@ -1108,7 +1145,9 @@ impl TellicoApp {
             .collect();
 
         let list = self.sorted_visible();
-        let row_h = ui.text_style_height(&egui::TextStyle::Body);
+        // + padding: with the bare text height the descenders (у, р, д)
+        // touched the row bottom edge and looked clipped
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) + 10.0;
         // FIXED column widths by content type (egui_extras Table):
         // a Grid recomputes column widths from the visible rows, so
         // the columns "jumped" while scrolling; the table builder lays
@@ -1406,8 +1445,15 @@ impl TellicoApp {
                 if fb.field_type == FieldType::Link {
                     // every link on its own line as "id — title",
                     // clickable to open that entry in the view mode
+                    // (the entry itself is part of the stored group
+                    // list but is not shown as its own link)
                     ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
-                    let ids = e.borrow().link_ids(&fb.name);
+                    let ids: Vec<i64> = e
+                        .borrow()
+                        .link_ids(&fb.name)
+                        .into_iter()
+                        .filter(|lid| *lid != id)
+                        .collect();
                     if ids.is_empty() {
                         ui.label(
                             egui::RichText::new(t("Нет связей")).italics().color(TEXT_DIM),
@@ -2103,9 +2149,20 @@ impl TellicoApp {
                                                     .unwrap_or_else(|| {
                                                         tf("(запись {} не найдена)", &[&id])
                                                     });
+                                                // the CURRENT entry is in its own
+                                                // link list too, marked with a ✓
+                                                // on the right of the title
+                                                let is_self = *id == self.edit_id;
+                                                let text = if is_self {
+                                                    format!("#{} — {}  ✓", id, title)
+                                                } else {
+                                                    format!("#{} — {}", id, title)
+                                                };
                                                 let resp = ui.selectable_label(
                                                     self.link_sel_row == Some(row),
-                                                    format!("#{} — {}", id, title),
+                                                    egui::RichText::new(&text)
+                                                        .color(TEXT)
+                                                        .strong(),
                                                 );
                                                 if resp.clicked() {
                                                     self.link_sel_row = Some(row);
@@ -2137,12 +2194,19 @@ impl TellicoApp {
                                         {
                                             do_add_link = true;
                                         }
+                                        // the self row (✓) must stay in the list —
+                                        // no delete / move for it
+                                        let self_selected = self
+                                            .link_sel_row
+                                            .and_then(|r| ids.get(r))
+                                            .map(|x| *x == self.edit_id)
+                                            .unwrap_or(false);
                                         if self
                                             .icon_button(
                                                 ui,
                                                 "tb-delete",
                                                 "Удалить",
-                                                self.link_sel_row.is_some(),
+                                                self.link_sel_row.is_some() && !self_selected,
                                             )
                                         {
                                             do_remove = self.link_sel_row;
@@ -2152,7 +2216,8 @@ impl TellicoApp {
                                                 ui,
                                                 "tb-up",
                                                 "Вверх",
-                                                self.link_sel_row.map(|r| r > 0).unwrap_or(false),
+                                                self.link_sel_row.map(|r| r > 0).unwrap_or(false)
+                                                    && !self_selected,
                                             )
                                         {
                                             do_up = self.link_sel_row;
@@ -2164,7 +2229,8 @@ impl TellicoApp {
                                                 "Вниз",
                                                 self.link_sel_row
                                                     .map(|r| r + 1 < ids.len())
-                                                    .unwrap_or(false),
+                                                    .unwrap_or(false)
+                                                    && !self_selected,
                                             )
                                         {
                                             do_down = self.link_sel_row;
@@ -2249,7 +2315,16 @@ impl TellicoApp {
                     if ui.button(t("Закрыть")).clicked() {
                         self.request_close_dialog(&Dialog::EditEntry(id));
                     }
-                    if ui.button(t("Сохранить запись")).clicked() {
+                    // save is enabled only when the buffer differs
+                    // from the stored entry (add mode: until any field
+                    // is non-empty)
+                    if ui
+                        .add_enabled(
+                            self.edit_buf != self.edit_snapshot,
+                            egui::Button::new(t("Сохранить запись")),
+                        )
+                        .clicked()
+                    {
                         do_save = true;
                     }
                     if ui.button(t("Справка")).clicked() {
@@ -2354,7 +2429,15 @@ impl TellicoApp {
                                         self.status =
                                             "Поля коллекции: настройка структуры полей.".into();
                                     }
-                                    if ui.button(t("Применить")).clicked() {
+                                    // Apply is enabled only when the structure
+                                    // actually differs from the saved one
+                                    if ui
+                                        .add_enabled(
+                                            self.fields_editor_dirty(),
+                                            egui::Button::new(t("Применить")),
+                                        )
+                                        .clicked()
+                                    {
                                         do_apply = true;
                                     }
                                     if ui.button(t("Отмена")).clicked() {
@@ -2833,7 +2916,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 }
                 self.doc.collection.add_field(f);
                 self.doc.dirty = true;
-                self.status = format!("Field '{}' added.", name);
+                self.status = tf("Добавлено поле «{}».", &[&name]);
                 self.new_field_name = None;
                 // close THIS window, then return to Поля коллекции
                 self.close_dialog_now(&Dialog::AddField);

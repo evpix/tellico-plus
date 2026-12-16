@@ -226,6 +226,18 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Введите текст", "Enter text"),
         // ---- table header ----
         ("Название", "Title"),
+        // ---- status bar (stage 18) ----
+        ("Добавлена запись {}.", "Entry {} added."),
+        ("Обновлена запись {}.", "Entry {} updated."),
+        ("Удалено записей: {}.", "Deleted entries: {}."),
+        ("Запись {} выдана: {}.", "Entry {} lent to {}."),
+        ("Запись {} возвращена.", "Entry {} returned."),
+        ("Создана коллекция «{}».", "New {} collection created."),
+        ("Не удалось открыть: {}", "Could not open: {}"),
+        ("Сохранено: {}", "Saved {}"),
+        ("Ошибка сохранения: {}", "Save failed: {}"),
+        ("Ошибка объединения: {}", "Merge failed: {}"),
+        ("Добавлено поле «{}».", "Field '{}' added."),
         // ---- dialogs ----
         ("Отчёт-диаграмма", "Chart Report"),
         ("Группировка", "Group Summary"),

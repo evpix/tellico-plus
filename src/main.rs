@@ -206,6 +206,34 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.open_dialog(crate::app::Dialog::Fields);
             app.open_dialog(crate::app::Dialog::AddField);
         }
+        "editidle" => {
+            // the editor of an UNCHANGED entry: «Сохранить запись»
+            // must be disabled; the status shows the updated-record
+            // message in Russian with id + title
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+                ("author".into(), "Автор Двоев".into()),
+            ]);
+            app.begin_edit(1);
+            // the status like after a real save (update_entry(1, ...))
+            let _ = app.update_entry(1, &[("author".into(), "Автор Разов".into())]);
+        }
+        "selall" => {
+            // simulate the Ctrl+A state: all visible entries selected
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            for i in 1..=30 {
+                let title = format!("Книга {:02}", i);
+                let author = if i % 3 == 0 { "Иванов" } else if i % 3 == 1 { "Петров" } else { "Сидоров" };
+                app.add_entry(&[("title".into(), title), ("author".into(), author.into())]);
+            }
+            app.selected = app.visible_entries().iter().map(|e| e.borrow().id).collect();
+            app.status = "DBG placeholder".into();
+        }
         "report" => {
             // the chart report dialog with the field picker
             app.new_collection(crate::data::collection::CollectionType::Book);

@@ -74,7 +74,8 @@ pub fn apply(
             continue; // nothing changed
         }
         // the group before and after the edit (the edited entry is
-        // always a member of both)
+        // always a member of both — with the self-inclusive storage
+        // its own id is already in both lists)
         let g_old: Vec<i64> = {
             let mut g = oldv.clone();
             if !g.contains(&id) {
@@ -168,7 +169,14 @@ fn normalize_group(coll: &mut Collection, field: &str, anchor: Option<(EntryId, 
             }
         }
         if component.len() < 2 {
-            continue; // a lone entry: no links to show
+            // a lone entry: no links at all — clear a stale self-link
+            // that may remain from a dissolved group
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == start) {
+                if !e.borrow().link_ids(field).is_empty() {
+                    e.borrow_mut().set_link_ids(field, &[]);
+                }
+            }
+            continue;
         }
         component.sort();
         // the canonical member order of this group: the edited
@@ -193,14 +201,14 @@ fn normalize_group(coll: &mut Collection, field: &str, anchor: Option<(EntryId, 
             }
             _ => component.clone(),
         };
-        // every member lists all the others IN THE CANONICAL ORDER
+        // every member stores the SAME full canonical list INCLUDING
+        // itself — the record stays in its own link list and every
+        // member's list is identical (strict synchronization)
         for m in &canonical {
             if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == *m) {
                 let old_list = e.borrow().link_ids(field);
-                let list: Vec<EntryId> =
-                    canonical.iter().copied().filter(|x| x != m).collect();
-                if list != old_list {
-                    e.borrow_mut().set_link_ids(field, &list);
+                if *canonical != old_list {
+                    e.borrow_mut().set_link_ids(field, &canonical);
                 }
             }
         }
@@ -264,29 +272,31 @@ mod tests {
         let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        // 1) edit A: link to B and C — the whole group shares the list
+        // 1) edit A: link to B and C — every member of the group
+        // stores THE SAME full list, itself included (the record
+        // stays in its own link list)
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[b, c]);
         }
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, c]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, c], "B shows A and C");
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, b], "C shows A and B");
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, c], "A keeps itself");
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c], "B has the same list");
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c], "C has the same list");
 
-        // 2) edit B: drop nothing (keep A, add nothing) — unchanged
+        // 2) edit B (same set) — B is the anchor now: the group
+        // order becomes [B, A, C] on EVERY member
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
             e.borrow_mut().set_link_ids(&lf, &[a, c]);
         }
         apply(&mut coll, b, &[], None);
-        // B is now the anchor: the group order is [B, A, C]
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, c]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![b, a]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![b, a, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, a, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, a, c]);
 
         // 3) edit A: remove ALL its links — the group dissolves: every
         // member loses the others (B and C keep each other only if
         // they link each other themselves — here the group is gone)
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c])];
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, a, c])];
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[]);
         }
@@ -295,39 +305,38 @@ mod tests {
         assert!(ids_of(&coll, b, &lf).is_empty(), "B loses the group");
         assert!(ids_of(&coll, c, &lf).is_empty(), "C loses the group");
 
-        // 4) a NEW entry D created with links to B — B gains D, and D
-        // sees B; the link was added in D, B gets it anyway
+        // 4) a NEW entry D created with links to B — B gains D, and
+        // both store the same self-inclusive list
         let d = add(&mut coll, "D");
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == d) {
             e.borrow_mut().set_link_ids(&lf, &[b]);
         }
         apply(&mut coll, d, &[], None);
-        assert_eq!(ids_of(&coll, d, &lf), vec![b]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![d]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![d, b]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![d, b]);
 
         // 5) joining THROUGH a member: E links to B (which is grouped
-        // with D) — E becomes part of the group {B, D} and every
-        // member shows the same links (in E's order: E first)
+        // with D) — the whole group {B, D, E} shares one list with
+        // the joiner E first
         let e_id = add(&mut coll, "E");
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
             e.borrow_mut().set_link_ids(&lf, &[b]);
         }
         apply(&mut coll, e_id, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![e_id, d], "B lists E and D");
-        assert_eq!(ids_of(&coll, d, &lf), vec![e_id, b], "D lists E and B");
-        assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d], "E lists B and D");
+        assert_eq!(ids_of(&coll, b, &lf), vec![e_id, b, d], "B shares the group list");
+        assert_eq!(ids_of(&coll, d, &lf), vec![e_id, b, d], "D shares the group list");
+        assert_eq!(ids_of(&coll, e_id, &lf), vec![e_id, b, d], "E shares the group list");
 
         // 6) the ORDER the user arranged is preserved on EVERY member:
-        // B re-arranges its links to [D, E] — all members list the
-        // group in B's order
+        // B re-arranges its links to [D, E] — the whole group follows
+        // B's order [B, D, E]
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
             e.borrow_mut().set_link_ids(&lf, &[d, e_id]);
         }
         apply(&mut coll, b, &[], None);
-        // B's group order: [B, D, E]
-        assert_eq!(ids_of(&coll, b, &lf), vec![d, e_id]);
-        assert_eq!(ids_of(&coll, d, &lf), vec![b, e_id], "D follows B's order");
-        assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d], "E follows B's order");
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, d, e_id]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![b, d, e_id], "D follows B's order");
+        assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d, e_id], "E follows B's order");
     }
 
     /// The user's link ORDER is identical on every member of the
@@ -340,13 +349,14 @@ mod tests {
         let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        // A adds C FIRST, then B — the group order is [A, C, B]
+        // A adds C FIRST, then B — every member stores the same
+        // self-inclusive list in A's order [A, C, B]
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[c, b]);
         }
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![c, b]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, c], "B follows A's order");
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, b], "C follows A's order");
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, c, b], "B has A's order");
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c, b], "C has A's order");
     }
 }

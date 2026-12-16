@@ -110,6 +110,12 @@ pub struct TellicoApp {
     pub filter_draft: String,
     /// field used for grouping in the left pane
     pub group_field: String,
+    /// Measured widths of the four toolbar groups from the last
+    /// frame. The wrap planning uses them so groups that FIT in one
+    /// row are actually laid out in one row (the static text-width
+    /// estimates were too conservative — groups wrapped with a large
+    /// gap left over).
+    pub toolbar_gw: [f32; 4],
     /// undo/redo stacks
     undo: Vec<UndoItem>,
     redo: Vec<UndoItem>,
@@ -217,6 +223,7 @@ impl TellicoApp {
             filter_text: String::new(),
             filter_draft: String::new(),
             group_field: String::new(),
+            toolbar_gw: [0.0; 4],
             undo: Vec::new(),
             redo: Vec::new(),
             status: String::from("Готово."),
@@ -418,7 +425,7 @@ impl TellicoApp {
         self.redo.clear();
         self.pick_default_group_field();
         self.cover_textures.clear();
-        self.status = format!("New {} collection created.", t.title());
+        self.status = crate::i18n::tf("Создана коллекция «{}».", &[&t.title()]);
     }
 
     pub fn open_file(&mut self, path: &std::path::Path) {
@@ -439,7 +446,7 @@ impl TellicoApp {
                 self.pick_default_group_field();
                 self.cover_textures.clear();
             }
-            Err(e) => self.status = format!("Could not open: {}", e),
+            Err(e) => self.status = crate::i18n::tf("Не удалось открыть: {}", &[&e]),
         }
     }
 
@@ -466,11 +473,11 @@ impl TellicoApp {
     pub fn save_to_path(&mut self, p: &std::path::Path) {
         match self.doc.save(p) {
             Ok(()) => {
-                self.status = format!("Saved {}.", p.display());
+                self.status = crate::i18n::tf("Сохранено: {}", &[&p.display()]);
                 self.recent_files.insert(0, p.to_path_buf());
                 self.recent_files.truncate(6);
             }
-            Err(e) => self.status = format!("Save failed: {}", e),
+            Err(e) => self.status = crate::i18n::tf("Ошибка сохранения: {}", &[&e]),
         }
     }
 
@@ -590,7 +597,7 @@ impl TellicoApp {
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.collection, id);
         self.current_entry = Some(id);
-        self.status = format!("Entry #{} added.", id);
+        self.status = crate::i18n::tf("Добавлена запись {}.", &[&self.entry_label(id)]);
     }
 
     pub fn update_entry(&mut self, id: EntryId, values: &[(String, String)]) {
@@ -621,7 +628,7 @@ impl TellicoApp {
         self.sync_links(id);
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.collection, id);
-        self.status = format!("Entry #{} updated.", id);
+        self.status = crate::i18n::tf("Обновлена запись {}.", &[&self.entry_label(id)]);
     }
 
     /// Port of the C++ LinkSync::apply (commit 69ccad2): after an entry
@@ -727,7 +734,7 @@ impl TellicoApp {
         }
         self.selected.clear();
         self.current_entry = None;
-        self.status = format!("Deleted {} entries.", n);
+        self.status = crate::i18n::tf("Удалено записей: {}.", &[&n]);
     }
 
     pub fn lend_entry(&mut self, id: EntryId, borrower_name: &str, due: &str) {
@@ -753,7 +760,7 @@ impl TellicoApp {
         if let Some(e) = c.entries.iter().find(|e| e.borrow().id == id) {
             e.borrow_mut().set_field("loaned", "true", false);
         }
-        self.status = format!("Lent entry #{} to {}.", id, name);
+        self.status = crate::i18n::tf("Запись {} выдана: {}.", &[&self.entry_label(id), &name]);
     }
 
     pub fn return_entry(&mut self, id: EntryId) {
@@ -767,7 +774,7 @@ impl TellicoApp {
         if let Some(e) = c.entries.iter().find(|e| e.borrow().id == id) {
             e.borrow_mut().set_field("loaned", "false", false);
         }
-        self.status = format!("Entry #{} returned.", id);
+        self.status = crate::i18n::tf("Запись {} возвращена.", &[&self.entry_label(id)]);
     }
 
     pub fn export_csv(&mut self) {
@@ -813,7 +820,7 @@ impl TellicoApp {
                 self.selected.clear();
                 self.current_entry = Some(ids[0]);
             }
-            Err(e) => self.status = format!("Merge failed: {}", e),
+            Err(e) => self.status = crate::i18n::tf("Ошибка объединения: {}", &[&e]),
         }
     }
 
@@ -986,6 +993,17 @@ impl TellicoApp {
     // ---------- view helpers ----------
 
     /// Entries after applying the live text filter.
+    /// "#id «title»" — how a record is named in the status bar.
+    pub fn entry_label(&self, id: EntryId) -> String {
+        self.doc
+            .collection
+            .entries
+            .iter()
+            .find(|e| e.borrow().id == id)
+            .map(|e| format!("#{} «{}»", id, e.borrow().field("title")))
+            .unwrap_or_else(|| format!("#{}", id))
+    }
+
     pub fn visible_entries(&self) -> Vec<Rc<RefCell<Entry>>> {
         let q = self.filter_text.trim().to_lowercase();
         if q.is_empty() {
