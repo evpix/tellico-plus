@@ -64,7 +64,7 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
             "Free and simple collection management",
         ),
         (
-            "Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE",
+            "Добро пожаловать в Tellico+ — диспетчер коллекций",
             "Welcome to Tellico — a collection manager by KDE",
         ),
         (

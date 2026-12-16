@@ -175,9 +175,12 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "Книга три".into()),
                 ("author".into(), "Автор Трёшев".into()),
             ]);
-            // entry 1 links to 2 and 3 (symmetry via LinkSync)
-            app.update_entry(1, &[("related".into(), "2; 3".into())]);
+            // entry 1 links to 2 and 3 (symmetry via LinkSync) — a
+            // SELF-INCLUSIVE write like the editor's buffer (a
+            // self-less value now means "the entry left the group")
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
             app.begin_edit(1);
+            app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
         "rating" => {
             // the editor with the interactive half-star rating picker

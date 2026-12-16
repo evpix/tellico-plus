@@ -480,21 +480,15 @@ impl TellicoApp {
             ui.menu_button(t("Правка"), |ui| self.menu_edit(ui));
             ui.menu_button(t("Вид"), |ui| self.menu_view(ui));
             ui.menu_button(t("Коллекция"), |ui| self.menu_collection(ui));
-            // the Настройка menu is removed too — «Настройки» and
-            // «О программе» are standalone buttons, right-aligned
-            ui.with_layout(
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if ui.button(t("О программе")).clicked()
-                    {
-                        self.open_dialog(Dialog::About);
-                    }
-                    if ui.button(t("Настройки")).clicked()
-                    {
-                        self.open_dialog(Dialog::Settings);
-                    }
-                },
-            );
+            // «Настройки» and «О программе» stand at the END of the
+            // menu list, right next to «Коллекция» (not floated to
+            // the far right edge)
+            if ui.button(t("Настройки")).clicked() {
+                self.open_dialog(Dialog::Settings);
+            }
+            if ui.button(t("О программе")).clicked() {
+                self.open_dialog(Dialog::About);
+            }
         });
     }
 
@@ -861,8 +855,10 @@ impl TellicoApp {
                 do_search = true;
             }
             self.filter_draft = q;
-            let filtered = !self.filter_text.is_empty() || self.active_filter.is_some();
-            let ftex = if filtered { ACCENT } else { TEXT_DIM };
+            // white as soon as the user typed something in the box
+            // (the draft), gray while it is empty
+            let has_draft = !self.filter_draft.trim().is_empty();
+            let ftex = if has_draft { TEXT } else { TEXT_DIM };
             if ui
                 .button(egui::RichText::new(t("Поиск")).color(ftex))
                 .clicked()
@@ -1108,11 +1104,20 @@ impl TellicoApp {
         ui.horizontal(|ui| {
             let list_on = !self.view_icons;
             let icons_on = self.view_icons;
-            let list = ui.selectable_label(list_on, "☰");
+            // white glyphs in BOTH states (the active state only
+            // shows the selection background, the icon itself stays
+            // white — like the KDE Breeze toolbar)
+            let list = ui.selectable_label(
+                list_on,
+                egui::RichText::new("☰").color(TEXT),
+            );
             if list.clicked() {
                 self.view_icons = false;
             }
-            let ic = ui.selectable_label(icons_on, "▦");
+            let ic = ui.selectable_label(
+                icons_on,
+                egui::RichText::new("▦").color(TEXT),
+            );
             if ic.clicked() {
                 self.view_icons = true;
             }
@@ -1337,11 +1342,11 @@ impl TellicoApp {
                 ui.horizontal(|ui| {
                     if let Some(logo) = self.logo() {
                         let size = logo.resolution_vec2();
-                        let scale = (56.0 / size.x).min(1.0);
+                        let scale = (88.0 / size.x).min(1.0);
                         ui.image(egui::load::SizedTexture::new(logo.id(), size * scale));
-                        ui.add_space(12.0);
+                        ui.add_space(16.0);
                     }
-                    ui.heading(egui::RichText::new("Tellico").size(28.0).strong());
+                    ui.heading(egui::RichText::new("Tellico+").size(40.0).strong());
                 });
                 ui.add_space(4.0);
                 ui.label(
@@ -1373,11 +1378,11 @@ impl TellicoApp {
                     // width instead of stretching the card to the text
                     ui.horizontal_wrapped(|ui| {
                         self.emoji(ui, '📚');
-                        ui.heading(t("Добро пожаловать в Tellico — диспетчер коллекций, разработанный KDE"));
+                        ui.heading(t("Добро пожаловать в Tellico+ — диспетчер коллекций"));
                     });
                     ui.add_space(6.0);
                     ui.label(
-                        "Tellico — это диспетчер коллекций книг, фильмов, музыки и всего того, \
+                        "Tellico+ — это диспетчер коллекций книг, фильмов, музыки и всего того, \
                          что возможно каталогизировать. Он поддерживает библиотечные книги, \
                          музыку, видео, комиксы, монеты, марки, карточки, настольные игры, \
                          вино и библиографии.",
@@ -1544,9 +1549,14 @@ impl TellicoApp {
                         _ => {
                             // the VALUE text (after the field name) is
                             // mouse-selectable, Ctrl+C copyable and
-                            // has a right-click «Копировать» menu
+                            // has a right-click «Копировать» menu. It
+                            // shows the RAW stored value — exactly
+                            // what the edit mode holds — so the copy
+                            // carries no display formatting
+                            let raw = e.borrow().field(&fb.name);
+                            let shown = if raw.is_empty() { value.clone() } else { raw };
                             let resp = ui.add(
-                                egui::Label::new(egui::RichText::new(&value))
+                                egui::Label::new(egui::RichText::new(&shown))
                                     .selectable(true)
                                     .wrap(),
                             );
@@ -1556,7 +1566,7 @@ impl TellicoApp {
                                 {
                                     self.copy_menu = Some((
                                         fb.name.clone(),
-                                        value.clone(),
+                                        shown.clone(),
                                         pos,
                                     ));
                                 }
@@ -1830,13 +1840,19 @@ impl TellicoApp {
         let mut open = true;
         let mut close_discard = false;
         let mut close_save = false;
+        // compact auto-sizing: egui's Window default is 340x420 —
+        // the dialog used to open ~420px tall with big empty areas
+        // above the text and below the buttons. auto_sized() makes it
+        // take exactly the content size (with a 420px minimum width
+        // so the text does not drive the window too narrow).
         egui::Window::new(t("Сохранить изменения?"))
             .open(&mut open)
-            .resizable(false)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .auto_sized()
+            .min_size(egui::vec2(420.0, 0.0))
             .show(ctx, |ui| {
-                ui.set_min_width(380.0);
+                ui.set_min_width(420.0);
                 ui.label(tf(
                     "Коллекция «{}» содержит несохранённые изменения.",
                     &[&self.doc.collection.title],
@@ -2378,8 +2394,12 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         {
                                             do_add_link = true;
                                         }
-                                        // the self row (✓) must stay in the list —
-                                        // no delete / move for it
+                                        // the self row (✓) CAN be deleted: the entry
+                                        // then leaves the link group — it is removed
+                                        // from every OTHER member's list too (its own
+                                        // list becomes empty). Only moving the ✓ row is
+                                        // disabled (its position is part of the shared
+                                        // order; removing it is the supported way out).
                                         let self_selected = self
                                             .link_sel_row
                                             .and_then(|r| ids.get(r))
@@ -2390,7 +2410,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 ui,
                                                 "tb-delete",
                                                 "Удалить",
-                                                self.link_sel_row.is_some() && !self_selected,
+                                                self.link_sel_row.is_some(),
                                             )
                                         {
                                             do_remove = self.link_sel_row;

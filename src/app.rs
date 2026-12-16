@@ -112,6 +112,9 @@ pub struct TellicoApp {
     pub filter_draft: String,
     /// field used for grouping in the left pane
     pub group_field: String,
+    /// Ctrl+A was intercepted in raw_input_hook (the bare main
+    /// window) — select all entries in the next ui() pass
+    pub select_all_pending: bool,
     /// set when the user confirmed closing despite unsaved changes
     /// («Закрыть без сохранения» in the close dialog)
     pub close_confirmed: bool,
@@ -233,6 +236,7 @@ impl TellicoApp {
             group_field: String::new(),
             toolbar_gw: [0.0; 4],
             copy_menu: None,
+            select_all_pending: false,
             close_confirmed: false,
             undo: Vec::new(),
             redo: Vec::new(),

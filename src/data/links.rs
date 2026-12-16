@@ -50,6 +50,9 @@ pub fn apply(
     if link_fields.is_empty() {
         return;
     }
+    // per-field anchor arrangement (the editor's buffer value) — used
+    // as the canonical order in normalize below
+    let mut anchors: Vec<(String, Vec<i64>)> = Vec::new();
     for field in &link_fields {
         // current value after the save
         let cur: Vec<i64> = match new_ids {
@@ -73,9 +76,11 @@ pub fn apply(
         if cur == oldv {
             continue; // nothing changed
         }
-        // the group before and after the edit (the edited entry is
-        // always a member of both — with the self-inclusive storage
-        // its own id is already in both lists)
+        // the arrangement written by the editor for this field
+        anchors.push((field.clone(), cur.clone()));
+        // the group before the edit (the edited entry is a member of
+        // it — with the self-inclusive storage its own id is in the
+        // list)
         let g_old: Vec<i64> = {
             let mut g = oldv.clone();
             if !g.contains(&id) {
@@ -83,13 +88,18 @@ pub fn apply(
             }
             g
         };
-        let g_new: Vec<i64> = {
-            let mut g = cur.clone();
-            if !g.contains(&id) {
-                g.push(id);
+        // the group after the edit: the edited entry is a member ONLY
+        // if its own list still contains it. Deleting the ✓ self row
+        // in the editor leaves `cur` without the anchor id — the
+        // anchor LEAVES the group: its own field is cleared and it is
+        // removed from every other member's list.
+        let leaves_group = !cur.contains(&id);
+        if leaves_group {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == id) {
+                e.borrow_mut().set_link_ids(field, &[]);
             }
-            g
-        };
+        }
+        let g_new: Vec<i64> = cur.clone();
         // every touched member keeps links that are NOT part of the
         // old group and gains every member of the new group
         for m in g_old.iter().chain(g_new.iter()).filter(|m| **m != id) {
@@ -115,13 +125,21 @@ pub fn apply(
     // a connected component list every other member, so a link added
     // through ANY member shows the same list on every entry. The
     // edited entry's ORDER is canonical for its group — the order the
-    // user arranged the links in is preserved on every member.
+    // user arranged the links in is preserved on every member. The
+    // anchor's arrangement is the value written by the editor (cur):
+    // when the anchor LEFT its group (deleted itself) its former
+    // arrangement still defines the order of the members it left.
     for field in &link_fields {
-        let anchor = coll
-            .entries
+        let anchor = anchors
             .iter()
-            .find(|e| e.borrow().id == id)
-            .map(|e| (id, e.borrow().link_ids(field)));
+            .find(|(f, _)| f == field)
+            .map(|(_, v)| (id, v.clone()))
+            .or_else(|| {
+                coll.entries
+                    .iter()
+                    .find(|e| e.borrow().id == id)
+                    .map(|e| (id, e.borrow().link_ids(field)))
+            });
         normalize_group(coll, field, anchor);
     }
 }
@@ -196,7 +214,7 @@ fn normalize_group(coll: &mut Collection, field: &str, anchor: Option<(EntryId, 
                 // (a fresh link written directly, outside the editor)
                 // does the anchor take the first slot.
                 let mut order: Vec<EntryId> = Vec::new();
-                if !a_list.contains(a_id) {
+                if !a_list.is_empty() && !a_list.contains(a_id) {
                     order.push(*a_id);
                 }
                 for x in a_list {
@@ -206,6 +224,25 @@ fn normalize_group(coll: &mut Collection, field: &str, anchor: Option<(EntryId, 
                 }
                 // members not mentioned by the anchor keep their
                 // existing (document) order at the end
+                for x in &component {
+                    if !order.contains(x) {
+                        order.push(*x);
+                    }
+                }
+                order
+            }
+            // the anchor LEFT this component (deleted itself from its
+            // own list): its former arrangement still defines the
+            // order of the members it left
+            Some((a_id, a_list))
+                if !a_list.is_empty()
+                    && a_list.iter().any(|x| component.contains(x)) =>
+            {
+                let mut order: Vec<EntryId> = a_list
+                    .iter()
+                    .filter(|x| component.contains(*x))
+                    .copied()
+                    .collect();
                 for x in &component {
                     if !order.contains(x) {
                         order.push(*x);
@@ -288,9 +325,10 @@ mod tests {
 
         // 1) edit A: link to B and C — every member of the group
         // stores THE SAME full list, itself included (the record
-        // stays in its own link list)
+        // stays in its own link list). The editor writes SELF-INCLUSIVE
+        // buffers since the ✓-row model.
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_link_ids(&lf, &[b, c]);
+            e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
         }
         apply(&mut coll, a, &[], None);
         assert_eq!(ids_of(&coll, a, &lf), vec![a, b, c], "A keeps itself");
@@ -321,10 +359,11 @@ mod tests {
         assert!(ids_of(&coll, c, &lf).is_empty(), "C loses the group");
 
         // 4) a NEW entry D created with links to B — B gains D, and
-        // both store the same self-inclusive list
+        // both store the same self-inclusive list (the editor's add
+        // flow inserts the entry itself on the first link)
         let d = add(&mut coll, "D");
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == d) {
-            e.borrow_mut().set_link_ids(&lf, &[b]);
+            e.borrow_mut().set_link_ids(&lf, &[d, b]);
         }
         apply(&mut coll, d, &[], None);
         assert_eq!(ids_of(&coll, d, &lf), vec![d, b]);
@@ -332,10 +371,10 @@ mod tests {
 
         // 5) joining THROUGH a member: E links to B (which is grouped
         // with D) — the whole group {B, D, E} shares one list with
-        // the joiner E first
+        // the joiner E first (E's editor buffer is self-inclusive)
         let e_id = add(&mut coll, "E");
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
-            e.borrow_mut().set_link_ids(&lf, &[b]);
+            e.borrow_mut().set_link_ids(&lf, &[e_id, b]);
         }
         apply(&mut coll, e_id, &[], None);
         assert_eq!(ids_of(&coll, b, &lf), vec![e_id, b, d], "B shares the group list");
@@ -365,9 +404,10 @@ mod tests {
         let lf = link_field_name(&coll);
 
         // A adds C FIRST, then B — every member stores the same
-        // self-inclusive list in A's order [A, C, B]
+        // self-inclusive list in A's order [A, C, B] (the editor's
+        // buffer carries the ✓ self row at the anchor position)
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_link_ids(&lf, &[c, b]);
+            e.borrow_mut().set_link_ids(&lf, &[a, c, b]);
         }
         apply(&mut coll, a, &[], None);
         assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b]);
@@ -384,5 +424,57 @@ mod tests {
         assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b], "order is stable on B's save");
         assert_eq!(ids_of(&coll, b, &lf), vec![a, c, b]);
         assert_eq!(ids_of(&coll, c, &lf), vec![a, c, b]);
+    }
+
+    /// Deleting the ✓ self row in the editor makes the entry LEAVE the
+    /// link group: its own list becomes empty and it is removed from
+    /// every other member's list; the remaining members keep their
+    /// group (in the anchor's arrangement of it).
+    #[test]
+    fn link_self_deletion_leaves_group() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        // the shared group [A, B, C]
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
+        }
+        apply(&mut coll, a, &[], None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c]);
+
+        // A deletes the ✓ self row in its editor: the buffer keeps
+        // the OTHER members only. Saving makes A LEAVE the group —
+        // A's own list becomes empty, the remaining members keep
+        // their group in A's arrangement of it
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[c, b]);
+        }
+        apply(&mut coll, a, &[(a, lf.clone(), vec![a, b, c])], None);
+        assert!(ids_of(&coll, a, &lf).is_empty(), "A left the group");
+        assert_eq!(ids_of(&coll, b, &lf), vec![c, b], "B keeps the group in A's order");
+        assert_eq!(ids_of(&coll, c, &lf), vec![c, b], "C keeps the group in A's order");
+
+        // a re-save from a remaining member that does not touch the
+        // field is stable
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
+            e.borrow_mut().set_link_ids(&lf, &[c, b]);
+        }
+        apply(&mut coll, b, &[], None);
+        assert_eq!(ids_of(&coll, b, &lf), vec![c, b]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![c, b]);
+        assert!(ids_of(&coll, a, &lf).is_empty());
+
+        // A can start a fresh group afterwards
+        let d = add(&mut coll, "D");
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[a, d]);
+        }
+        apply(&mut coll, a, &[], None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, d]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, d]);
     }
 }

@@ -69,24 +69,20 @@ include!("i18n_dict.rs");
 mod tests {
     use super::*;
 
+    // NOTE: one test function instead of three — `set_lang` flips a
+    // process-wide atomic, so parallel #[test] functions racing on it
+    // made the EN assertions fail intermittently.
     #[test]
-    fn ru_is_identity() {
+    fn translations_ru_identity_en_lookup_fallback() {
         set_lang("ru");
         assert_eq!(t("Название"), "Название");
-    }
-
-    #[test]
-    fn en_translates_known_strings() {
         set_lang("en");
         assert_eq!(t("Название"), "Title");
         assert!(!t("Файл").is_empty());
-        set_lang("ru");
-    }
-
-    #[test]
-    fn en_falls_back_for_unknown() {
-        set_lang("en");
-        assert_eq!(t("такой строки нет в словаре 123"), "такой строки нет в словаре 123");
+        assert_eq!(
+            t("такой строки нет в словаре 123"),
+            "такой строки нет в словаре 123"
+        );
         set_lang("ru");
     }
 }

@@ -15,11 +15,8 @@ path = "src/main.rs"
 # egui-winit/webbrowser); clipboard = Ctrl+C/X/V in text fields.
 # Both were missing with default-features = false, so links were not
 # clickable on the desktop build.
-# PINNED to =0.38.1: the vendored egui-winit (vendor/egui-winit,
-# 0.38.1) must match the resolved graph exactly, otherwise cargo
-# silently ignores the patch ("was not used in the crate graph") and
-# the Ctrl+A freeze comes back. Cargo.lock is committed for the same
-# reason.
+# PINNED to an exact version: together with the committed Cargo.lock
+# this keeps the dependency graph deterministic for everyone.
 eframe = { version = "=0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "system_fonts", "links", "clipboard"] }
 egui_extras = { version = "0.38", default-features = false }
 quick-xml = "0.38"
@@ -49,5 +46,3 @@ lto = true
 # calls set_primary_text (arboard) after every TextSelectionSettled —
 # with a clipboard manager polling PRIMARY this deadlocked the app on
 # Ctrl+A. Ctrl+C/X/V (CLIPBOARD) are unaffected.
-[patch.crates-io]
-egui-winit = { path = "vendor/egui-winit" }
