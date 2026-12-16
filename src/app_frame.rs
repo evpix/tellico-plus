@@ -45,6 +45,23 @@ impl eframe::App for crate::app::TellicoApp {
             }
         });
 
+        // window close with unsaved changes: eframe asks the app once
+        // (close_requested) — the close is canceled and a dialog
+        // offers save / discard / cancel instead. Without it the
+        // window would just vanish with the changes lost.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.doc.dirty && !self.close_confirmed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if !self.dialog_z.contains(&crate::app::Dialog::ConfirmClose) {
+                    self.open_dialog(crate::app::Dialog::ConfirmClose);
+                }
+            } else {
+                // the user just confirmed the close (or nothing to
+                // save) — let it through
+                self.close_confirmed = false;
+            }
+        }
+
         self.draw(ui);
     }
 }

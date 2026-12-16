@@ -38,6 +38,8 @@ pub enum Dialog {
     Filter,
     /// chart reports
     Report,
+    /// close the program with unsaved changes: save / discard / cancel
+    ConfirmClose,
     /// export dialog
     Export,
     /// import dialog
@@ -110,6 +112,12 @@ pub struct TellicoApp {
     pub filter_draft: String,
     /// field used for grouping in the left pane
     pub group_field: String,
+    /// set when the user confirmed closing despite unsaved changes
+    /// («Закрыть без сохранения» in the close dialog)
+    pub close_confirmed: bool,
+    /// The right-click «Копировать» menu of a field value in the
+    /// details view: (field name, value, menu anchor position)
+    pub copy_menu: Option<(String, String, egui::Pos2)>,
     /// Measured widths of the four toolbar groups from the last
     /// frame. The wrap planning uses them so groups that FIT in one
     /// row are actually laid out in one row (the static text-width
@@ -224,6 +232,8 @@ impl TellicoApp {
             filter_draft: String::new(),
             group_field: String::new(),
             toolbar_gw: [0.0; 4],
+            copy_menu: None,
+            close_confirmed: false,
             undo: Vec::new(),
             redo: Vec::new(),
             status: String::from("Готово."),
@@ -303,13 +313,18 @@ impl TellicoApp {
             .map(|f| {
                 let fb = f.borrow();
                 format!(
-                    "{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}|{}|{}",
                     fb.name,
                     fb.title,
                     fb.category,
                     fb.field_type.to_int(),
                     fb.flags,
-                    fb.allowed.join(";")
+                    fb.allowed.join(";"),
+                    // the dialog edits these too — without them in the
+                    // signature «Применить» stayed permanently enabled
+                    // (or permanently disabled)
+                    fb.format.to_int(),
+                    fb.default_value,
                 )
             })
             .collect()
@@ -566,7 +581,9 @@ impl TellicoApp {
         }
     }
 
-    pub fn add_entry(&mut self, values: &[(String, String)]) {
+    /// Create a new entry and return its id (the editor stays open
+    /// after saving an add-mode form and switches to the new entry).
+    pub fn add_entry(&mut self, values: &[(String, String)]) -> EntryId {
         self.push_undo("Add entry");
         let id = self.doc.collection.next_entry_id();
         let mut e = Entry::new(id);
@@ -598,6 +615,7 @@ impl TellicoApp {
         crate::derived::update_derived_values(&mut self.doc.collection, id);
         self.current_entry = Some(id);
         self.status = crate::i18n::tf("Добавлена запись {}.", &[&self.entry_label(id)]);
+        id
     }
 
     pub fn update_entry(&mut self, id: EntryId, values: &[(String, String)]) {

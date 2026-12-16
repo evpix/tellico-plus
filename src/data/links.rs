@@ -147,9 +147,12 @@ fn normalize_group(coll: &mut Collection, field: &str, anchor: Option<(EntryId, 
             adj.entry(t).or_default().push(id);
         }
     }
-    // connected components over the undirected graph
+    // connected components over the undirected graph. The entries are
+    // visited in DOCUMENT order (not the HashMap's random order), so
+    // the group's canonical order is deterministic between frames and
+    // saves — the user's arrangement never appears "sorted by id"
     let mut visited: std::collections::HashSet<EntryId> = std::collections::HashSet::new();
-    let ids: Vec<EntryId> = adj.keys().copied().collect();
+    let ids: Vec<EntryId> = coll.entries.iter().map(|e| e.borrow().id).collect();
     for start in ids {
         if visited.contains(&start) {
             continue;
@@ -178,20 +181,31 @@ fn normalize_group(coll: &mut Collection, field: &str, anchor: Option<(EntryId, 
             }
             continue;
         }
-        component.sort();
+        // (no sort here: BFS from the document-order start already
+        // yields a stable deterministic order)
         // the canonical member order of this group: the edited
         // entry's own order when it belongs to this component (the
         // user's arrangement), else the members' existing order
         let canonical: Vec<EntryId> = match &anchor {
             Some((a_id, a_list)) if component.contains(a_id) => {
-                // the anchor first, then its order, then any leftover
-                // members not in its list (sorted by id)
-                let mut order: Vec<EntryId> = vec![*a_id];
+                // the anchor's arrangement VERBATIM: the editor's list
+                // IS the shared order, every entry keeps the exact
+                // position it has there (the anchor is NOT force-moved
+                // to the front — saving must not reshuffle the order).
+                // Only when the anchor's list lacks the anchor itself
+                // (a fresh link written directly, outside the editor)
+                // does the anchor take the first slot.
+                let mut order: Vec<EntryId> = Vec::new();
+                if !a_list.contains(a_id) {
+                    order.push(*a_id);
+                }
                 for x in a_list {
                     if component.contains(x) && !order.contains(x) {
                         order.push(*x);
                     }
                 }
+                // members not mentioned by the anchor keep their
+                // existing (document) order at the end
                 for x in &component {
                     if !order.contains(x) {
                         order.push(*x);
@@ -283,20 +297,21 @@ mod tests {
         assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c], "B has the same list");
         assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c], "C has the same list");
 
-        // 2) edit B (same set) — B is the anchor now: the group
-        // order becomes [B, A, C] on EVERY member
+        // 2) B re-arranges its own list verbatim (the self row keeps
+        // its position, only the others move) — the shared order
+        // becomes EXACTLY B's arrangement on every member
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
-            e.borrow_mut().set_link_ids(&lf, &[a, c]);
+            e.borrow_mut().set_link_ids(&lf, &[a, c, b]);
         }
         apply(&mut coll, b, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, a, c]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, a, c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![b, a, c]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, c, b]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c, b]);
 
         // 3) edit A: remove ALL its links — the group dissolves: every
         // member loses the others (B and C keep each other only if
         // they link each other themselves — here the group is gone)
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, a, c])];
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, c, b])];
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[]);
         }
@@ -328,15 +343,15 @@ mod tests {
         assert_eq!(ids_of(&coll, e_id, &lf), vec![e_id, b, d], "E shares the group list");
 
         // 6) the ORDER the user arranged is preserved on EVERY member:
-        // B re-arranges its links to [D, E] — the whole group follows
-        // B's order [B, D, E]
+        // B re-arranges its list (the self row keeps its slot) — the
+        // whole group follows B's arrangement verbatim
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
-            e.borrow_mut().set_link_ids(&lf, &[d, e_id]);
+            e.borrow_mut().set_link_ids(&lf, &[d, b, e_id]);
         }
         apply(&mut coll, b, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, d, e_id]);
-        assert_eq!(ids_of(&coll, d, &lf), vec![b, d, e_id], "D follows B's order");
-        assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d, e_id], "E follows B's order");
+        assert_eq!(ids_of(&coll, b, &lf), vec![d, b, e_id]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![d, b, e_id], "D follows B's order");
+        assert_eq!(ids_of(&coll, e_id, &lf), vec![d, b, e_id], "E follows B's order");
     }
 
     /// The user's link ORDER is identical on every member of the
@@ -358,5 +373,16 @@ mod tests {
         assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b]);
         assert_eq!(ids_of(&coll, b, &lf), vec![a, c, b], "B has A's order");
         assert_eq!(ids_of(&coll, c, &lf), vec![a, c, b], "C has A's order");
+
+        // a save from ANOTHER member that does not touch the link
+        // field must NOT reshuffle the shared order (the order stays
+        // exactly as arranged, never re-sorted by id)
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
+            e.borrow_mut().set_link_ids(&lf, &[a, c, b]);
+        }
+        apply(&mut coll, b, &[], None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b], "order is stable on B's save");
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, c, b]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c, b]);
     }
 }

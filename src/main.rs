@@ -223,6 +223,37 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             // the status like after a real save (update_entry(1, ...))
             let _ = app.update_entry(1, &[("author".into(), "Автор Разов".into())]);
         }
+        "linksview" => {
+            // view mode: the details panel's link list shows the
+            // CURRENT entry too, marked with a ✓
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.collection.add_field(f);
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+                ("author".into(), "Автор Двоев".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга три".into()),
+                ("author".into(), "Автор Трёшев".into()),
+            ]);
+            // entry 1 links to 2 and 3 (LinkSync makes it symmetric
+            // and self-inclusive)
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
+            app.current_entry = Some(1);
+        }
+        "closedlg" => {
+            // the close-with-unsaved-changes dialog
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[("title".into(), "Книга одна".into())]);
+            app.doc.dirty = true;
+            app.open_dialog(crate::app::Dialog::ConfirmClose);
+        }
         "selall" => {
             // simulate the Ctrl+A state: all visible entries selected
             app.new_collection(crate::data::collection::CollectionType::Book);

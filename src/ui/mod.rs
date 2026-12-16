@@ -83,6 +83,7 @@ impl TellicoApp {
         egui::Panel::top("menu").show(ui, |ui| {
             self.draw_menu(ui);
         });
+        self.draw_copy_menu(&ctx);
         // toolbar under the menu, like the KDE KToolBar
         egui::Panel::top("toolbar").show(ui, |ui| {
             self.draw_toolbar(ui);
@@ -484,15 +485,11 @@ impl TellicoApp {
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    if ui
-                        .button(egui::RichText::new(t("О программе")).color(TEXT_DIM))
-                        .clicked()
+                    if ui.button(t("О программе")).clicked()
                     {
                         self.open_dialog(Dialog::About);
                     }
-                    if ui
-                        .button(egui::RichText::new(t("Настройки")).color(TEXT_DIM))
-                        .clicked()
+                    if ui.button(t("Настройки")).clicked()
                     {
                         self.open_dialog(Dialog::Settings);
                     }
@@ -673,6 +670,18 @@ impl TellicoApp {
 
     /// Toolbar matching screenshot 1: icon+text actions left, the
     /// "Группировать" combo, then the filter box and the Фильтр button.
+    /// A clearly visible vertical separator for the toolbar: a 1px
+    /// line of mid-gray, the height of a button (egui's built-in
+    /// separator is nearly invisible with the Breeze palette).
+    fn toolbar_sep(ui: &mut egui::Ui) {
+        let h = ui.style().spacing.interact_size.y;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, h), egui::Sense::hover());
+        let x = rect.center().x;
+        let y = rect.top() + 2.0..=rect.bottom() - 2.0;
+        ui.painter()
+            .vline(x, y, egui::Stroke::new(1.0, egui::Color32::from_rgb(96, 100, 108)));
+    }
+
     fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(3.0);
         // deferred actions, applied after all borrows end
@@ -731,13 +740,16 @@ impl TellicoApp {
         });
         let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
         let mut cur = 0.0;
+        // the gap between groups: the visible separator (10px) plus
+        // the item spacing on both sides of it
+        let gap = 10.0 + 2.0 * ui.style().spacing.item_spacing.x;
         for (gi, w) in gw.iter().enumerate() {
             if cur > 0.0 && cur + w > avail {
                 rows.push(Vec::new());
                 cur = 0.0;
             }
             rows.last_mut().unwrap().push(gi);
-            cur += w + 18.0;
+            cur += w + gap;
         }
         let rows = rows;
         // per-group widths measured DURING rendering (cursor
@@ -750,30 +762,17 @@ impl TellicoApp {
             // Layout::with_main_justify is NOT used — it blanked the
             // whole window in egui 0.38)
             let base_sp = ui.style().spacing.item_spacing.x;
-            let row_natural: f32 = row.iter().map(|&gi| gw[gi]).sum::<f32>()
+            let _row_natural: f32 = row.iter().map(|&gi| gw[gi]).sum::<f32>()
                 + base_sp * row.len().max(1) as f32;
-            // buttons per group: toolbar actions, entry actions, the
-            // group combo, the filter box + Поиск button
-            let btn_n: usize = row
-                .iter()
-                .map(|&gi| match gi {
-                    0 => 4,
-                    1 => 3,
-                    2 => 1,
-                    _ => 2,
-                })
-                .sum();
-            let slack = ui.available_width() - row_natural;
-            // stretch ONLY when everything fits on a single row; when
-            // the groups wrap the natural spacing stays (wrapped rows
-            // must not look spread too far apart)
-            if rows.len() == 1 && slack > 0.0 && btn_n > 0 {
-                ui.spacing_mut().item_spacing.x += slack / (btn_n as f32 + 1.0);
-            }
+            // NOTE: no dynamic spacing stretch anymore. Spreading the
+            // free space with a per-frame recomputed spacing made the
+            // toolbar tremble constantly (fractional layout jitter).
+            // The toolbar stays left-aligned at natural spacing —
+            // like the original Tellico.
             ui.horizontal(|ui| {
                 for (ri, gi) in row.iter().enumerate() {
                     if ri > 0 {
-                        ui.separator();
+                        Self::toolbar_sep(ui);
                     }
                     let x0 = ui.cursor().left();
                     match gi {
@@ -790,6 +789,7 @@ impl TellicoApp {
             if self.tool_clicked_enabled(ui, "tb-save", &t("Сохранить"), dirty) {
                 act_save = true;
             }
+            Self::toolbar_sep(ui);
             // Печать
             if self.tool_clicked(ui, "tb-print", &t("Печать")) {
                 act_print = true;
@@ -802,6 +802,7 @@ impl TellicoApp {
             if self.tool_clicked(ui, "tb-fields", &t("Поля")) {
                 act_fields = true;
             }
+            Self::toolbar_sep(ui);
             // Отчёты
             if self.tool_clicked(ui, "tb-reports", &t("Отчёты")) {
                 act_report = true;
@@ -882,14 +883,14 @@ impl TellicoApp {
                     // spans the group's widgets plus the stretched
                     // item spacing — subtract the extra that the
                     // single-row stretch added (n widget gaps)
-                    let extra = (ui.style().spacing.item_spacing.x - base_sp).max(0.0);
+                    let _extra = (ui.style().spacing.item_spacing.x - base_sp).max(0.0);
                     let n_gaps = match gi {
                         0 => 4.0,
                         1 => 3.0,
                         2 => 1.0,
                         _ => 2.0,
                     };
-                    measured[*gi] = (x1 - x0 - extra * n_gaps).max(0.0);
+                    measured[*gi] = (x1 - x0 - _extra * n_gaps).max(0.0);
                 }
             });
         }
@@ -1188,6 +1189,10 @@ impl TellicoApp {
             title_w = avail_w - extra_w.iter().sum::<f32>() - 30.0;
         }
         use egui_extras::{Column, TableBuilder};
+        // the y where the table (and its header row) starts — a
+        // visual separator is painted right under the header once the
+        // table is laid out
+        let table_top = ui.cursor().top();
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -1309,6 +1314,13 @@ impl TellicoApp {
                     }
                 });
             });
+        // a visual horizontal separator between the column header and
+        // the entry list itself
+        ui.painter().hline(
+            ui.max_rect().left()..=ui.max_rect().right(),
+            table_top + 20.0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(96, 100, 108)),
+        );
         // keyboard: delete
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !self.selected.is_empty() {
             self.open_dialog(Dialog::ConfirmDelete);
@@ -1444,16 +1456,12 @@ impl TellicoApp {
                 }
                 if fb.field_type == FieldType::Link {
                     // every link on its own line as "id — title",
-                    // clickable to open that entry in the view mode
-                    // (the entry itself is part of the stored group
-                    // list but is not shown as its own link)
+                    // clickable to open that entry in the view mode.
+                    // The CURRENT entry is part of the group list too
+                    // — it stays in its own link list, marked with a ✓
+                    // right of the title (same as in the editor)
                     ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
-                    let ids: Vec<i64> = e
-                        .borrow()
-                        .link_ids(&fb.name)
-                        .into_iter()
-                        .filter(|lid| *lid != id)
-                        .collect();
+                    let ids = e.borrow().link_ids(&fb.name);
                     if ids.is_empty() {
                         ui.label(
                             egui::RichText::new(t("Нет связей")).italics().color(TEXT_DIM),
@@ -1470,7 +1478,12 @@ impl TellicoApp {
                             .unwrap_or_else(|| {
                                 crate::i18n::tf("(запись {} не найдена)", &[&lid])
                             });
-                        let text = title.clone();
+                        // the viewed entry itself gets the ✓ mark
+                        let text = if lid == id {
+                            format!("{}  ✓", title)
+                        } else {
+                            title.clone()
+                        };
                         let resp = ui
                             .selectable_label(false, egui::RichText::new(&text).color(ACCENT))
                             .on_hover_text(&text);
@@ -1529,7 +1542,25 @@ impl TellicoApp {
                             }
                         }
                         _ => {
-                            ui.label(value);
+                            // the VALUE text (after the field name) is
+                            // mouse-selectable, Ctrl+C copyable and
+                            // has a right-click «Копировать» menu
+                            let resp = ui.add(
+                                egui::Label::new(egui::RichText::new(&value))
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                            if resp.secondary_clicked() {
+                                if let Some(pos) =
+                                    ui.input(|i| i.pointer.latest_pos())
+                                {
+                                    self.copy_menu = Some((
+                                        fb.name.clone(),
+                                        value.clone(),
+                                        pos,
+                                    ));
+                                }
+                            }
                         }
                     }
                 });
@@ -1561,6 +1592,56 @@ impl TellicoApp {
                 }
             });
         });
+    }
+
+    /// The right-click «Копировать» menu of a details-view field
+    /// value. The menu opens AT the pointer and DISAPPEARS as soon as
+    /// the cursor leaves it (unlike egui's context menu which waits
+    /// for a click elsewhere).
+    fn draw_copy_menu(&mut self, ctx: &egui::Context) {
+        let Some((_fname, text, pos)) = self.copy_menu.clone() else {
+            return;
+        };
+        #[expect(deprecated, reason = "a stable literal id is wanted here")]
+        let id = egui::Id::new("tellico-copy-menu");
+        let mut keep = true;
+        let mut do_copy = false;
+        let ir = egui::Area::new(id)
+            .fixed_pos(pos + egui::vec2(2.0, 4.0))
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(120.0);
+                    ui.vertical_centered_justified(|ui| {
+                        if ui.button(t("Копировать")).clicked() {
+                            do_copy = true;
+                        }
+                    });
+                });
+                ui.min_rect()
+            });
+        // close on a LEFT click elsewhere (the right click that
+        // opened the menu must not close it in the same frame)
+        let clicked_elsewhere =
+            ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
+        // hover-away: the pointer left the menu AND the menu rect
+        let menu_rect = ir.response.rect;
+        if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+            if !menu_rect.expand(6.0).contains(p) {
+                keep = false;
+            }
+        }
+        if clicked_elsewhere && !menu_rect.contains(ctx.input(|i| i.pointer.latest_pos()).unwrap_or(egui::Pos2::ZERO)) {
+            keep = false;
+        }
+        if do_copy {
+            ctx.copy_text(text);
+            keep = false;
+        }
+        if !keep {
+            self.copy_menu = None;
+        }
     }
 
     /// Open the entry editor for an id (0 = new).
@@ -1595,6 +1676,38 @@ impl TellicoApp {
                 None => Vec::new(),
             }
         };
+        // for Link fields make sure the entry itself is in its own
+        // buffer at the ANCHOR (first) position — the editor list then
+        // mirrors the stored shared order and saving keeps the exact
+        // order the user sees
+        if id != 0 {
+            for f in &self.doc.collection.fields {
+                let fb = f.borrow();
+                if fb.field_type == crate::data::field::FieldType::Link {
+                    if let Some((_, v)) =
+                        self.edit_buf.iter_mut().find(|(n, _)| *n == fb.name)
+                    {
+                        let mut ids: Vec<i64> = v
+                            .split(';')
+                            .filter_map(|p| p.trim().parse::<i64>().ok())
+                            .collect();
+                        // legacy lists written before the
+                        // self-inclusive model may lack the entry
+                        // itself — put it in (at the anchor/front
+                        // position). Otherwise the stored order is
+                        // kept VERBATIM: saving must not reshuffle it.
+                        if !ids.is_empty() && !ids.contains(&id) {
+                            ids.insert(0, id);
+                            *v = ids
+                                .iter()
+                                .map(|i| i.to_string())
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                        }
+                    }
+                }
+            }
+        }
         // snapshot for the unsaved-changes check
         self.edit_snapshot = self.edit_buf.clone();
         // make sure the window manager knows about this editor
@@ -1612,6 +1725,7 @@ impl TellicoApp {
             Dialog::None => {}
             Dialog::NewCollection => self.dialog_new_collection(ctx),
             Dialog::About => self.dialog_about(ctx),
+            Dialog::ConfirmClose => self.dialog_confirm_close(ctx),
             Dialog::ConfirmDelete => self.dialog_confirm_delete(ctx),
             Dialog::EditEntry(id) => self.dialog_edit_entry(ctx, id),
             Dialog::LendEntry(id) => self.dialog_lend(ctx, id),
@@ -1710,7 +1824,64 @@ impl TellicoApp {
         }
     }
 
-    fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
+    /// Close-the-program-with-unsaved-changes dialog: «Сохранить и
+    /// закрыть» / «Закрыть без сохранения» / «Отмена».
+    fn dialog_confirm_close(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut close_discard = false;
+        let mut close_save = false;
+        egui::Window::new(t("Сохранить изменения?"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                ui.label(tf(
+                    "Коллекция «{}» содержит несохранённые изменения.",
+                    &[&self.doc.collection.title],
+                ));
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(t("Отмена")).clicked() {
+                        self.close_dialog_now(&Dialog::ConfirmClose);
+                    }
+                    if ui.button(t("Закрыть без сохранения")).clicked() {
+                        close_discard = true;
+                    }
+                    if ui.button(t("Сохранить и закрыть")).clicked() {
+                        close_save = true;
+                    }
+                });
+            });
+        if !open {
+            self.close_dialog_now(&Dialog::ConfirmClose);
+        }
+        if close_save {
+            if self.doc.filename.is_some() {
+                self.save_file(false);
+                // close ONLY when the save really succeeded (a failed
+                // save leaves dirty set — the status bar shows the
+                // error and the user can retry or discard explicitly)
+                if !self.doc.dirty {
+                    self.close_confirmed = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            } else {
+                // no file yet — the save-as dialog runs on a
+                // background thread; the user closes again after it
+                // finishes
+                self.request_file_dialog(
+                    crate::filedlg::FileDialogRequest::SaveCollectionAs { file_name: None },
+                );
+            }
+        } else if close_discard {
+            self.close_confirmed = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let n = self.selected.len();
         let mut open = true;
         let mut do_del = false;
@@ -1985,27 +2156,40 @@ impl TellicoApp {
                                 } else {
                                     let cur = self.edit_buf[idx].1.clone();
                                     let sel = allowed.iter().position(|a| *a == cur);
-                                    let mut choice = sel.unwrap_or(0);
+                                    let mut choice = sel.unwrap_or(usize::MAX);
                                     egui::ComboBox::from_id_salt(format!("choice-{}", fname))
-                                        .selected_text(if allowed.is_empty() {
-                                            String::new()
+                                        .selected_text(if choice == usize::MAX {
+                                            // an empty value stays empty until
+                                            // the user picks something — no
+                                            // silent normalization on render
+                                            // (it made the editor permanently
+                                            // dirty and «Сохранить запись»
+                                            // permanently enabled)
+                                            t("— не задано —").to_owned()
                                         } else {
-                                            allowed[choice.min(allowed.len() - 1)].clone()
+                                            allowed[choice].clone()
                                         })
                                         .show_ui(ui, |ui| {
                                             for (i, a) in allowed.iter().enumerate() {
                                                 ui.selectable_value(&mut choice, i, a.clone());
                                             }
                                         });
-                                    if choice < allowed.len() {
+                                    // write back ONLY a real user choice
+                                    // (selectable_value sets choice on
+                                    // click; usize::MAX means untouched)
+                                    if choice != usize::MAX && choice < allowed.len() {
                                         self.edit_buf[idx].1 = allowed[choice].clone();
                                     }
                                 }
                             }
                             FieldType::Bool => {
+                                // an empty value stays empty until the
+                                // checkbox is actually clicked
                                 let mut b = self.edit_buf[idx].1 == "true";
-                                ui.checkbox(&mut b, "");
-                                self.edit_buf[idx].1 = if b { "true".into() } else { "false".into() };
+                                if ui.checkbox(&mut b, "").changed() {
+                                    self.edit_buf[idx].1 =
+                                        if b { "true".into() } else { "false".into() };
+                                }
                             }
                             FieldType::Rating => {
                                 // interactive half-star picker: click a
@@ -2271,6 +2455,11 @@ impl TellicoApp {
                                 // the link used to land in the first one
                                 if self.link_edit_field.as_deref() == Some(fb.name.as_str()) {
                                     if let Some(new_id) = self.link_field_add_id.take() {
+                                        // the entry itself belongs in
+                                        // its own list (the ✓ row)
+                                        if !ids.contains(&self.edit_id) {
+                                            ids.insert(0, self.edit_id);
+                                        }
                                         if !ids.contains(&new_id) {
                                             ids.push(new_id);
                                             self.link_sel_row = Some(ids.len() - 1);
@@ -2363,13 +2552,24 @@ impl TellicoApp {
         }
         if do_save {
             let values = self.edit_buf.clone();
-            if id == 0 {
-                self.add_entry(&values);
+            let new_id = if id == 0 {
+                self.add_entry(&values)
             } else {
                 self.update_entry(id, &values);
-            }
-            self.take_fields_snapshot();
+                id
+            };
+            // keep the editor open after saving (like the C++
+            // EntryEditor): switch an add-mode editor to the created
+            // entry, re-read the buffer from the stored values so the
+            // link list shows the shared canonical order, and reset
+            // the dirty state (the save button disables)
             self.close_dialog_now(&Dialog::EditEntry(id));
+            self.begin_edit(new_id);
+            self.open_dialog(Dialog::EditEntry(new_id));
+            self.status = crate::i18n::tf(
+                "Обновлена запись {}.",
+                &[&self.entry_label(new_id)],
+            );
         }
     }
 
@@ -2774,6 +2974,10 @@ impl TellicoApp {
         if do_apply || do_ok {
             self.doc.dirty = true;
             self.status = t("Структура полей обновлена.").into();
+            // the structure was committed — the new baseline. Without
+            // this «Применить» stayed ENABLED after applying (the
+            // signature still differed from the stale snapshot)
+            self.take_fields_snapshot();
         }
         if raise {
             self.raise_dialog(&Dialog::Fields);

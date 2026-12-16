@@ -238,6 +238,12 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Ошибка сохранения: {}", "Save failed: {}"),
         ("Ошибка объединения: {}", "Merge failed: {}"),
         ("Добавлено поле «{}».", "Field '{}' added."),
+        // ---- stage 19: close dialog + copy menu ----
+        ("Сохранить изменения?", "Save changes?"),
+        ("Коллекция «{}» содержит несохранённые изменения.", "Collection \"{}\" has unsaved changes."),
+        ("Закрыть без сохранения", "Close without saving"),
+        ("Сохранить и закрыть", "Save and close"),
+        ("Копировать", "Copy"),
         // ---- dialogs ----
         ("Отчёт-диаграмма", "Chart Report"),
         ("Группировка", "Group Summary"),
