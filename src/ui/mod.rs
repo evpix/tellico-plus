@@ -84,6 +84,7 @@ impl TellicoApp {
             self.draw_menu(ui);
         });
         self.draw_copy_menu(&ctx);
+        self.draw_table_menu(&ctx);
         // toolbar under the menu, like the KDE KToolBar
         egui::Panel::top("toolbar").show(ui, |ui| {
             self.draw_toolbar(ui);
@@ -1141,14 +1142,10 @@ impl TellicoApp {
             self.draw_icon_view(ui);
             return;
         }
-        // table: title + up to 3 extra columns
-        let names: Vec<String> = self.doc.collection.field_names();
-        let extra: Vec<String> = names
-            .iter()
-            .filter(|n| **n != "title" && n != &"cdate" && n != &"mdate" && n != &"loaned")
-            .cloned()
-            .take(3)
-            .collect();
+        // table: title + the extra columns. The user configures the
+        // extra fields in the right-click column menu; without a
+        // stored choice the first three data fields are shown
+        let extra: Vec<String> = self.table_extra_cols();
 
         let list = self.sorted_visible();
         // + padding: with the bare text height the descenders (у, р, д)
@@ -1198,6 +1195,15 @@ impl TellicoApp {
         // visual separator is painted right under the header once the
         // table is laid out
         let table_top = ui.cursor().top();
+        // right-click anywhere on the table (header or body) opens the
+        // column-visibility menu at the pointer
+        if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            if ui.input(|i| i.pointer.secondary_clicked())
+                && ui.max_rect().contains(p)
+            {
+                self.table_menu_pos = Some(p);
+            }
+        }
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -1472,7 +1478,8 @@ impl TellicoApp {
                             egui::RichText::new(t("Нет связей")).italics().color(TEXT_DIM),
                         );
                     }
-                    for lid in ids {
+                    for (n, lid) in ids.iter().enumerate() {
+                        let lid = *lid;
                         let title = self
                             .doc
                             .collection
@@ -1483,11 +1490,12 @@ impl TellicoApp {
                             .unwrap_or_else(|| {
                                 crate::i18n::tf("(запись {} не найдена)", &[&lid])
                             });
-                        // the viewed entry itself gets the ✓ mark
+                        // the position number first, then the title;
+                        // a manually added self-row keeps its ✓ mark
                         let text = if lid == id {
-                            format!("{}  ✓", title)
+                            format!("[{}] {}  ✓", n + 1, title)
                         } else {
-                            title.clone()
+                            format!("[{}] {}", n + 1, title)
                         };
                         let resp = ui
                             .selectable_label(false, egui::RichText::new(&text).color(ACCENT))
@@ -1608,6 +1616,114 @@ impl TellicoApp {
     /// value. The menu opens AT the pointer and DISAPPEARS as soon as
     /// the cursor leaves it (unlike egui's context menu which waits
     /// for a click elsewhere).
+    /// The extra (non-title) columns of the entry table. A stored
+    /// per-collection-type choice (set through the right-click column
+    /// menu) wins; the default shows the first three data fields.
+    fn table_extra_cols(&self) -> Vec<String> {
+        let names: Vec<String> = self.doc.collection.field_names();
+        let key = format!(
+            "table_cols:{}",
+            self.doc.collection.coll_type.to_int()
+        );
+        let cfg = crate::config::get(&key);
+        if !cfg.is_empty() {
+            // only fields that still exist in THIS collection — a
+            // stale name from another document of the same type is
+            // silently dropped
+            return cfg
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && names.contains(s))
+                .collect();
+        }
+        names
+            .into_iter()
+            .filter(|n| n != "title" && n != "cdate" && n != "mdate" && n != "loaned")
+            .take(3)
+            .collect()
+    }
+
+    /// The right-click menu on the entry table: a checkable list of
+    /// every data field — a checked field shows as a table column
+    /// (like the C++ column visibility menu on the header).
+    fn draw_table_menu(&mut self, ctx: &egui::Context) {
+        let Some(pos) = self.table_menu_pos else {
+            return;
+        };
+        #[expect(deprecated, reason = "a stable literal id is wanted here")]
+        let id = egui::Id::new("tellico-table-cols-menu");
+        let mut keep = true;
+        let key = format!(
+            "table_cols:{}",
+            self.doc.collection.coll_type.to_int()
+        );
+        // the CURRENT list (config choice or default) — the first
+        // toggle freezes it into an explicit configuration
+        let mut cols = self.table_extra_cols();
+        let ir = egui::Area::new(id)
+            .fixed_pos(pos + egui::vec2(2.0, 4.0))
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(190.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(t("Колонки таблицы"))
+                                .small()
+                                .color(TEXT_DIM),
+                        );
+                        ui.separator();
+                        for f in &self.doc.collection.fields {
+                            let fb = f.borrow();
+                            // the title column is always there; the
+                            // system fields are never table columns
+                            if fb.name == "title"
+                                || fb.name == "cdate"
+                                || fb.name == "mdate"
+                                || fb.name == "loaned"
+                            {
+                                continue;
+                            }
+                            let mut on = cols.contains(&fb.name);
+                            if ui
+                                .checkbox(&mut on, field_title_ru(&fb.name, &fb.title))
+                                .changed()
+                            {
+                                if on {
+                                    if !cols.contains(&fb.name) {
+                                        cols.push(fb.name.clone());
+                                    }
+                                } else {
+                                    cols.retain(|x| *x != fb.name);
+                                }
+                                crate::config::set(&key, &cols.join(";"));
+                            }
+                        }
+                    });
+                });
+                ui.min_rect()
+            });
+        // the same closing rules as the copy menu: a click elsewhere
+        // or the pointer moving away closes it
+        let clicked_elsewhere =
+            ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
+        let menu_rect = ir.response.rect;
+        if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+            if !menu_rect.expand(6.0).contains(p) {
+                keep = false;
+            }
+        }
+        if clicked_elsewhere
+            && !menu_rect.contains(ctx.input(|i| i.pointer.latest_pos()).unwrap_or(egui::Pos2::ZERO))
+        {
+            keep = false;
+        }
+        if !keep {
+            self.table_menu_pos = None;
+        }
+    }
+
     fn draw_copy_menu(&mut self, ctx: &egui::Context) {
         let Some((_fname, text, pos)) = self.copy_menu.clone() else {
             return;
@@ -1686,38 +1802,10 @@ impl TellicoApp {
                 None => Vec::new(),
             }
         };
-        // for Link fields make sure the entry itself is in its own
-        // buffer at the ANCHOR (first) position — the editor list then
-        // mirrors the stored shared order and saving keeps the exact
-        // order the user sees
-        if id != 0 {
-            for f in &self.doc.collection.fields {
-                let fb = f.borrow();
-                if fb.field_type == crate::data::field::FieldType::Link {
-                    if let Some((_, v)) =
-                        self.edit_buf.iter_mut().find(|(n, _)| *n == fb.name)
-                    {
-                        let mut ids: Vec<i64> = v
-                            .split(';')
-                            .filter_map(|p| p.trim().parse::<i64>().ok())
-                            .collect();
-                        // legacy lists written before the
-                        // self-inclusive model may lack the entry
-                        // itself — put it in (at the anchor/front
-                        // position). Otherwise the stored order is
-                        // kept VERBATIM: saving must not reshuffle it.
-                        if !ids.is_empty() && !ids.contains(&id) {
-                            ids.insert(0, id);
-                            *v = ids
-                                .iter()
-                                .map(|i| i.to_string())
-                                .collect::<Vec<_>>()
-                                .join("; ");
-                        }
-                    }
-                }
-            }
-        }
+        // for Link fields the buffer holds the stored list VERBATIM:
+        // the entry itself is in it only when the user added it by
+        // hand (no automatic self-row) and the order is exactly what
+        // the user arranged — saving must not reshuffle it
         // snapshot for the unsaved-changes check
         self.edit_snapshot = self.edit_buf.clone();
         // make sure the window manager knows about this editor
@@ -1840,17 +1928,22 @@ impl TellicoApp {
         let mut open = true;
         let mut close_discard = false;
         let mut close_save = false;
-        // compact auto-sizing: egui's Window default is 340x420 —
-        // the dialog used to open ~420px tall with big empty areas
-        // above the text and below the buttons. auto_sized() makes it
-        // take exactly the content size (with a 420px minimum width
-        // so the text does not drive the window too narrow).
+        // COMPACT: an egui Window's default is 340x420 and the
+        // auto_sized() variant uses an INFINITE default size — clamped
+        // to the whole available rect, which stretched this dialog
+        // across the full program window with the content stuck in
+        // its top. The smallest window that still shows the text and
+        // the buttons comfortably: a finite default size just big
+        // enough, non-resizable. The explicit id detaches the window
+        // from any (possibly broken) remembered size stored by
+        // earlier builds under the auto-generated title id.
         egui::Window::new(t("Сохранить изменения?"))
+            .id(egui::Id::unique("confirm-close-compact"))
             .open(&mut open)
             .collapsible(false)
+            .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .auto_sized()
-            .min_size(egui::vec2(420.0, 0.0))
+            .default_size(egui::vec2(430.0, 130.0))
             .show(ctx, |ui| {
                 ui.set_min_width(420.0);
                 ui.label(tf(
@@ -2349,14 +2442,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                     .unwrap_or_else(|| {
                                                         tf("(запись {} не найдена)", &[&id])
                                                     });
-                                                // the CURRENT entry is in its own
-                                                // link list too, marked with a ✓
-                                                // on the right of the title
+                                                // the row's position number in
+                                                // brackets first, then the title
+                                                // («[1] Книга одна»); a manually
+                                                // added self-row keeps its ✓
                                                 let is_self = *id == self.edit_id;
                                                 let text = if is_self {
-                                                    format!("#{} — {}  ✓", id, title)
+                                                    format!("[{}] {}  ✓", row + 1, title)
                                                 } else {
-                                                    format!("#{} — {}", id, title)
+                                                    format!("[{}] {}", row + 1, title)
                                                 };
                                                 let resp = ui.selectable_label(
                                                     self.link_sel_row == Some(row),
@@ -2394,17 +2488,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         {
                                             do_add_link = true;
                                         }
-                                        // the self row (✓) CAN be deleted: the entry
-                                        // then leaves the link group — it is removed
-                                        // from every OTHER member's list too (its own
-                                        // list becomes empty). Only moving the ✓ row is
-                                        // disabled (its position is part of the shared
-                                        // order; removing it is the supported way out).
-                                        let self_selected = self
-                                            .link_sel_row
-                                            .and_then(|r| ids.get(r))
-                                            .map(|x| *x == self.edit_id)
-                                            .unwrap_or(false);
+                                        // every row — including a manual
+                                        // self-row (✓) — can be deleted and
+                                        // moved up/down: the list order is
+                                        // fully under the user's control
                                         if self
                                             .icon_button(
                                                 ui,
@@ -2420,8 +2507,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 ui,
                                                 "tb-up",
                                                 "Вверх",
-                                                self.link_sel_row.map(|r| r > 0).unwrap_or(false)
-                                                    && !self_selected,
+                                                self.link_sel_row.map(|r| r > 0).unwrap_or(false),
                                             )
                                         {
                                             do_up = self.link_sel_row;
@@ -2433,8 +2519,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 "Вниз",
                                                 self.link_sel_row
                                                     .map(|r| r + 1 < ids.len())
-                                                    .unwrap_or(false)
-                                                    && !self_selected,
+                                                    .unwrap_or(false),
                                             )
                                         {
                                             do_down = self.link_sel_row;
@@ -2475,11 +2560,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 // the link used to land in the first one
                                 if self.link_edit_field.as_deref() == Some(fb.name.as_str()) {
                                     if let Some(new_id) = self.link_field_add_id.take() {
-                                        // the entry itself belongs in
-                                        // its own list (the ✓ row)
-                                        if !ids.contains(&self.edit_id) {
-                                            ids.insert(0, self.edit_id);
-                                        }
+                                        // NO automatic self-insert: the
+                                        // entry itself appears in its own
+                                        // list only when the user picks it
+                                        // in the dialog by hand (the ✓ row)
                                         if !ids.contains(&new_id) {
                                             ids.push(new_id);
                                             self.link_sel_row = Some(ids.len() - 1);
@@ -3410,6 +3494,21 @@ fn field_title_ru(name: &str, fallback: &str) -> String {
         "region" => t("Регион").into(),
         "medium" => t("Носитель").into(),
         "borrower" | "loaned-to" => t("Кому выдано").into(),
+        // the book template's remaining fields (the column menu and
+        // the table header show the same titles as the details view)
+        "subtitle" => t("Подзаголовок").into(),
+        "editor" => t("Редактор").into(),
+        "binding" => t("Переплёт").into(),
+        "pur_price" | "purchase" => t("Цена покупки").into(),
+        "cr_year" => t("Год авторских прав").into(),
+        "lccn" => "LCCN".into(),
+        "series_num" => t("Номер в серии").into(),
+        "condition" => t("Состояние").into(),
+        "signed" => t("Автограф").into(),
+        "read" => t("Прочитана").into(),
+        "gifted" => t("Подарена").into(),
+        "comments" => t("Комментарии").into(),
+        "bibtex-key" => t("Ключ BibTeX").into(),
         _ => fallback.to_string(),
     }
 }

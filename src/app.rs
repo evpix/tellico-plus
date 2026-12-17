@@ -121,6 +121,9 @@ pub struct TellicoApp {
     /// The right-click «Копировать» menu of a field value in the
     /// details view: (field name, value, menu anchor position)
     pub copy_menu: Option<(String, String, egui::Pos2)>,
+    /// Where the right-click column-visibility menu of the entry
+    /// table was opened (None = closed)
+    pub table_menu_pos: Option<egui::Pos2>,
     /// Measured widths of the four toolbar groups from the last
     /// frame. The wrap planning uses them so groups that FIT in one
     /// row are actually laid out in one row (the static text-width
@@ -236,6 +239,7 @@ impl TellicoApp {
             group_field: String::new(),
             toolbar_gw: [0.0; 4],
             copy_menu: None,
+            table_menu_pos: None,
             select_all_pending: false,
             close_confirmed: false,
             undo: Vec::new(),

@@ -7,15 +7,19 @@ use eframe::egui;
 impl eframe::App for crate::app::TellicoApp {
     /// Intercept the raw input BEFORE egui processes it.
     ///
-    /// Ctrl+A in the BARE main window (no dialog open) selects all
-    /// ENTRIES — like the original Tellico — and never reaches egui,
-    /// so the focused quick-search TextEdit cannot run its internal
-    /// select-all either. This is the same reason the «Поле
-    /// коллекции» / «Изменение записи» dialogs never froze: with a
-    /// dialog open the key goes through unchanged (the standard
-    /// select-all keeps working inside their text fields).
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if intercept_select_all(self.dialog_z.is_empty(), &mut raw_input.events) {
+    /// Ctrl+A selects all ENTRIES — like the original Tellico — only
+    /// in the BARE main window: no dialog may be open AND no text
+    /// field may hold the keyboard focus. With the quick-search box
+    /// («Введите текст») focused the key goes through UNCHANGED: egui
+    /// selects the field's own text and the entry list is untouched
+    /// (the search field is where the user edits text). The frozen
+    /// select-all cannot come back: output_hook drops the
+    /// TextSelectionSettled command, so egui never pushes a selection
+    /// into the X11 PRIMARY clipboard.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let bare_window =
+            self.dialog_z.is_empty() && !ctx.egui_wants_keyboard_input();
+        if intercept_select_all(bare_window, &mut raw_input.events) {
             self.select_all_pending = true;
         }
     }
@@ -100,13 +104,15 @@ impl eframe::App for crate::app::TellicoApp {
 }
 
 /// Take the Ctrl+A press out of the event stream (the bare main
-/// window) so egui never processes it — the focused quick-search
-/// TextEdit cannot run its internal select-all, whose settled
-/// selection used to be pushed into the X11 PRIMARY selection and
-/// deadlock clipboard-manager desktops (the Ctrl+A freeze). Returns
-/// true when the key was intercepted; `ui()` then selects all
-/// ENTRIES instead (like the original Tellico). With a dialog open
-/// (`dialogs_open == false` here) the key goes through unchanged.
+/// window with no focused text field) so egui never processes it —
+/// the entry list selection is done by the app instead (like the
+/// original Tellico). With a dialog open or a text field focused
+/// (`bare_main_window == false`) the key goes through unchanged:
+/// egui runs the standard select-all inside the focused TextEdit
+/// (the quick-search box «Введите текст» selects only its own
+/// text). The old Ctrl+A freeze cannot return either way: the
+/// output_hook drops every TextSelectionSettled command, so a
+/// settled selection is never pushed into the X11 PRIMARY selection.
 fn intercept_select_all(bare_main_window: bool, events: &mut Vec<egui::Event>) -> bool {
     let is_ctrl_a = |e: &egui::Event| {
         matches!(
@@ -158,6 +164,16 @@ mod tests {
         let mut events = vec![ctrl_a()];
         assert!(!intercept_select_all(false, &mut events));
         assert_eq!(events.len(), 1, "dialogs keep the standard select-all");
+    }
+
+    #[test]
+    fn focused_text_field_passes_ctrl_a_through() {
+        // a focused text field (the quick-search box) keeps the
+        // standard select-all of ITS OWN text — the entry list is not
+        // selected behind the field
+        let mut events = vec![ctrl_a()];
+        assert!(!intercept_select_all(false, &mut events));
+        assert_eq!(events.len(), 1);
     }
 
     #[test]

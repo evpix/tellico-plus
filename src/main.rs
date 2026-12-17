@@ -176,9 +176,9 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("author".into(), "Автор Трёшев".into()),
             ]);
             // entry 1 links to 2 and 3 (symmetry via LinkSync) — a
-            // SELF-INCLUSIVE write like the editor's buffer (a
-            // self-less value now means "the entry left the group")
-            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
+            // self-less list like the editor produces now (the entry
+            // itself is in its own list only when added BY HAND)
+            app.update_entry(1, &[("related".into(), "2; 3".into())]);
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
@@ -245,9 +245,8 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "Книга три".into()),
                 ("author".into(), "Автор Трёшев".into()),
             ]);
-            // entry 1 links to 2 and 3 (LinkSync makes it symmetric
-            // and self-inclusive)
-            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
+            // entry 1 links to 2 and 3 (LinkSync makes it symmetric)
+            app.update_entry(1, &[("related".into(), "2; 3".into())]);
             app.current_entry = Some(1);
         }
         "closedlg" => {
@@ -304,15 +303,9 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.add_entry(&[("title".into(), "Запись один".into())]);
             app.add_entry(&[("title".into(), "Запись два".into())]);
             app.add_entry(&[("title".into(), "Запись три".into())]);
-            // entries 2 and 3 linked to entry 1 (group sync makes
-            // all three share the same links)
-            if let Some(e) = app.doc.collection.entries.iter().find(|e| e.borrow().id == 2) {
-                e.borrow_mut().set_link_ids("related", &[1]);
-            }
-            if let Some(e) = app.doc.collection.entries.iter().find(|e| e.borrow().id == 3) {
-                e.borrow_mut().set_link_ids("related", &[1]);
-            }
-            crate::data::links::apply(&mut app.doc.collection, 1, &[], None);
+            // entry 1 links to 2 and 3 (the normal editor flow —
+            // reciprocal LinkSync marks them ✅ in the picker)
+            app.update_entry(1, &[("related".into(), "2; 3".into())]);
             app.begin_edit(1);
             app.link_edit_field = Some("related".into());
             app.link_pick_open = true;
