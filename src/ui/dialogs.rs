@@ -258,15 +258,10 @@ impl TellicoApp {
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
-                let formats = vec![
-                    "Tellico",
-                    "CSV",
-                    "Bibtex",
-                    "RIS",
-                    "CIW (Web of Science)",
-                    "Alexandria (library dir)",
-                    "Audio files (MP3 dir)",
-                ];
+                // only Tellico and CSV stay in the import formats (the
+                // other importers remain in the library — the file
+                // dialog is not offered for them any more)
+                let formats = vec!["Tellico", "CSV"];
                 if !formats.contains(&self.import_format.as_str()) {
                     self.import_format = formats[0].to_string();
                 }
@@ -279,34 +274,17 @@ impl TellicoApp {
                         }
                     });
                 ui.separator();
-                let needs_dir = matches!(
-                    self.import_format.as_str(),
-                    "Alexandria (library dir)" | "Audio files (MP3 dir)"
-                );
-                if needs_dir {
-                    ui.horizontal(|ui| {
-                        if ui.button(t("Выбрать каталог…")).clicked() {
-                            request_pick = Some(crate::filedlg::FileDialogRequest::ImportDirectory {
-                                format: self.import_format.clone(),
-                            });
-                        }
-                        if ui.button(t("Отмена")).clicked() {
-                            self.close_dialog_now(&Dialog::Import);
-                        }
-                    });
-                } else {
-                    // «Выбрать файл…» and «Отмена» share ONE row
-                    ui.horizontal(|ui| {
-                        if ui.button(t("Выбрать файл…")).clicked() {
-                            request_pick = Some(crate::filedlg::FileDialogRequest::ImportFile {
-                                format: self.import_format.clone(),
-                            });
-                        }
-                        if ui.button(t("Отмена")).clicked() {
-                            self.close_dialog_now(&Dialog::Import);
-                        }
-                    });
-                }
+                // «Выбрать файл…» and «Отмена» share ONE row
+                ui.horizontal(|ui| {
+                    if ui.button(t("Выбрать файл…")).clicked() {
+                        request_pick = Some(crate::filedlg::FileDialogRequest::ImportFile {
+                            format: self.import_format.clone(),
+                        });
+                    }
+                    if ui.button(t("Отмена")).clicked() {
+                        self.close_dialog_now(&Dialog::Import);
+                    }
+                });
             });
         if !open {
             self.close_dialog_now(&Dialog::Import);
@@ -388,36 +366,18 @@ impl TellicoApp {
                 });
                 ui.separator();
                 ui.heading(t("Экспорт"));
+                // the four BibTeX options (кавычки/макросы/package
+                // URL/пустые поля) are removed on user request — only
+                // the export grouping switches remain here
                 for (key, label) in [
-                    ("quote_style", "Кавычки BibTeX"),
-                    ("bibtex_expand_macros", "Раскрывать макросы BibTeX"),
-                    ("bibtex_package_url", "Добавлять package URL (BibTeX)"),
-                    ("bibtex_skip_empty", "Пропускать пустые поля (BibTeX)"),
                     ("html_grouped", "Группировать HTML-экспорт"),
                     ("text_grouped", "Группировать текстовый экспорт"),
                 ] {
-                    let mut v = crate::config::get(key);
-                    let mut checked = v == "1" || v == "true";
-                    if key == "quote_style" {
-                        // a text value, not a checkbox
-                        ui.horizontal(|ui| {
-                            ui.label(t(label));
-                            egui::ComboBox::from_id_salt(key)
-                                .selected_text(v.clone())
-                                .show_ui(ui, |ui| {
-                                    for q in ["braces", "quotes"] {
-                                        ui.selectable_value(&mut v, q.to_string(), q);
-                                    }
-                                });
-                            if v != crate::config::get(key) {
-                                crate::config::set(key, &v);
-                            }
-                        });
-                    } else {
-                        if ui.checkbox(&mut checked, t(label)).changed() {
-                            v = if checked { "1".into() } else { "0".into() };
-                            crate::config::set(key, &v);
-                        }
+                    let mut checked = crate::config::get(key) == "1"
+                        || crate::config::get(key) == "true";
+                    if ui.checkbox(&mut checked, t(label)).changed() {
+                        let v = if checked { "1".to_string() } else { "0".to_string() };
+                        crate::config::set(key, &v);
                     }
                 }
                 ui.separator();

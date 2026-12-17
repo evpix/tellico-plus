@@ -85,10 +85,16 @@ impl TellicoApp {
         });
         self.draw_copy_menu(&ctx);
         self.draw_table_menu(&ctx);
-        // toolbar under the menu, like the KDE KToolBar
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            self.draw_toolbar(ui);
-        });
+        // toolbar under the menu, like the KDE KToolBar — a thin
+        // explicit frame (the default panel padding is too tall)
+        egui::Panel::top("toolbar")
+            .frame(
+                egui::Frame::new()
+                    .inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: 1 }),
+            )
+            .show(ui, |ui| {
+                self.draw_toolbar(ui);
+            });
         // status bar: "Готово." left, entry count right
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -420,23 +426,27 @@ impl TellicoApp {
                         self.link_pick_query = q;
                     }
                 });
-                // the «Отмена» footer is DOCKED (a bottom panel) BEFORE
-                // the list: with widgets rendered below a full-height
-                // ScrollArea the window content was always 34px taller
-                // than the window itself — egui auto-grew the window
-                // every frame ("never shrink below the content") until
-                // it covered the whole program window, and the corner
-                // drag could not shrink it back. Docking the footer
-                // first leaves the list exactly the remaining height,
-                // so manual resizing works in both directions.
+                // the «Отмена» button is DOCKED (a bottom panel) BEFORE
+                // the list — the dock reserves its height first, which
+                // is what keeps the window from the old growth loop
+                // (widgets rendered BELOW a full-height ScrollArea made
+                // the content taller than the window every frame, egui
+                // auto-grew the window to the full program height and
+                // the corner drag could not shrink it back). Visually
+                // it is just a plain button anchored bottom-right
+                // under the list — no panel look, no separator line.
                 egui::Panel::bottom("picker-footer")
-                    .exact_size(40.0)
+                    .exact_size(30.0)
                     .show(ui, |ui| {
-                        ui.add_space(4.0);
-                        ui.separator();
-                        if ui.button(t("Отмена")).clicked() {
-                            close = true;
-                        }
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(6.0);
+                                if ui.button(t("Отмена")).clicked() {
+                                    close = true;
+                                }
+                            },
+                        );
                     });
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
@@ -612,23 +622,6 @@ impl TellicoApp {
             self.open_dialog(Dialog::Print);
             ui.close();
         }
-        ui.separator();
-        // interface language switch (Russian / English). set_lang
-        // stores the choice in the config and applies it at once —
-        // every t() label re-renders translated on the next frame
-        let ru = crate::i18n::lang() == "ru";
-        if ui
-            .selectable_label(ru, t("Русский интерфейс"))
-            .on_hover_text(t("Переключить язык интерфейса"))
-            .clicked()
-        {
-            crate::i18n::set_lang("ru");
-            ui.close();
-        }
-        if ui.selectable_label(!ru, t("Английский интерфейс")).clicked() {
-            crate::i18n::set_lang("en");
-            ui.close();
-        }
     }
 
     fn menu_collection(&mut self, ui: &mut egui::Ui) {
@@ -704,7 +697,9 @@ impl TellicoApp {
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(3.0);
+        // the SAME small gap above and below the button row (the
+        // panel frame adds 1px on each side on top of this)
+        ui.add_space(2.0);
         // deferred actions, applied after all borrows end
         let mut act_new_coll = false;
         let mut act_open = false;
@@ -713,7 +708,6 @@ impl TellicoApp {
         let mut act_add_entry = false;
         let mut act_fields = false;
         let mut act_report = false;
-        ui.add_space(1.0);
         // wrap planning: the toolbar splits into four groups (actions,
         // entries, grouping combo, filter box+button). Groups that do
         // not fit move to the NEXT line as a whole — the filter box
@@ -921,7 +915,8 @@ impl TellicoApp {
         // planning uses the real sizes instead of the estimates
         self.toolbar_gw = measured;
 
-        ui.add_space(3.0);
+        // the SAME gap as above the button row
+        ui.add_space(2.0);
         // apply deferred actions (borrow checker safe)
         if act_new_coll {
             self.open_dialog(Dialog::NewCollection);
@@ -1444,16 +1439,9 @@ impl TellicoApp {
             ui.separator();
             let id = match self.current_entry {
                 Some(id) => id,
-                None => {
-                    ui.horizontal(|ui| {
-                        self.emoji(ui, '👆');
-                        ui.label(
-                            egui::RichText::new(t("Выберите запись, чтобы увидеть её детали."))
-                                .color(TEXT_DIM),
-                        );
-                    });
-                    return;
-                }
+                // nothing selected — the panel stays EMPTY (just the
+                // «Детали» heading, no hint, no placeholder)
+                None => return,
             };
             let e = match self.doc.collection.entries.iter().find(|e| e.borrow().id == id) {
                 Some(e) => e.clone(),
@@ -1527,7 +1515,12 @@ impl TellicoApp {
                             .selectable_label(false, egui::RichText::new(&text).color(ACCENT))
                             .on_hover_text(&text);
                         if resp.clicked() {
+                            // the clicked linked entry becomes the
+                            // selection — in the details panel AND in
+                            // the main collection list
                             self.current_entry = Some(lid);
+                            self.selected.clear();
+                            self.selected.insert(lid);
                         }
                     }
                     continue;
@@ -2667,9 +2660,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     .collect::<Vec<_>>()
                                     .join("; ");
                                 // a single click shows the linked entry in
-                                // the details panel (view mode)
+                                // the details panel (view mode) AND
+                                // switches the selection in the main
+                                // collection list — the clicked entry is
+                                // the one selected in the table too
                                 if let Some(lid) = view_id {
                                     self.current_entry = Some(lid);
+                                    self.selected.clear();
+                                    self.selected.insert(lid);
                                 }
                                 // double-click opens the linked entry editor
                                 // (through the window manager, so a dirty
@@ -2710,9 +2708,6 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                         .clicked()
                     {
                         do_save = true;
-                    }
-                    if ui.button(t("Справка")).clicked() {
-                        self.status = t("Заполните поля записи и нажмите «Сохранить запись».").into();
                     }
                 });
             });

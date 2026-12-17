@@ -466,4 +466,100 @@ mod tests {
         assert_eq!(ids_of(&coll, a, &lf), vec![a, b]);
         assert_eq!(ids_of(&coll, b, &lf), vec![a, b]);
     }
+
+    /// Deleting every OTHER row leaves the edited entry's own ✓ row
+    /// only. A lone self-row is NOT a link — the list becomes EMPTY
+    /// (the entry does not stay linked to / duplicated onto itself).
+    #[test]
+    fn self_only_list_clears() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        for e_id in [a, b, c] {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
+                e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
+            }
+        }
+        // A's editor deletes B and C: only A's own row stays
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[a]);
+        }
+        apply(&mut coll, a, &old, None);
+        assert!(
+            ids_of(&coll, a, &lf).is_empty(),
+            "a self-only list is no list at all: {:?}",
+            ids_of(&coll, a, &lf)
+        );
+        assert!(ids_of(&coll, b, &lf).is_empty());
+        assert!(ids_of(&coll, c, &lf).is_empty());
+    }
+
+    /// Link edits must NEVER write one entry's data into another
+    /// entry: only the LINK field of a group member is synchronized;
+    /// every other field of every other entry stays exactly as it
+    /// was (both when links are added and when they are removed).
+    #[test]
+    fn link_sync_never_touches_other_fields() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        // B and C carry their OWN data in ordinary fields
+        for (id, author, year) in [(b, "Автор Бов", "2001"), (c, "Автор Вов", "2002")] {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == id) {
+                let mut eb = e.borrow_mut();
+                eb.set_field("author", author, false);
+                eb.set_field("cr_year", year, false);
+            }
+        }
+        let field_of = |coll: &Collection, id: EntryId, name: &str| -> String {
+            coll.entries
+                .iter()
+                .find(|e| e.borrow().id == id)
+                .map(|e| e.borrow().field(name).to_string())
+                .unwrap_or_default()
+        };
+
+        // ADD: A links the group — B and C get ONLY the shared link
+        // list, nothing else changes
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
+        }
+        apply(&mut coll, a, &[], None);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c]);
+        assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
+        assert_eq!(field_of(&coll, b, "cr_year"), "2001");
+        assert_eq!(field_of(&coll, c, "author"), "Автор Вов");
+        assert_eq!(field_of(&coll, c, "cr_year"), "2002");
+        assert_eq!(field_of(&coll, b, "title"), "B");
+        assert_eq!(field_of(&coll, c, "title"), "C");
+
+        // REMOVE: A drops B from the group — B loses the link (its
+        // whole list becomes empty, it is out) but keeps all its data
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[a, c]);
+        }
+        apply(&mut coll, a, &old, None);
+        assert!(ids_of(&coll, b, &lf).is_empty());
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c]);
+        assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
+        assert_eq!(field_of(&coll, b, "cr_year"), "2001");
+        assert_eq!(field_of(&coll, b, "title"), "B");
+
+        // no duplicates can appear in any member's list either
+        for id in [a, b, c] {
+            let ids = ids_of(&coll, id, &lf);
+            let mut uniq = ids.clone();
+            uniq.sort();
+            uniq.dedup();
+            assert_eq!(ids.len(), uniq.len(), "duplicates in {:?} of {}", ids, id);
+        }
+    }
 }
