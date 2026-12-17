@@ -92,7 +92,7 @@ impl TellicoApp {
         // status bar: "Готово." left, entry count right
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&self.status).color(TEXT_DIM));
+                ui.label(egui::RichText::new(t(&self.status)).color(TEXT_DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(tf("Всего записей: {}", &[&self.doc.entry_count()]))
@@ -393,8 +393,12 @@ impl TellicoApp {
             })
             .unwrap_or_default();
         egui::Window::new(t("Добавить связь"))
+            // a fresh id: the size remembered by earlier builds (the
+            // window used to grow to the full program height — see
+            // the footer comment below) is discarded
+            .id(egui::Id::unique("link-picker-v2"))
             .default_size(egui::vec2(380.0, 420.0))
-            .min_size(egui::vec2(320.0, 300.0))
+            .min_size(egui::vec2(300.0, 220.0))
             .open(&mut self.link_pick_open)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -416,7 +420,24 @@ impl TellicoApp {
                         self.link_pick_query = q;
                     }
                 });
-                ui.separator();
+                // the «Отмена» footer is DOCKED (a bottom panel) BEFORE
+                // the list: with widgets rendered below a full-height
+                // ScrollArea the window content was always 34px taller
+                // than the window itself — egui auto-grew the window
+                // every frame ("never shrink below the content") until
+                // it covered the whole program window, and the corner
+                // drag could not shrink it back. Docking the footer
+                // first leaves the list exactly the remaining height,
+                // so manual resizing works in both directions.
+                egui::Panel::bottom("picker-footer")
+                    .exact_size(40.0)
+                    .show(ui, |ui| {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        if ui.button(t("Отмена")).clicked() {
+                            close = true;
+                        }
+                    });
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
@@ -453,10 +474,6 @@ impl TellicoApp {
                         }
                     }
                 });
-                ui.separator();
-                if ui.button(t("Отмена")).clicked() {
-                    close = true;
-                }
             });
         if close {
             self.link_pick_open = false;
@@ -576,14 +593,6 @@ impl TellicoApp {
             }
             ui.close();
         }
-        if ui.button(t("Цитировать выделенные (\\cite)")).clicked() {
-            if !self.selected.is_empty() {
-                self.cite_selected();
-            } else {
-                self.status = t("Выберите записи для цитирования.").into();
-            }
-            ui.close();
-        }
     }
 
     fn menu_view(&mut self, ui: &mut egui::Ui) {
@@ -601,6 +610,23 @@ impl TellicoApp {
         ui.separator();
         if ui.button(t("Предпросмотр печати (PDF)…")).clicked() {
             self.open_dialog(Dialog::Print);
+            ui.close();
+        }
+        ui.separator();
+        // interface language switch (Russian / English). set_lang
+        // stores the choice in the config and applies it at once —
+        // every t() label re-renders translated on the next frame
+        let ru = crate::i18n::lang() == "ru";
+        if ui
+            .selectable_label(ru, t("Русский интерфейс"))
+            .on_hover_text(t("Переключить язык интерфейса"))
+            .clicked()
+        {
+            crate::i18n::set_lang("ru");
+            ui.close();
+        }
+        if ui.selectable_label(!ru, t("Английский интерфейс")).clicked() {
+            crate::i18n::set_lang("en");
             ui.close();
         }
     }
@@ -1062,7 +1088,7 @@ impl TellicoApp {
             if self.group_field.is_empty() {
                 if ui
                     .selectable_label(false, &header)
-                    .on_hover_text("Все записи коллекции")
+                    .on_hover_text(t("Все записи коллекции"))
                     .clicked()
                 {
                     self.selected.clear();
@@ -1626,6 +1652,12 @@ impl TellicoApp {
             self.doc.collection.coll_type.to_int()
         );
         let cfg = crate::config::get(&key);
+        // "-" = the user explicitly unchecked EVERY extra column (an
+        // empty value would fall back to the default and bring the
+        // three columns back)
+        if cfg == "-" {
+            return Vec::new();
+        }
         if !cfg.is_empty() {
             // only fields that still exist in THIS collection — a
             // stale name from another document of the same type is
@@ -1697,7 +1729,15 @@ impl TellicoApp {
                                 } else {
                                     cols.retain(|x| *x != fb.name);
                                 }
-                                crate::config::set(&key, &cols.join(";"));
+                                // an empty choice is stored as "-" so
+                                // unchecking the LAST column really
+                                // leaves only the first column
+                                // («Название»)
+                                if cols.is_empty() {
+                                    crate::config::set(&key, "-");
+                                } else {
+                                    crate::config::set(&key, &cols.join(";"));
+                                }
                             }
                         }
                     });
@@ -1802,10 +1842,39 @@ impl TellicoApp {
                 None => Vec::new(),
             }
         };
-        // for Link fields the buffer holds the stored list VERBATIM:
-        // the entry itself is in it only when the user added it by
-        // hand (no automatic self-row) and the order is exactly what
-        // the user arranged — saving must not reshuffle it
+        // for Link fields make sure the entry itself is in its own
+        // buffer at the ANCHOR (first) position: a link group stores
+        // ONE shared list with EVERY member in it (its own ✓ row
+        // included) — legacy lists written by the stage-21 build
+        // lack the anchor's row and get it re-added here, so saving
+        // keeps the anchor in its group instead of leaving it
+        if id != 0 {
+            for f in &self.doc.collection.fields {
+                let fb = f.borrow();
+                if fb.field_type == crate::data::field::FieldType::Link {
+                    if let Some((_, v)) =
+                        self.edit_buf.iter_mut().find(|(n, _)| *n == fb.name)
+                    {
+                        let mut ids: Vec<i64> = v
+                            .split(';')
+                            .filter_map(|p| p.trim().parse::<i64>().ok())
+                            .collect();
+                        // legacy self-less list: put the anchor back in
+                        // (at the anchor/front position); otherwise the
+                        // stored order is kept VERBATIM — saving must
+                        // not reshuffle it
+                        if !ids.is_empty() && !ids.contains(&id) {
+                            ids.insert(0, id);
+                            *v = ids
+                                .iter()
+                                .map(|i| i.to_string())
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                        }
+                    }
+                }
+            }
+        }
         // snapshot for the unsaved-changes check
         self.edit_snapshot = self.edit_buf.clone();
         // make sure the window manager knows about this editor
@@ -2122,8 +2191,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             .show(ctx, |ui| {
                 ui.label(t("Печать коллекции в виде отчёта PDF:"));
                 ui.separator();
-                ui.checkbox(&mut self.print_grouped, "Группировать по первому группируемому полю");
-                ui.checkbox(&mut self.print_headers, "Печатать заголовки полей");
+                ui.checkbox(
+                                &mut self.print_grouped,
+                                t("Группировать по первому группируемому полю"),
+                            );
+                ui.checkbox(
+                                &mut self.print_headers,
+                                t("Печатать заголовки полей"),
+                            );
                 ui.separator();
                 if ui.button(t("Сохранить как PDF…")).clicked() {
                     do_pdf = true;
@@ -2144,7 +2219,11 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut do_save = false;
         let do_delete = false;
         let mut do_new = false;
-        let window = egui::Window::new(if id == 0 { "Новая запись" } else { "Изменение записи" })
+        let window = egui::Window::new(if id == 0 {
+                    t("Новая запись")
+                } else {
+                    t("Изменение записи")
+                })
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
@@ -2305,10 +2384,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 // star half to rate 0.5 … 5
                                 star_rating(ui, &mut self.edit_buf[idx].1);
                                 ui.horizontal(|ui| {
+                                    // the rating number under the stars is
+                                    // LARGE (clearly bigger than the form
+                                    // text) so the set value is easy to read
                                     ui.label(
                                         egui::RichText::new(&self.edit_buf[idx].1)
                                             .color(crate::breeze::TEXT_DIM)
-                                            .small(),
+                                            .size(26.0)
+                                            .strong(),
                                     );
                                     if ui
                                         .small_button(t("Сбросить"))
@@ -2325,7 +2408,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                             .desired_width(f32::INFINITY),
                                     );
                                 if !self.edit_buf[idx].1.chars().all(|c| c.is_ascii_digit()) {
-                                    ui.label("(numbers only)");
+                                    ui.label(t("(только цифры)"));
                                 }
                             }
                             FieldType::Date => {
@@ -2333,7 +2416,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
                                             .desired_width(f32::INFINITY),
                                     );
-                                ui.label("(yyyy-mm-dd)");
+                                ui.label(t("(гггг-мм-дд)"));
                             }
                             FieldType::Image => {
                                 ui.add(
@@ -2367,7 +2450,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         cells
                                     })
                                     .collect();
-                                ui.label(format!("Table ({} columns; cells separated by ::)", cols));
+                                ui.label(tf(
+                                    "Таблица ({} колонок; ячейки разделяются ::)",
+                                    &[&cols],
+                                ));
                                 let mut new_rows: Vec<String> = Vec::new();
                                 for (r, row) in rows.iter().enumerate() {
                                     ui.horizontal(|ui| {
@@ -2394,7 +2480,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     });
                                 }
                                 ui.horizontal(|ui| {
-                                    if ui.button("+ row").clicked() {
+                                    if ui.button(t("+ строка")).clicked() {
                                         // add one empty row of empty cells
                                         let empty_row = vec![String::new(); cols].join("::");
                                         let mut val = self.edit_buf[idx].1.clone();
@@ -2484,7 +2570,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     // C++ LinkFieldWidget toolbar
                                     ui.horizontal(|ui| {
                                         if self
-                                            .icon_button(ui, "tb-add-entry", "Добавить связь…", true)
+                                            .icon_button(ui, "tb-add-entry", &t("Добавить связь…"), true)
                                         {
                                             do_add_link = true;
                                         }
@@ -2496,7 +2582,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                             .icon_button(
                                                 ui,
                                                 "tb-delete",
-                                                "Удалить",
+                                                &t("Удалить"),
                                                 self.link_sel_row.is_some(),
                                             )
                                         {
@@ -2506,7 +2592,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                             .icon_button(
                                                 ui,
                                                 "tb-up",
-                                                "Вверх",
+                                                &t("Вверх"),
                                                 self.link_sel_row.map(|r| r > 0).unwrap_or(false),
                                             )
                                         {
@@ -2516,7 +2602,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                             .icon_button(
                                                 ui,
                                                 "tb-down",
-                                                "Вниз",
+                                                &t("Вниз"),
                                                 self.link_sel_row
                                                     .map(|r| r + 1 < ids.len())
                                                     .unwrap_or(false),
@@ -2560,10 +2646,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 // the link used to land in the first one
                                 if self.link_edit_field.as_deref() == Some(fb.name.as_str()) {
                                     if let Some(new_id) = self.link_field_add_id.take() {
-                                        // NO automatic self-insert: the
-                                        // entry itself appears in its own
-                                        // list only when the user picks it
-                                        // in the dialog by hand (the ✓ row)
+                                        // the group list includes the
+                                        // entry itself (the ✓ row) — it is
+                                        // shared with every member, so the
+                                        // anchor's row stays in at the
+                                        // front position (a legacy list
+                                        // that lacks it gets it re-added)
+                                        if !ids.contains(&self.edit_id) && !ids.is_empty() {
+                                            ids.insert(0, self.edit_id);
+                                        }
                                         if !ids.contains(&new_id) {
                                             ids.push(new_id);
                                             self.link_sel_row = Some(ids.len() - 1);
@@ -2803,6 +2894,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 do_down = sel_idx;
                             }
                         });
+                        // a horizontal separator under the button row —
+                        // it visually separates the buttons (Текущие
+                        // поля toolbar) from the field list below
+                        ui.separator();
                         ui.add_space(4.0);
                         // the list fills the rest of the panel height;
                         // auto_shrink(false) makes the scroll area use
@@ -2986,21 +3081,21 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 ui.label(egui::RichText::new(t("Характеристики поля")).strong());
                                 ui.separator();
                                 let mut completion = fb.allows_completion();
-                                ui.checkbox(&mut completion, "Автоматическое дополнение");
+                                ui.checkbox(&mut completion, t("Автоматическое дополнение"));
                                 if completion {
                                     fb.flags |= crate::data::field::ALLOW_COMPLETION;
                                 } else {
                                     fb.flags &= !crate::data::field::ALLOW_COMPLETION;
                                 }
                                 let mut multiple = fb.allows_multiple();
-                                ui.checkbox(&mut multiple, "Разрешить несколько значений");
+                                ui.checkbox(&mut multiple, t("Разрешить несколько значений"));
                                 if multiple {
                                     fb.flags |= crate::data::field::ALLOW_MULTIPLE;
                                 } else {
                                     fb.flags &= !crate::data::field::ALLOW_MULTIPLE;
                                 }
                                 let mut grouped = fb.allows_grouped();
-                                ui.checkbox(&mut grouped, "Разрешить группировку");
+                                ui.checkbox(&mut grouped, t("Разрешить группировку"));
                                 if grouped {
                                     fb.flags |= crate::data::field::ALLOW_GROUPED;
                                 } else {

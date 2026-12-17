@@ -50,10 +50,13 @@ pub fn apply(
     if link_fields.is_empty() {
         return;
     }
+    // per-field anchor arrangement (the editor's buffer value) — the
+    // canonical order of the group in normalize below
+    let mut anchors: Vec<(String, Vec<i64>)> = Vec::new();
     for field in &link_fields {
-        // current value after the save — the anchor's own list, stored
-        // VERBATIM as the user arranged it (the entry itself is in it
-        // only when the user added it by hand — no automatic self-row)
+        // current value after the save — the anchor's buffer list
+        // (normally contains the anchor itself: a group list includes
+        // EVERY member, so every member's own ✓ row is in its list)
         let cur: Vec<i64> = match new_ids {
             None => coll
                 .entries
@@ -75,21 +78,10 @@ pub fn apply(
         if cur == oldv {
             continue; // nothing changed
         }
-        if cur.is_empty() {
-            // The anchor EXITS its group: every member loses only the
-            // anchor, the remaining members keep their links among
-            // themselves (their group lives on without the anchor).
-            for m in oldv.iter().filter(|m| **m != id) {
-                if let Some(entry) = coll.entries.iter().find(|e| e.borrow().id == *m) {
-                    let mut list = entry.borrow().link_ids(field);
-                    list.retain(|x| *x != id);
-                    entry.borrow_mut().set_link_ids(field, &list);
-                }
-            }
-            continue; // the anchor's own stored list is already empty
-        }
-        // The group before/after the edit. The anchor is a member of
-        // both — its own list defines the group.
+        anchors.push((field.clone(), cur.clone()));
+        // the group before the edit: the old list's members plus the
+        // anchor (legacy self-less lists get the anchor added — a
+        // group always contains every member, incl. itself)
         let g_old: Vec<i64> = {
             let mut g = oldv.clone();
             if !g.contains(&id) {
@@ -97,19 +89,31 @@ pub fn apply(
             }
             g
         };
-        let g_new: Vec<i64> = {
-            let mut g = cur.clone();
-            if !g.contains(&id) {
-                g.push(id);
+        // Did the EDITED entry remove ITSELF from the list (its ✓ row
+        // — or the whole list)? Then it LEAVES the group: its own
+        // field is cleared and it is removed from every member's
+        // list. The remaining members keep their group among
+        // themselves — the new group is the old members minus the
+        // anchor, so nothing else is lost.
+        let anchor_left = !cur.contains(&id);
+        if anchor_left {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == id) {
+                e.borrow_mut().set_link_ids(field, &[]);
             }
-            g
+        }
+        let g_new: Vec<i64> = if anchor_left {
+            // the group lives on without the anchor — the anchor's
+            // buffer rows do not matter any more (it is out)
+            oldv.iter().filter(|m| **m != id).copied().collect()
+        } else {
+            cur.clone()
         };
-        // Every touched member (unique): a member that LEAVES loses
-        // the whole old group (a link group is all-or-nothing —
-        // removing an entry from the list severs its every link to
-        // the group); a member that STAYS or JOINS keeps its
-        // not-group links and gains the new group's members it does
-        // not list yet, in the anchor's arrangement.
+        // Every touched member (unique): one shared group list for
+        // everyone. A member that stays in the new group keeps its
+        // not-group links and gains the new group's members; a member
+        // that left is stripped of the old group's members. The
+        // normalize pass below then writes the identical final list
+        // onto every member.
         let mut members: Vec<i64> = Vec::new();
         for m in g_old.iter().chain(g_new.iter()) {
             if *m != id && !members.contains(m) {
@@ -119,10 +123,11 @@ pub fn apply(
         for m in members {
             if let Some(entry) = coll.entries.iter().find(|e| e.borrow().id == m) {
                 let mut list = entry.borrow().link_ids(field);
-                // strip the old group's other members
+                // strip the old group's other members (links outside
+                // the group are untouched)
                 let strip: Vec<i64> = g_old.iter().filter(|x| **x != m).copied().collect();
                 list.retain(|x| !strip.contains(x));
-                // add the new group's other members (keep order)
+                // a staying member gains the new group's other members
                 if g_new.contains(&m) {
                     for x in g_new.iter().filter(|x| **x != m) {
                         if !list.contains(x) {
@@ -133,50 +138,55 @@ pub fn apply(
                 entry.borrow_mut().set_link_ids(field, &list);
             }
         }
-        // The anchor's own list stays EXACTLY as the user arranged it
-        // in the editor (cur, including a manually added self-row).
+        // the anchor's own list is exactly what the editor saved (the
+        // buffer value); normalize may extend it with members of a
+        // group it merged into
     }
-    // Group completeness: within a connected component every member
-    // lists every other member — a link added through ANY member
-    // completes the group (like the C++ LinkSync group). Each member
-    // keeps its own list order; members it did not know yet are
-    // appended. A manually added self-row is never touched.
+    // normalization: one link field = ONE shared group list. Every
+    // member of a connected component stores the IDENTICAL list with
+    // EVERY member in it (including its own ✓ row) — a series of
+    // books shows the same numbered list on every book. The edited
+    // entry's ORDER is canonical for its group (its arrangement plus
+    // the members it did not list yet, appended); untouched groups
+    // keep their stored order (first member in document order wins).
+    // No member ever vanishes from the list on its own — only an
+    // explicit removal (or leaving the group) takes it out.
     for field in &link_fields {
-        normalize_group(coll, field);
+        let anchor_cur = anchors
+            .iter()
+            .find(|(n, _)| n == field)
+            .map(|(_, v)| v.clone());
+        normalize_group(coll, field, anchor_cur);
     }
 }
 
-/// Make the link lists of one field complete: every member of a
-/// connected component lists every other member (minus itself), in
-/// its OWN stored order with the members it lacked appended.
-fn normalize_group(coll: &mut Collection, field: &str) {
+/// Make the link lists of one field fully shared: every member of a
+/// connected component stores the identical member list (including
+/// itself), in the component's canonical order.
+fn normalize_group(coll: &mut Collection, field: &str, anchor_cur: Option<Vec<i64>>) {
     // adjacency: id -> the ids it links to
     let mut adj: std::collections::HashMap<EntryId, Vec<EntryId>> =
         std::collections::HashMap::new();
     for e in &coll.entries {
-        let id = e.borrow().id;
-        adj.entry(id).or_default();
+        adj.entry(e.borrow().id).or_default();
     }
     for e in &coll.entries {
-        let (id, targets) = {
+        let (eid, targets) = {
             let eb = e.borrow();
             (eb.id, eb.link_ids(field))
         };
         for t in targets {
-            adj.entry(id).or_default().push(t);
-            adj.entry(t).or_default().push(id);
+            adj.entry(eid).or_default().push(t);
+            adj.entry(t).or_default().push(eid);
         }
     }
-    // connected components over the undirected graph, visited in
-    // DOCUMENT order so the appended members follow a deterministic
-    // order between frames and saves
     let mut visited: std::collections::HashSet<EntryId> = std::collections::HashSet::new();
     let ids: Vec<EntryId> = coll.entries.iter().map(|e| e.borrow().id).collect();
     for start in ids {
         if visited.contains(&start) {
             continue;
         }
-        // BFS
+        // BFS over the undirected graph
         let mut component: Vec<EntryId> = Vec::new();
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(start);
@@ -191,24 +201,56 @@ fn normalize_group(coll: &mut Collection, field: &str) {
             }
         }
         if component.len() < 2 {
-            // a lone entry: its list can only be empty or hold a
-            // manually added self-row — leave it exactly as is
+            // a lone entry holds NO group: clear a stale self-only
+            // row (a group list exists only with other members)
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == start) {
+                let list = e.borrow().link_ids(field);
+                if !list.is_empty() {
+                    e.borrow_mut().set_link_ids(field, &[]);
+                }
+            }
             continue;
         }
-        // completeness in the member's own order, missing members
-        // appended (a legal self-row stays)
-        for m in &component {
-            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == *m) {
-                let mut list = e.borrow().link_ids(field);
-                let mut changed = false;
-                for x in &component {
-                    if x != m && !list.contains(x) {
-                        list.push(*x);
-                        changed = true;
+        // the canonical order: the edited entry's arrangement (plus
+        // the members it did not list, appended in document order) —
+        // for a group untouched by the edit, the first member's
+        // stored list (document order) wins
+        let stored = coll
+            .entries
+            .iter()
+            .find(|e| e.borrow().id == component[0])
+            .map(|e| e.borrow().link_ids(field))
+            .unwrap_or_default();
+        let mut canonical: Vec<i64> = match &anchor_cur {
+            Some(cur) if cur.iter().any(|m| component.contains(m)) => {
+                let mut c = cur.clone();
+                for m in &component {
+                    if !c.contains(m) {
+                        c.push(*m);
                     }
                 }
-                if changed {
-                    e.borrow_mut().set_link_ids(field, &list);
+                c
+            }
+            _ => {
+                let mut c = stored;
+                for m in &component {
+                    if !c.contains(m) {
+                        c.push(*m);
+                    }
+                }
+                c
+            }
+        };
+        canonical.retain(|m| component.contains(m));
+        if canonical.len() < 2 {
+            continue;
+        }
+        // EVERY member stores the identical list, itself included
+        for m in &component {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == *m) {
+                let old = e.borrow().link_ids(field);
+                if old != canonical {
+                    e.borrow_mut().set_link_ids(field, &canonical);
                 }
             }
         }
@@ -261,142 +303,167 @@ mod tests {
         link_fields(coll)[0].clone()
     }
 
-    /// The linked entries form ONE group: every member lists every
-    /// OTHER member (its own list holds no automatic self-row).
+    /// One link group = ONE shared self-inclusive list: every member
+    /// stores the IDENTICAL list with EVERY member in it (its own ✓
+    /// row included) — the same numbered list on every book of a
+    /// series.
     #[test]
-    fn links_stay_symmetric() {
+    fn links_share_identical_list() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
         let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        // 1) A links to B and C: A lists B and C; B lists A and C;
-        // C lists A and B — no automatic self-row anywhere
+        // A's editor buffer lists the whole group incl. itself
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_link_ids(&lf, &[b, c]);
+            e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
         }
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, c], "A lists the others, not itself");
-        // the anchor sits at the END of the members' lists (its own
-        // list names the others in its arrangement)
-        assert_eq!(ids_of(&coll, b, &lf), vec![c, a]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![b, a]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c], "B stores the same list, itself included");
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c], "C stores the same list, itself included");
 
-        // 2) B rearranges its own list verbatim — B keeps its
-        // arrangement, the others follow the anchor's order
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
-            e.borrow_mut().set_link_ids(&lf, &[c, a]);
-        }
-        apply(&mut coll, b, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![c, a], "B's arrangement is verbatim");
-        assert_eq!(ids_of(&coll, a, &lf), vec![c, b]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, b]);
-
-        // 3) A removes B: B LEAVES the group entirely (a link group
-        // is all-or-nothing) — B loses both A and C
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![c, b])];
+        // the ORDER the user arranged is canonical for the whole group
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_link_ids(&lf, &[c]);
+            e.borrow_mut().set_link_ids(&lf, &[c, a, b]);
+        }
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c, a, b]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![c, a, b], "the order is shared");
+        assert_eq!(ids_of(&coll, c, &lf), vec![c, a, b]);
+    }
+
+    /// Removing a member from the edited list removes it from the
+    /// SHARED list: it disappears from every member's list and its
+    /// own list becomes empty. The remaining members lose nothing.
+    #[test]
+    fn removed_member_disappears_everywhere() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        for e_id in [a, b, c] {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
+                e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
+            }
+        }
+        // A's editor drops B
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[a, c]);
         }
         apply(&mut coll, a, &old, None);
-        assert!(ids_of(&coll, b, &lf).is_empty(), "B left the group entirely");
-        assert_eq!(ids_of(&coll, a, &lf), vec![c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a]);
+        assert!(ids_of(&coll, b, &lf).is_empty(), "B is out of the group");
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c], "C keeps the shared list with A");
+    }
 
-        // 4) A empties its list: A exits, the remaining members keep
-        // their group among themselves
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![c])];
+    /// Deleting the EDITED entry's own ✓ row makes IT leave the group:
+    /// it disappears from every member's list; the remaining members
+    /// keep their group (nothing else is lost).
+    #[test]
+    fn self_row_deletion_leaves_everywhere() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        for e_id in [a, b, c] {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
+                e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
+            }
+        }
+        // A deletes its own row (and even the whole rest of the list)
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[]);
         }
         apply(&mut coll, a, &old, None);
-        assert!(ids_of(&coll, a, &lf).is_empty(), "A left the group");
-        assert!(ids_of(&coll, c, &lf).is_empty(), "C is alone now");
+        assert!(ids_of(&coll, a, &lf).is_empty(), "the edited entry left");
+        assert_eq!(
+            ids_of(&coll, b, &lf),
+            vec![b, c],
+            "the rest keep their group, identical and self-inclusive"
+        );
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
 
-        // 5) a NEW entry D links to B — D gains B
-        let d = add(&mut coll, "D");
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == d) {
-            e.borrow_mut().set_link_ids(&lf, &[b]);
+        // deleting ONLY the ✓ row (keeping the other rows in the
+        // buffer) has the same effect: the anchor is out, the rest
+        // keep the group
+        for e_id in [a, b, c] {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
+                e.borrow_mut().set_link_ids(&lf, &[a, b, c]);
+            }
         }
-        apply(&mut coll, d, &[], None);
-        assert_eq!(ids_of(&coll, d, &lf), vec![b]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![d]);
-
-        // 6) joining THROUGH a member: E links to B (which is grouped
-        // with D) — the whole group {B, D, E} merges: everyone lists
-        // the other two
-        let e_id = add(&mut coll, "E");
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == e_id) {
-            e.borrow_mut().set_link_ids(&lf, &[b]);
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[b, c]);
         }
-        apply(&mut coll, e_id, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![d, e_id]);
-        assert_eq!(ids_of(&coll, d, &lf), vec![b, e_id]);
-        assert_eq!(ids_of(&coll, e_id, &lf), vec![b, d]);
+        apply(&mut coll, a, &old, None);
+        assert!(ids_of(&coll, a, &lf).is_empty(), "the edited entry left (kept rows do not matter)");
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
     }
 
-    /// The entry itself is in its own link list only when the user
-    /// adds it BY HAND (via the picker): the manual self-row is kept
-    /// verbatim, others are unaffected by it, and removing it is
-    /// purely cosmetic.
+    /// Joining a group through one of its members merges the groups:
+    /// EVERY member (old and new) ends with the identical shared
+    /// list — no entry is lost.
     #[test]
-    fn link_manual_self_row() {
+    fn merge_loses_nothing() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
+        let d = add(&mut coll, "D");
+        let e_id = add(&mut coll, "E");
         let lf = link_field_name(&coll);
 
-        // A links to B AND adds ITSELF by hand
+        // B already groups with D and E
+        for x in [b, d, e_id] {
+            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == x) {
+                e.borrow_mut().set_link_ids(&lf, &[b, d, e_id]);
+            }
+        }
+        // A links to B — the whole group merges, nothing vanishes
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
             e.borrow_mut().set_link_ids(&lf, &[a, b]);
         }
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, b], "the manual self-row is kept verbatim");
-        assert_eq!(ids_of(&coll, b, &lf), vec![a], "B lists A only");
-
-        // deleting the manual self-row is cosmetic: A stays linked
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b])];
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_link_ids(&lf, &[b]);
+        let expect = vec![a, b, d, e_id];
+        for x in [a, b, d, e_id] {
+            assert_eq!(
+                ids_of(&coll, x, &lf),
+                expect,
+                "every member stores the identical merged list (x={})",
+                x
+            );
         }
-        apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a]);
-
-        // re-adding it by hand works too
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_link_ids(&lf, &[b, a]);
-        }
-        apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, a]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a]);
     }
 
-    /// The arrangement the user built in the editor survives a
-    /// re-save that does not touch the field.
+    /// A legacy self-less list (written by the stage-21 build) joins
+    /// the group normally once the editor saves it with its ✓ row.
     #[test]
-    fn link_order_is_stable() {
+    fn legacy_selfless_list_joins() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
+        // the old build stored the list WITHOUT the anchor itself
         if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_link_ids(&lf, &[c, b]);
+            e.borrow_mut().set_link_ids(&lf, &[b]);
         }
-        apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![c, b]);
-
-        // B saves without touching its links: nothing changes
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == b) {
-            e.borrow_mut().set_link_ids(&lf, &[c, a]);
+        // the editor (begin_edit re-adds the ✓ row) saves [a, b]
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b])];
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_link_ids(&lf, &[a, b]);
         }
-        apply(&mut coll, b, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![c, b], "A's order is untouched");
-        assert_eq!(ids_of(&coll, b, &lf), vec![c, a]);
-        assert_eq!(ids_of(&coll, c, &lf).len(), 2);
-        assert!(ids_of(&coll, c, &lf).contains(&a) && ids_of(&coll, c, &lf).contains(&b));
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b]);
     }
 }

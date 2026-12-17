@@ -851,22 +851,6 @@ impl TellicoApp {
     }
 
     /// Cite the selected entries (clipboard).
-    pub fn cite_selected(&mut self) {
-        let entries: Vec<Entry> = self
-            .doc
-            .collection
-            .entries
-            .iter()
-            .filter(|e| self.selected.contains(&e.borrow().id))
-            .map(|e| e.borrow().clone())
-            .collect();
-        let refs: Vec<&Entry> = entries.iter().collect();
-        match crate::cite::cite_clipboard(&refs, self.doc.collection.coll_type) {
-            Ok(text) => self.status = format!("Copied to clipboard: {}", text),
-            Err(e) => self.status = format!("Cite failed: {}", e),
-        }
-    }
-
     /// Export in the format chosen in the export dialog to `p`.
     pub fn export_current_format(&mut self, p: &std::path::Path) {
         let result = match self.export_format.as_str() {

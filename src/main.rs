@@ -175,10 +175,10 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "Книга три".into()),
                 ("author".into(), "Автор Трёшев".into()),
             ]);
-            // entry 1 links to 2 and 3 (symmetry via LinkSync) — a
-            // self-less list like the editor produces now (the entry
-            // itself is in its own list only when added BY HAND)
-            app.update_entry(1, &[("related".into(), "2; 3".into())]);
+            // entry 1 links to 2 and 3: ONE shared self-inclusive
+            // group list — every member stores the same list with
+            // every member in it (its own ✓ row included)
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
@@ -245,8 +245,9 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "Книга три".into()),
                 ("author".into(), "Автор Трёшев".into()),
             ]);
-            // entry 1 links to 2 and 3 (LinkSync makes it symmetric)
-            app.update_entry(1, &[("related".into(), "2; 3".into())]);
+            // entry 1 links to 2 and 3: the shared group list
+            // includes the viewed entry itself (the ✓ row)
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
             app.current_entry = Some(1);
         }
         "closedlg" => {
@@ -303,9 +304,12 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.add_entry(&[("title".into(), "Запись один".into())]);
             app.add_entry(&[("title".into(), "Запись два".into())]);
             app.add_entry(&[("title".into(), "Запись три".into())]);
+            for i in 4..=40 {
+                app.add_entry(&[(("title".into()), format!("Запись {:02}", i))]);
+            }
             // entry 1 links to 2 and 3 (the normal editor flow —
-            // reciprocal LinkSync marks them ✅ in the picker)
-            app.update_entry(1, &[("related".into(), "2; 3".into())]);
+            // the shared list marks them ✅ in the picker)
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
             app.begin_edit(1);
             app.link_edit_field = Some("related".into());
             app.link_pick_open = true;

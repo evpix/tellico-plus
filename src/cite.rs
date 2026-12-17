@@ -41,6 +41,10 @@ pub fn cite_text(entries: &[&Entry], coll_type: CollectionType) -> Option<String
 }
 
 /// Copy the cite text to the system clipboard (Cite::Clipboard).
+/// Not reachable from the GUI since the Правка menu item was removed
+/// on user request; kept as a port of the C++ Cite feature (the
+/// library API still covers it, see TODO.md).
+#[allow(dead_code)]
 pub fn cite_clipboard(entries: &[&Entry], coll_type: CollectionType) -> Result<String, String> {
     let text = cite_text(entries, coll_type)
         .ok_or_else(|| "cite needs a bibliography collection with entries".to_string())?;
