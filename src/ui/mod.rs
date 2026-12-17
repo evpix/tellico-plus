@@ -2645,15 +2645,29 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 // the link used to land in the first one
                                 if self.link_edit_field.as_deref() == Some(fb.name.as_str()) {
                                     if let Some(new_id) = self.link_field_add_id.take() {
-                                        // the group list includes the
-                                        // entry itself (the ✓ row) — it is
-                                        // shared with every member, so the
-                                        // anchor's row stays in at the
-                                        // front position (a legacy list
-                                        // that lacks it gets it re-added)
-                                        if !ids.contains(&self.edit_id) {
+                                        // the ✓ row of the EDITED entry
+                                        // is NOT auto-added when a link is
+                                        // picked — neither into an EMPTY
+                                        // list (only the picked entry
+                                        // shows; the group roster adds the
+                                        // anchor on save) nor into a
+                                        // non-empty one: for a NEW entry
+                                        // (edit id 0, a sentinel that is
+                                        // not a real entry) there IS no
+                                        // own row to add, and an existing
+                                        // entry's stored group list
+                                        // already carries it. A legacy
+                                        // self-less list of an EXISTING
+                                        // entry gets the anchor re-added.
+                                        if self.edit_id != 0
+                                            && !ids.is_empty()
+                                            && !ids.contains(&self.edit_id)
+                                        {
                                             ids.insert(0, self.edit_id);
                                         }
+                                        // the picked entry lands at the
+                                        // END of the list, never before
+                                        // the rows the user arranged
                                         if !ids.contains(&new_id) {
                                             ids.push(new_id);
                                             self.link_sel_row = Some(ids.len() - 1);

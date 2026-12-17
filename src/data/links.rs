@@ -1,21 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Symmetric PAIRWISE link synchronization.
+//! Shared-group link synchronization with pairwise protections.
 //!
-//! A link field of an entry lists ONLY the OTHER entries linked to it
-//! (the entry's own id is never stored — the ✓ row is a display-only
-//! marker in the editor). When an entry is saved, its link list is the
-//! single authority for ITS OWN relations:
+//! A link field is ONE shared roster of a group: every member of the
+//! group stores the IDENTICAL list — every member's id, the entry
+//! itself included (its row shows the ✓ marker). The list the user
+//! arranged in the edited entry IS the group: what you see in the
+//! editor is exactly what every member shows, in the same order and
+//! numbering.
 //!
-//! * an entry that was added to the list gains the back-reference to
-//!   the edited entry (symmetry, the user-requested behaviour);
-//! * an entry that was removed from the list loses that
-//!   back-reference — and NOTHING else: its links to THIRD entries
-//!   stay untouched;
-//! * an entry that is NOT in the list is never touched — linking to
-//!   B does not pull B's other partners (D, E, …) into the edited
-//!   entry's list. Only manually added entries appear in a list.
-//! * when every link is removed, the link field is erased from the
-//!   entry completely — no empty list data is left behind.
+//! Protections carried over from the pairwise model:
+//!
+//! * NO automatic merging — adding B (a member of another group with
+//!   D and E) does NOT pull D or E into the group: only manually
+//!   added entries appear in a list. The roster is exactly the
+//!   edited entry's arrangement.
+//! * REMOVED members keep their links to entries that are NOT in the
+//!   new group (two entries removed together stay linked; a member's
+//!   outsider link survives its removal).
+//! * Adding an entry APPENDS it at the end of the shared roster (the
+//!   editor appends the picked entry; the back-references follow the
+//!   edited arrangement).
+//! * When every link is removed, the link field is erased from the
+//!   entry completely — no empty list data is left behind. A lone
+//!   ✓ self row is not a group either.
+//! * The edited entry is never added to its own list by picking one:
+//!   the group marker joins the roster on SAVE, not in the editor.
 
 use crate::data::collection::Collection;
 use crate::data::entry::EntryId;
@@ -48,7 +57,16 @@ fn store_list(coll: &mut Collection, id: EntryId, field: &str, ids: &[EntryId]) 
     }
 }
 
-/// Apply the link delta for entry `id` — PAIRWISE semantics.
+/// Read a member's stored list.
+fn list_of(coll: &Collection, id: EntryId, field: &str) -> Vec<i64> {
+    coll.entries
+        .iter()
+        .find(|e| e.borrow().id == id)
+        .map(|e| e.borrow().link_ids(field))
+        .unwrap_or_default()
+}
+
+/// Apply the link delta for entry `id` — SHARED-GROUP semantics.
 ///
 /// * `old` — the pre-edit snapshots `(id, field, ids)`; only the rows
 ///   of `id` are used.
@@ -56,12 +74,14 @@ fn store_list(coll: &mut Collection, id: EntryId, field: &str, ids: &[EntryId]) 
 ///   stored entry (the normal save path). Used with an explicit value
 ///   from `add_entry`, before the entry is stored.
 ///
-/// The edited entry's saved list (its own ✓ row stripped — the row is
-/// a display-only marker) is written verbatim: it contains exactly
-/// the entries the user arranged, in that order. Every DIRECT member
-/// of the old or the new list is then synchronized pairwise: added
-/// members gain the back-reference, removed members lose it, and the
-/// members' own links to third entries are never touched.
+/// The new group roster is EXACTLY the edited entry's arrangement
+/// (its ✓ self row forced to the front, duplicates dropped). The
+/// roster is written verbatim onto the edited entry and onto every
+/// staying member: one identical list on all members. A member that
+/// left the roster keeps its links to entries outside the new group.
+/// An outsider whose link to a staying member dies (the member's list
+/// is the roster now) loses the stale back-reference symmetrically —
+/// no ghost links remain.
 pub fn apply(
     coll: &mut Collection,
     id: EntryId,
@@ -73,16 +93,11 @@ pub fn apply(
         return;
     }
     for field in &link_fields {
-        // the anchor's list AFTER the save. The editor buffer still
-        // carries the visual ✓ self-row (the entry's own id) — the
-        // stored list NEVER contains it.
+        // the anchor's list AFTER the save (the editor buffer — it
+        // may or may not carry the anchor's own ✓ row; adding to an
+        // empty list does not add one)
         let cur_raw: Vec<i64> = match new_ids {
-            None => coll
-                .entries
-                .iter()
-                .find(|e| e.borrow().id == id)
-                .map(|e| e.borrow().link_ids(field))
-                .unwrap_or_default(),
+            None => list_of(coll, id, field),
             Some(pairs) => pairs
                 .iter()
                 .find(|(n, _)| n == field)
@@ -94,40 +109,73 @@ pub fn apply(
             .find(|(eid, fname, _)| *eid == id && fname == field)
             .map(|(_, _, v)| v.clone())
             .unwrap_or_default();
-        // pairwise storage: only OTHER entries, never self (also
-        // strips a self id left over from older group-model files)
-        let cur: Vec<i64> = cur_raw.iter().copied().filter(|x| *x != id).collect();
-        let oldv: Vec<i64> = old_raw.iter().copied().filter(|x| *x != id).collect();
-        // write the anchor's clean list — an empty list removes the
-        // field completely; a legacy self-row is normalized away
-        store_list(coll, id, field, &cur);
-        if cur == oldv {
-            continue; // the direct relations did not change
-        }
-        // pairwise sync of the DIRECT members (old ∪ new, no self)
+        // the roster: the anchor's own row first, then the entries
+        // the user arranged (deduplicated, order preserved). Legacy
+        // self-less lists get the anchor added.
+        let roster = |raw: &[i64]| -> Vec<i64> {
+            let mut g = vec![id];
+            for x in raw {
+                // id 0 is the new-entry sentinel — never a member
+                if *x > 0 && *x != id && !g.contains(x) {
+                    g.push(*x);
+                }
+            }
+            g
+        };
+        let g_new = roster(&cur_raw);
+        let g_old = roster(&old_raw);
+        // every direct member of the old or the new group
         let mut members: Vec<i64> = Vec::new();
-        for m in oldv.iter().chain(cur.iter()) {
+        for m in g_old.iter().chain(g_new.iter()) {
             if *m != id && !members.contains(m) {
                 members.push(*m);
             }
         }
-        for m in members {
-            if let Some(entry) = coll.entries.iter().find(|e| e.borrow().id == m) {
-                let mut list = entry.borrow().link_ids(field);
-                // a member never stores itself either (legacy files)
-                list.retain(|x| *x != m);
-                if cur.contains(&m) {
-                    // an added/kept member gains the back-reference;
-                    // its links to OTHER entries are not touched
-                    if !list.contains(&id) {
-                        list.push(id);
+        // the final lists, then the symmetric cleanups
+        let mut finals: Vec<(EntryId, Vec<i64>)> = Vec::new();
+        // (x, m): x loses the stale back-reference to m
+        let mut ghosts: Vec<(EntryId, i64)> = Vec::new();
+        // the edited entry stores the shared roster — a self-only
+        // roster is NO group: nothing is stored at all
+        finals.push((id, if g_new.len() > 1 { g_new.clone() } else { vec![] }));
+        for &m in &members {
+            let lm = list_of(coll, m, field);
+            if g_new.contains(&m) {
+                // a staying member stores the shared roster verbatim
+                finals.push((m, g_new.clone()));
+                // the member's links to entries OUTSIDE the group
+                // end: those entries lose the back-reference
+                for x in &lm {
+                    if *x != m && *x != id && !g_new.contains(x) {
+                        ghosts.push((*x, m));
                     }
-                } else {
-                    // a removed member loses ONLY the back-reference
-                    list.retain(|x| *x != id);
                 }
-                store_list(coll, m, field, &list);
+            } else {
+                // a removed member keeps its own row and every link
+                // that is NOT part of the new group (removed entries
+                // stay linked among themselves)
+                let keep: Vec<i64> = lm
+                    .into_iter()
+                    .filter(|x| *x == m || !g_new.contains(x))
+                    .collect();
+                finals.push((m, keep));
             }
+        }
+        // resolve the ghost cleanups against the finals
+        let mut extra: Vec<(EntryId, Vec<i64>)> = Vec::new();
+        for (x, m) in ghosts {
+            if let Some((_, v)) = finals.iter_mut().find(|(e, _)| *e == x) {
+                v.retain(|y| *y != m);
+            } else {
+                let mut v = list_of(coll, x, field);
+                v.retain(|y| *y != m);
+                extra.push((x, v));
+            }
+        }
+        // store everything; a lone self row is NO data
+        for (e, v) in finals.into_iter().chain(extra.into_iter()) {
+            let clean = if v.len() == 1 && v[0] == e { vec![] } else { v };
+            store_list(coll, e, field, &clean);
         }
     }
 }
@@ -167,11 +215,7 @@ mod tests {
     }
 
     fn ids_of(coll: &Collection, id: EntryId, field: &str) -> Vec<i64> {
-        coll.entries
-            .iter()
-            .find(|e| e.borrow().id == id)
-            .map(|e| e.borrow().link_ids(field))
-            .unwrap_or_default()
+        list_of(coll, id, field)
     }
 
     fn set_ids(coll: &mut Collection, id: EntryId, field: &str, ids: &[i64]) {
@@ -184,40 +228,68 @@ mod tests {
         link_fields(coll)[0].clone()
     }
 
-    /// Adding links is SYMMETRIC but pairwise: A listing B and C gives
-    /// A=[B,C], B=[A], C=[A] — B and C do NOT gain each other (only
-    /// manually added entries appear in a list; the editor's ✓ row of
-    /// the entry itself is never stored).
+    fn has_key(coll: &Collection, id: EntryId, field: &str) -> bool {
+        coll.entries
+            .iter()
+            .find(|e| e.borrow().id == id)
+            .map(|e| e.borrow().has_field(field))
+            .unwrap_or(false)
+    }
+
+    /// The edited list IS the group: one identical shared roster —
+    /// self row included — on every member, in the edited entry's
+    /// order. The buffer does NOT need the anchor's own ✓ row (adding
+    /// to an empty list does not add one): the roster adds the anchor
+    /// on save.
     #[test]
-    fn pairwise_symmetric_add() {
+    fn shared_roster_on_every_member() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
         let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        // A's editor buffer lists itself (the ✓ row) plus B and C
-        set_ids(&mut coll, a, &lf, &[a, b, c]);
+        // A's editor buffer holds ONLY the picked entries (no ✓ row)
+        set_ids(&mut coll, a, &lf, &[b, c]);
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, c], "no self row stored");
-        assert_eq!(ids_of(&coll, b, &lf), vec![a], "B gained only A");
-        assert_eq!(ids_of(&coll, c, &lf), vec![a], "C gained only A");
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c], "identical roster, self included");
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c]);
 
-        // A then adds D and drops C: C loses A, D gains A, B is kept
-        let d = add(&mut coll, "D");
+        // the edited entry's arrangement is the group's order
         let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
-        set_ids(&mut coll, a, &lf, &[a, b, d]);
+        set_ids(&mut coll, a, &lf, &[c, b]);
         apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, d]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a], "B keeps A");
-        assert!(ids_of(&coll, c, &lf).is_empty(), "C lost its only link");
-        assert_eq!(ids_of(&coll, d, &lf), vec![a], "D gained only A");
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, c, b]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c, b]);
     }
 
-    /// A third entry is NEVER pulled in: linking A to B (which is
-    /// linked to D and E) must not add D or E to A's list — and must
-    /// not add A to D's or E's lists. Only manually added entries
-    /// appear.
+    /// A picked entry lands at the END of the shared roster — never
+    /// before the rows the user already arranged.
+    #[test]
+    fn added_entry_lands_at_the_end() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        set_ids(&mut coll, a, &lf, &[a, b]);
+        apply(&mut coll, a, &[], None);
+        // the user adds C in A's editor: the buffer appends it
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b])];
+        set_ids(&mut coll, a, &lf, &[a, b, c]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, c], "C appended at the end");
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c]);
+    }
+
+    /// NO automatic merging: linking A to B (B is grouped with D and
+    /// E) does NOT pull D or E into A's list. B's list becomes the
+    /// shared roster of the new group; the stale back-references on D
+    /// and E are removed symmetrically (no ghost links).
     #[test]
     fn third_party_not_pulled_in() {
         let mut coll = book_collection();
@@ -227,165 +299,130 @@ mod tests {
         let e_id = add(&mut coll, "E");
         let lf = link_field_name(&coll);
 
-        // B, D and E are linked among themselves (an older file)
-        set_ids(&mut coll, b, &lf, &[b, d, e_id]);
-        set_ids(&mut coll, d, &lf, &[b, d, e_id]);
-        set_ids(&mut coll, e_id, &lf, &[b, d, e_id]);
-        // A adds ONLY B
-        set_ids(&mut coll, a, &lf, &[a, b]);
+        // B, D, E are one group (an older file)
+        for x in [b, d, e_id] {
+            set_ids(&mut coll, x, &lf, &[b, d, e_id]);
+        }
+        // A adds ONLY B (its buffer holds no self row — the empty-list
+        // picker flow)
+        set_ids(&mut coll, a, &lf, &[b]);
         apply(&mut coll, a, &[], None);
         assert_eq!(
             ids_of(&coll, a, &lf),
-            vec![b],
-            "A lists ONLY the manually added B"
+            vec![a, b],
+            "A lists only itself and the manually added B"
         );
-        assert_eq!(ids_of(&coll, b, &lf), vec![d, e_id, a], "B gained A, kept D and E");
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b], "B holds the shared roster");
         assert_eq!(
             ids_of(&coll, d, &lf),
-            vec![b, d, e_id],
-            "D is not a member of A's edit: it gains no A (its legacy \
-             self row goes away with its own next save)"
+            vec![d, e_id],
+            "D is not pulled into the group and keeps E (its own partner)"
         );
-        assert!(!ids_of(&coll, d, &lf).contains(&a), "D did NOT gain A");
+        assert!(
+            !ids_of(&coll, d, &lf).contains(&b),
+            "D's stale link to B is gone (B left for A's group)"
+        );
         assert_eq!(
             ids_of(&coll, e_id, &lf),
-            vec![b, d, e_id],
-            "E is not touched either: no A (legacy self row goes with its own save)"
+            vec![d, e_id],
+            "E is not pulled in either; D—E survives"
         );
-        assert!(!ids_of(&coll, e_id, &lf).contains(&a), "E did NOT gain A");
-
-        // D's OWN next edit normalizes its legacy self row away and
-        // leaves only its real partners
-        let old_d: Vec<(EntryId, String, Vec<i64>)> = vec![(d, lf.clone(), vec![b, d, e_id])];
-        set_ids(&mut coll, d, &lf, &[b, d, e_id]);
-        apply(&mut coll, d, &old_d, None);
-        assert_eq!(ids_of(&coll, d, &lf), vec![b, e_id], "self row gone");
-        assert_eq!(ids_of(&coll, b, &lf), vec![d, e_id, a]);
+        assert!(!ids_of(&coll, e_id, &lf).contains(&b));
     }
 
-    /// Removing a link removes ONLY that relation: the removed entry
-    /// keeps its links to third entries, and the third entries keep
-    /// theirs.
+    /// Removed members keep the links that are NOT part of the new
+    /// group: two entries removed together stay linked, and a member
+    /// that leaves keeps its outsider link.
     #[test]
-    fn removal_keeps_third_party_links() {
+    fn removed_members_keep_their_own_links() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
         let d = add(&mut coll, "D");
         let lf = link_field_name(&coll);
 
-        // pairs A—B and B—D (each manually linked)
-        set_ids(&mut coll, a, &lf, &[b]);
-        set_ids(&mut coll, b, &lf, &[d, a]);
-        set_ids(&mut coll, d, &lf, &[b]);
-        // A drops B
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b])];
-        set_ids(&mut coll, a, &lf, &[]);
+        // one group of four
+        for x in [a, b, c, d] {
+            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+        }
+        // A keeps only D: B and C are out but keep each other
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c, d])];
+        set_ids(&mut coll, a, &lf, &[d]);
         apply(&mut coll, a, &old, None);
-        assert!(ids_of(&coll, a, &lf).is_empty());
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, d]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, d]);
         assert_eq!(
             ids_of(&coll, b, &lf),
-            vec![d],
-            "B lost only A, its link to D stays"
+            vec![b, c],
+            "B and C, removed together, stay linked"
         );
-        assert_eq!(ids_of(&coll, d, &lf), vec![b], "D—B is untouched");
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
     }
 
-    /// When EVERY link is removed, NO link-list data stays behind:
-    /// the field key is gone from the entries' data (not an empty
-    /// string), on the edited entry and on the removed members.
+    /// The edited entry that removes EVERY link (or saves only its
+    /// own ✓ row) leaves the group: it stores NO list data at all,
+    /// and the remaining members keep their group among themselves.
+    #[test]
+    fn leaving_leaves_no_data_and_keeps_the_rest() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        for raw in [vec![], vec![a]] {
+            // the buffer either holds nothing or only the ✓ self row
+            let old: Vec<(EntryId, String, Vec<i64>)> =
+                vec![(a, lf.clone(), vec![a, b, c])];
+            set_ids(&mut coll, a, &lf, &raw);
+            apply(&mut coll, a, &old, None);
+            assert!(
+                !has_key(&coll, a, &lf),
+                "buffer {:?}: A stores no list at all",
+                raw
+            );
+            assert_eq!(
+                ids_of(&coll, b, &lf),
+                vec![b, c],
+                "the rest keep their group"
+            );
+            assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+        }
+    }
+
+    /// When every link of the group is gone, NO link-list data stays
+    /// behind: the field key is gone from every entry (not an empty
+    /// string), including the real editor save paths (an empty buffer
+    /// value "" written by update_entry).
     #[test]
     fn all_links_removed_leaves_no_data() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        set_ids(&mut coll, a, &lf, &[b, c]);
-        set_ids(&mut coll, b, &lf, &[a]);
-        set_ids(&mut coll, c, &lf, &[a]);
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c])];
-        set_ids(&mut coll, a, &lf, &[]);
-        apply(&mut coll, a, &old, None);
-
-        let has_key = |coll: &Collection, id: EntryId| -> bool {
-            coll.entries
-                .iter()
-                .find(|e| e.borrow().id == id)
-                .map(|e| e.borrow().has_field(&lf))
-                .unwrap_or(false)
-        };
-        assert!(!has_key(&coll, a), "A stores no list at all");
-        assert!(!has_key(&coll, b), "B stores no list at all");
-        assert!(!has_key(&coll, c), "C stores no list at all");
-        assert!(ids_of(&coll, a, &lf).is_empty());
-        assert!(ids_of(&coll, b, &lf).is_empty());
-        assert!(ids_of(&coll, c, &lf).is_empty());
-
-        // the REAL editor paths leave no data either: the save writes
-        // the raw buffer first (an empty "" or a lone ✓ self row) and
-        // apply() must erase the field completely after it
-        for raw in ["", "1"] {
-            set_ids(&mut coll, a, &lf, &[b, c]);
-            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-                e.borrow_mut().set_field(&lf, raw, false);
-            }
-            apply(&mut coll, a, &[(a, lf.clone(), vec![b, c])], None);
-            assert!(
-                !has_key(&coll, a),
-                "buffer {:?}: no key, no empty value left",
-                raw
-            );
-            assert!(!has_key(&coll, b), "buffer {:?}: B clean", raw);
-            assert!(!has_key(&coll, c), "buffer {:?}: C clean", raw);
-        }
-    }
-
-    /// A lone ✓ self row (the user deleted every other row) is NOT a
-    /// link: the list is empty and the field holds no data. Legacy
-    /// group-model lists (self stored inside) are normalized on the
-    /// next save.
-    #[test]
-    fn self_only_and_legacy_self_rows_clear() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let lf = link_field_name(&coll);
-
-        // the buffer keeps only the ✓ self row
-        set_ids(&mut coll, a, &lf, &[a]);
-        apply(&mut coll, a, &[], None);
-        assert!(ids_of(&coll, a, &lf).is_empty(), "a lone self row is no list");
-        assert!(
-            !coll
-                .entries
-                .iter()
-                .find(|e| e.borrow().id == a)
-                .map(|e| e.borrow().field(&lf) != "")
-                .unwrap_or(false),
-            "A stores no list data at all"
-        );
-
-        // a legacy file still stores each entry's own id — the next
-        // save of A (adding C) strips A's self row and normalizes the
-        // touched member B
-        let c = add(&mut coll, "C");
         set_ids(&mut coll, a, &lf, &[a, b]);
         set_ids(&mut coll, b, &lf, &[a, b]);
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b])];
-        set_ids(&mut coll, a, &lf, &[a, b, c]);
-        apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, c], "self stripped, B and C kept");
-        assert_eq!(ids_of(&coll, b, &lf), vec![a], "B: legacy self row gone, A kept");
-        assert_eq!(ids_of(&coll, c, &lf), vec![a]);
+        // A saves an empty buffer: update_entry writes "" first, then
+        // the sync runs
+        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
+            e.borrow_mut().set_field(&lf, "", false);
+        }
+        apply(&mut coll, a, &[(a, lf.clone(), vec![a, b])], None);
+        assert!(!has_key(&coll, a, &lf), "A stores no list at all");
+        assert!(!has_key(&coll, b, &lf), "B stores no list at all");
+        assert!(ids_of(&coll, a, &lf).is_empty());
+        assert!(ids_of(&coll, b, &lf).is_empty());
     }
 
     /// Link edits must NEVER write one entry's data into another
     /// entry: only the LINK field of a directly touched member is
     /// synchronized; every other field of every other entry stays
-    /// exactly as it was (both when links are added and when they are
-    /// removed).
+    /// exactly as it was, on add and on removal.
     #[test]
     fn link_sync_never_touches_other_fields() {
         let mut coll = book_collection();
@@ -394,7 +431,6 @@ mod tests {
         let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        // B and C carry their OWN data in ordinary fields
         for (id, author, year) in [(b, "Автор Бов", "2001"), (c, "Автор Вов", "2002")] {
             if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == id) {
                 let mut eb = e.borrow_mut();
@@ -410,11 +446,11 @@ mod tests {
                 .unwrap_or_default()
         };
 
-        // ADD: A links B and C — they gain ONLY the back-reference
-        set_ids(&mut coll, a, &lf, &[a, b, c]);
+        // ADD: A links B and C — they gain the shared roster only
+        set_ids(&mut coll, a, &lf, &[b, c]);
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c]);
         assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
         assert_eq!(field_of(&coll, b, "cr_year"), "2001");
         assert_eq!(field_of(&coll, c, "author"), "Автор Вов");
@@ -422,24 +458,24 @@ mod tests {
         assert_eq!(field_of(&coll, b, "title"), "B");
         assert_eq!(field_of(&coll, c, "title"), "C");
 
-        // REMOVE: A drops B — B loses the link (no list left) but
-        // keeps ALL its own data
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c])];
+        // REMOVE: A drops B — B keeps its own data, its list is gone
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
         set_ids(&mut coll, a, &lf, &[c]);
         apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c]);
         assert!(ids_of(&coll, b, &lf).is_empty());
-        assert_eq!(ids_of(&coll, a, &lf), vec![c]);
         assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
         assert_eq!(field_of(&coll, b, "cr_year"), "2001");
         assert_eq!(field_of(&coll, b, "title"), "B");
 
-        // no duplicates can appear in any entry's list either
+        // no duplicates in any list
         for id in [a, b, c] {
             let ids = ids_of(&coll, id, &lf);
             let mut uniq = ids.clone();
             uniq.sort();
             uniq.dedup();
-            assert_eq!(ids.len(), uniq.len(), "duplicates in {:?} of {}", ids, id);
+            assert_eq!(ids.len(), uniq.len());
         }
     }
 }

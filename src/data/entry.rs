@@ -50,7 +50,9 @@ impl Entry {
         value
             .split(';')
             .filter_map(|p| p.trim().parse::<EntryId>().ok())
-            .filter(|id| *id > -1)
+            // id 0 is the editor's NEW-ENTRY sentinel, never a real
+            // entry — a phantom "0" never enters a link list
+            .filter(|id| *id > 0)
             .collect()
     }
 

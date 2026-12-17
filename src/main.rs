@@ -314,6 +314,23 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.link_edit_field = Some("related".into());
             app.link_pick_open = true;
         }
+        "linkadd" => {
+            // the editor of a NEW entry with NO links: picking the
+            // FIRST link must add ONLY the picked entry to the list —
+            // the edited entry's own ✓ row must not sneak in, and the
+            // row lands at the end (the user's empty-list flow)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.collection.add_field(f);
+            app.add_entry(&[("title".into(), "Запись один".into())]);
+            app.add_entry(&[("title".into(), "Запись два".into())]);
+            app.add_entry(&[("title".into(), "Запись три".into())]);
+            app.begin_edit(0);
+            app.open_dialog(crate::app::Dialog::EditEntry(0));
+            app.link_edit_field = Some("related".into());
+            app.link_pick_open = true;
+        }
         "viewlinks" => {
             // the details panel of an entry with links (clickable
             // "id — title" lines) and a long wrapping URL
