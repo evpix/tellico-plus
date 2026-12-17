@@ -54,14 +54,29 @@ impl Entry {
             .collect()
     }
 
-    /// Set a link field to the given list of entry ids.
+    /// Set a link field to the given list of entry ids. An EMPTY
+    /// list removes the field from the entry completely — no trace of
+    /// a link list is left in the data (the fields map holds no key,
+    /// the exported XML/CSV shows no attribute).
     pub fn set_link_ids(&mut self, name: &str, ids: &[EntryId]) {
+        if ids.is_empty() {
+            if self.fields.remove(name).is_some() {
+                self.mdate = Some(today());
+            }
+            return;
+        }
         let value = ids
             .iter()
             .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join("; ");
         self.set_field(name, &value, true);
+    }
+
+    /// Whether the entry carries ANY value for a field (even an
+    /// empty-string one — used to erase link fields completely).
+    pub fn has_field(&self, name: &str) -> bool {
+        self.fields.contains_key(name)
     }
 
     /// Set a field value; updates mdate when asked (mirrors C++ setField).

@@ -85,11 +85,15 @@ impl TellicoApp {
         });
         self.draw_copy_menu(&ctx);
         self.draw_table_menu(&ctx);
-        // toolbar under the menu, like the KDE KToolBar — a thin
-        // explicit frame (the default panel padding is too tall)
+        // toolbar under the menu, like the KDE KToolBar — the SAME
+        // fill as the menu bar (style panel_fill; Frame::new() alone
+        // has no fill and let the black window background show
+        // through), but with a THIN margin: the default panel
+        // padding (8,2) is too tall
         egui::Panel::top("toolbar")
             .frame(
                 egui::Frame::new()
+                    .fill(ui.style().visuals.panel_fill)
                     .inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: 1 }),
             )
             .show(ui, |ui| {
@@ -116,8 +120,10 @@ impl TellicoApp {
                 self.draw_groups(ui);
             });
         // right details panel (hidden for an empty collection, like
-        // the KDE welcome screenshot)
-        if !self.doc.collection.entries.is_empty() {
+        // the KDE welcome screenshot) — and with NO entry selected it
+        // is not drawn AT ALL: the panel appears only after the user
+        // clicks one of the entries
+        if !self.doc.collection.entries.is_empty() && self.current_entry.is_some() {
             // the width does NOT follow the entry content (the panel
             // keeps its user/default size; values wrap inside); the
             // min width keeps the resize handle comfortable to grab
@@ -2645,7 +2651,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         // anchor's row stays in at the
                                         // front position (a legacy list
                                         // that lacks it gets it re-added)
-                                        if !ids.contains(&self.edit_id) && !ids.is_empty() {
+                                        if !ids.contains(&self.edit_id) {
                                             ids.insert(0, self.edit_id);
                                         }
                                         if !ids.contains(&new_id) {

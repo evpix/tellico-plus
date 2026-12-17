@@ -461,7 +461,10 @@ impl TellicoApp {
                 );
                 self.doc = doc;
                 self.selected.clear();
-                self.current_entry = self.doc.collection.entries.first().map(|e| e.borrow().id);
+                // NOTHING is selected after a load: the details
+                // panel stays hidden until the user CLICKS one of
+                // the entries
+                self.current_entry = None;
                 self.recent_files.insert(0, path.to_path_buf());
                 self.recent_files.truncate(6);
                 self.undo.clear();
@@ -621,7 +624,9 @@ impl TellicoApp {
         self.sync_links_(id, Some(link_pairs));
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.collection, id);
-        self.current_entry = Some(id);
+        // a freshly added entry is NOT auto-selected: the details
+        // panel appears only after the user clicks an entry
+        self.current_entry = None;
         self.status = crate::i18n::tf("Добавлена запись {}.", &[&self.entry_label(id)]);
         id
     }
