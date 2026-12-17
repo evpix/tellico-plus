@@ -1858,12 +1858,14 @@ impl TellicoApp {
                             .split(';')
                             .filter_map(|p| p.trim().parse::<i64>().ok())
                             .collect();
-                        // legacy self-less list: put the anchor back in
-                        // (at the anchor/front position); otherwise the
-                        // stored order is kept VERBATIM — saving must
-                        // not reshuffle it
+                        // legacy self-less list: the anchor joins at
+                        // the END — every entry added to the list is
+                        // added at the end, and the stored order of
+                        // everything else is kept VERBATIM; the user
+                        // can move the own row up and the arrangement
+                        // then persists across saves
                         if !ids.is_empty() && !ids.contains(&id) {
-                            ids.insert(0, id);
+                            ids.push(id);
                             *v = ids
                                 .iter()
                                 .map(|i| i.to_string())
@@ -2646,25 +2648,16 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 if self.link_edit_field.as_deref() == Some(fb.name.as_str()) {
                                     if let Some(new_id) = self.link_field_add_id.take() {
                                         // the ✓ row of the EDITED entry
-                                        // is NOT auto-added when a link is
-                                        // picked — neither into an EMPTY
-                                        // list (only the picked entry
-                                        // shows; the group roster adds the
-                                        // anchor on save) nor into a
-                                        // non-empty one: for a NEW entry
-                                        // (edit id 0, a sentinel that is
-                                        // not a real entry) there IS no
-                                        // own row to add, and an existing
-                                        // entry's stored group list
-                                        // already carries it. A legacy
-                                        // self-less list of an EXISTING
-                                        // entry gets the anchor re-added.
-                                        if self.edit_id != 0
-                                            && !ids.is_empty()
-                                            && !ids.contains(&self.edit_id)
-                                        {
-                                            ids.insert(0, self.edit_id);
-                                        }
+                                        // is NEVER auto-added when a
+                                        // link is picked: only the
+                                        // PICKED entry joins the list
+                                        // (at the end). The anchor's
+                                        // own row comes from the stored
+                                        // group list — or joins at the
+                                        // end on save, never at the
+                                        // front
+                                        // (a phantom id-0 sentinel row
+                                        // can not appear either)
                                         // the picked entry lands at the
                                         // END of the list, never before
                                         // the rows the user arranged
@@ -2799,9 +2792,25 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut do_ok = false;
         let mut do_defaults = false;
 
-        // selected field in the left list (first by default)
-        if self.field_sel.is_none() {
-            self.field_sel = self.doc.collection.fields.first().map(|f| f.borrow().name.clone());
+        // selected field in the left list (first by default). The
+        // auto-managed cdate/mdate are NOT part of the editable
+        // structure — they never show in the list and are never
+        // selected (an old selection on them falls back to the first
+        // visible field)
+        let is_system = |n: &str| n == "cdate" || n == "mdate";
+        if self
+            .field_sel
+            .as_deref()
+            .map(is_system)
+            .unwrap_or(true)
+        {
+            self.field_sel = self
+                .doc
+                .collection
+                .fields
+                .iter()
+                .map(|f| f.borrow().name.clone())
+                .find(|n| !is_system(n));
         }
         let sel_name = self.field_sel.clone().unwrap_or_default();
         let sel_idx = self
@@ -2899,11 +2908,18 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             {
                                 do_up = sel_idx;
                             }
+                            // ↓ also disabled when the next row is a
+                            // hidden system field (the swap would be
+                            // undone by the re-pin anyway)
+                            let can_down = sel_idx
+                                .map(|i| {
+                                    i + 1 < field_count
+                                        && self.doc.collection.fields[i + 1].borrow().name != "cdate"
+                                        && self.doc.collection.fields[i + 1].borrow().name != "mdate"
+                                })
+                                .unwrap_or(false);
                             if ui
-                                .add_enabled(
-                                    sel_idx.map(|i| i + 1 < field_count).unwrap_or(false),
-                                    egui::Button::new("↓"),
-                                )
+                                .add_enabled(can_down, egui::Button::new("↓"))
                                 .clicked()
                             {
                                 do_down = sel_idx;
@@ -2923,6 +2939,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             .show(ui, |ui| {
                                 for i in 0..field_count {
                                     let f = self.doc.collection.fields[i].borrow();
+                                    // the auto-managed date fields are
+                                    // not editable here — they never
+                                    // appear in the list (they show as
+                                    // «Создано»/«Изменено» at the
+                                    // bottom of the entry details)
+                                    if f.name == "cdate" || f.name == "mdate" {
+                                        continue;
+                                    }
                                     let is_sel = Some(f.name.clone()) == self.field_sel;
                                     if ui
                                         .selectable_label(
@@ -3147,10 +3171,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 self.doc.dirty = true;
                 self.status = tf("Поле «{}» удалено.", &[&name]);
             }
+            // the system date fields stay at the very end
+            self.doc.collection.pin_system_fields_to_end();
         }
         if let Some(i) = do_up {
             if i > 0 {
                 self.doc.collection.fields.swap(i, i - 1);
+                // the system date fields stay at the very end
+                self.doc.collection.pin_system_fields_to_end();
                 // keep the selection on the moved field so repeated
                 // ↑ presses keep moving it without re-clicking
                 self.field_sel = self.doc.collection.fields[i - 1]
@@ -3164,6 +3192,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         if let Some(i) = do_down {
             if i + 1 < self.doc.collection.fields.len() {
                 self.doc.collection.fields.swap(i, i + 1);
+                // the system date fields stay at the very end
+                self.doc.collection.pin_system_fields_to_end();
                 self.field_sel = self.doc.collection.fields[i + 1]
                     .borrow()
                     .name

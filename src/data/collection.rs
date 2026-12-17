@@ -131,6 +131,37 @@ impl Collection {
     /// appends to field order; here order is the Vec order.
     pub fn add_field(&mut self, f: Field) {
         self.fields.push(Rc::new(RefCell::new(f)));
+        // the auto-managed date fields stay at the very END of the
+        // field list — a new field must not land after them
+        self.pin_system_fields_to_end();
+    }
+
+    /// Keep the auto-managed date fields (cdate/mdate) at the very
+    /// END of the field list — after every add, remove or move of
+    /// collection fields — always in the same cdate-then-mdate
+    /// order. They are hidden from the «Поля коллекции» editor but
+    /// remain real fields: the entry VIEW shows them («Создано» /
+    /// «Изменено») as the bottom-most rows, the entry editor does
+    /// not show them at all.
+    pub fn pin_system_fields_to_end(&mut self) {
+        let mut cdate = None;
+        let mut mdate = None;
+        let mut rest: Vec<Rc<RefCell<Field>>> = Vec::with_capacity(self.fields.len());
+        for f in self.fields.drain(..) {
+            let name = f.borrow().name.clone();
+            match name.as_str() {
+                "cdate" => cdate = Some(f),
+                "mdate" => mdate = Some(f),
+                _ => rest.push(f),
+            }
+        }
+        if let Some(f) = cdate {
+            rest.push(f);
+        }
+        if let Some(f) = mdate {
+            rest.push(f);
+        }
+        self.fields = rest;
     }
 
     /// Find a field by name.
@@ -230,5 +261,51 @@ impl Collection {
         }
         groups.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
         groups
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(c: &Collection) -> Vec<String> {
+        c.fields.iter().map(|f| f.borrow().name.clone()).collect()
+    }
+
+    /// The auto-managed cdate/mdate stay at the very END of the field
+    /// list — after adding a field (add_field re-pins), after any
+    /// manual reorder, and always in the same cdate-then-mdate order.
+    #[test]
+    fn system_fields_pinned_to_end() {
+        let mut c = Collection::new(CollectionType::Book);
+        crate::collections::add_default_fields(&mut c);
+        // the defaults end with cdate, mdate
+        let n = names(&c);
+        assert_eq!(n[n.len() - 2], "cdate");
+        assert_eq!(n[n.len() - 1], "mdate");
+
+        // a NEW field never lands after them (add_field re-pins)
+        let mut extra = Field::new("myfield", "My Field");
+        extra.field_type = crate::data::field::FieldType::Line;
+        c.add_field(extra);
+        let n = names(&c);
+        assert_eq!(n[n.len() - 3], "myfield", "the new field sits before them");
+        assert_eq!(n[n.len() - 2], "cdate");
+        assert_eq!(n[n.len() - 1], "mdate");
+
+        // a manually broken order (fields moved in an older file) is
+        // repaired by the pin: cdate first, mdate last, both at the end
+        let cdate = c.fields.remove(c.fields.len() - 2);
+        c.fields.insert(1, cdate);
+        let mdate = c.fields.pop().unwrap();
+        c.fields.insert(0, mdate);
+        assert_eq!(names(&c)[0], "mdate");
+        c.pin_system_fields_to_end();
+        let n = names(&c);
+        assert_eq!(n[n.len() - 2], "cdate");
+        assert_eq!(n[n.len() - 1], "mdate");
+        // everything else keeps its relative order
+        assert!(!n[..n.len() - 2].contains(&"cdate".to_string()));
+        assert!(!n[..n.len() - 2].contains(&"mdate".to_string()));
     }
 }

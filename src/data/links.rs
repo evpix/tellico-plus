@@ -19,7 +19,10 @@
 //!   outsider link survives its removal).
 //! * Adding an entry APPENDS it at the end of the shared roster (the
 //!   editor appends the picked entry; the back-references follow the
-//!   edited arrangement).
+//!   edited arrangement). The roster keeps the user's arrangement
+//!   VERBATIM — moving the own ✓ row down and saving keeps it down;
+//!   the anchor only ever JOINS at the end (a legacy self-less list
+//!   gets it appended, never inserted at the front).
 //! * When every link is removed, the link field is erased from the
 //!   entry completely — no empty list data is left behind. A lone
 //!   ✓ self row is not a group either.
@@ -74,8 +77,12 @@ fn list_of(coll: &Collection, id: EntryId, field: &str) -> Vec<i64> {
 ///   stored entry (the normal save path). Used with an explicit value
 ///   from `add_entry`, before the entry is stored.
 ///
-/// The new group roster is EXACTLY the edited entry's arrangement
-/// (its ✓ self row forced to the front, duplicates dropped). The
+/// The new group roster is EXACTLY the edited entry's arrangement,
+/// VERBATIM — the user's row order survives a save untouched (the
+/// own ✓ row stays wherever the user moved it; it is never forced
+/// back to the top). A missing anchor is APPENDED at the end (it
+/// joins its group like any other added entry). Duplicates are
+/// dropped. The
 /// roster is written verbatim onto the edited entry and onto every
 /// staying member: one identical list on all members. A member that
 /// left the roster keeps its links to entries outside the new group.
@@ -109,16 +116,20 @@ pub fn apply(
             .find(|(eid, fname, _)| *eid == id && fname == field)
             .map(|(_, _, v)| v.clone())
             .unwrap_or_default();
-        // the roster: the anchor's own row first, then the entries
-        // the user arranged (deduplicated, order preserved). Legacy
-        // self-less lists get the anchor added.
+        // the roster: the user's arrangement VERBATIM (deduplicated,
+        // each id at its first position). The anchor's own row stays
+        // exactly where the user put it; a legacy list that lacks it
+        // gets it APPENDED at the end — never inserted at the front
+        // (id 0 is the new-entry sentinel — never a member)
         let roster = |raw: &[i64]| -> Vec<i64> {
-            let mut g = vec![id];
+            let mut g: Vec<i64> = Vec::new();
             for x in raw {
-                // id 0 is the new-entry sentinel — never a member
-                if *x > 0 && *x != id && !g.contains(x) {
+                if *x > 0 && !g.contains(x) {
                     g.push(*x);
                 }
+            }
+            if !g.contains(&id) {
+                g.push(id);
             }
             g
         };
@@ -249,20 +260,70 @@ mod tests {
         let c = add(&mut coll, "C");
         let lf = link_field_name(&coll);
 
-        // A's editor buffer holds ONLY the picked entries (no ✓ row)
+        // A's editor buffer holds ONLY the picked entries (no ✓ row) —
+        // the anchor JOINS at the END, like every added entry
         set_ids(&mut coll, a, &lf, &[b, c]);
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, c]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c], "identical roster, self included");
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![b, c, a], "anchor appended at the end");
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c, a], "identical roster, self included");
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c, a]);
 
-        // the edited entry's arrangement is the group's order
-        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
-        set_ids(&mut coll, a, &lf, &[c, b]);
+        // the edited entry's arrangement is the group's order VERBATIM
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c, a])];
+        set_ids(&mut coll, a, &lf, &[c, b, a]);
         apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, c, b]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, c, b]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, c, b]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c, b, a]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![c, b, a]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![c, b, a]);
+    }
+
+    /// The own ✓ row keeps the position the user arranged: moving it
+    /// DOWN (or anywhere) and saving keeps it there — it is never
+    /// forced back to the top of the list.
+    #[test]
+    fn own_row_order_persists_across_save() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        // the group exists; A moves its own row DOWN between B and C
+        set_ids(&mut coll, a, &lf, &[b, a, c]);
+        apply(&mut coll, a, &[], None);
+        assert_eq!(
+            ids_of(&coll, a, &lf),
+            vec![b, a, c],
+            "the own row stays in the middle, not forced to the top"
+        );
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, a, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, a, c]);
+
+        // A moves its own row to the very END and saves
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, a, c])];
+        set_ids(&mut coll, a, &lf, &[b, c, a]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![b, c, a], "stays at the end");
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c, a]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c, a]);
+
+        // removing ONE of two links keeps the remaining order — the
+        // list never comes back reordered
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c, a])];
+        set_ids(&mut coll, a, &lf, &[c, a]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c, a]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![c, a]);
+        assert!(ids_of(&coll, b, &lf).is_empty());
+
+        // the LAST remaining link removed leaves the ✓ self row
+        // alone — it is no group: NO list data at all
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![c, a])];
+        set_ids(&mut coll, a, &lf, &[a]);
+        apply(&mut coll, a, &old, None);
+        assert!(!has_key(&coll, a, &lf), "a lone self row is removed on save");
+        assert!(!has_key(&coll, c, &lf));
+        assert!(ids_of(&coll, a, &lf).is_empty(), "the list is empty after that");
     }
 
     /// A picked entry lands at the END of the shared roster — never
@@ -309,10 +370,10 @@ mod tests {
         apply(&mut coll, a, &[], None);
         assert_eq!(
             ids_of(&coll, a, &lf),
-            vec![a, b],
-            "A lists only itself and the manually added B"
+            vec![b, a],
+            "A lists only the manually added B and itself (appended at the end)"
         );
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, b], "B holds the shared roster");
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, a], "B holds the shared roster");
         assert_eq!(
             ids_of(&coll, d, &lf),
             vec![d, e_id],
@@ -350,8 +411,8 @@ mod tests {
         let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c, d])];
         set_ids(&mut coll, a, &lf, &[d]);
         apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, d]);
-        assert_eq!(ids_of(&coll, d, &lf), vec![a, d]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![d, a]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![d, a]);
         assert_eq!(
             ids_of(&coll, b, &lf),
             vec![b, c],
@@ -449,8 +510,8 @@ mod tests {
         // ADD: A links B and C — they gain the shared roster only
         set_ids(&mut coll, a, &lf, &[b, c]);
         apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, b, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c, a]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c, a]);
         assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
         assert_eq!(field_of(&coll, b, "cr_year"), "2001");
         assert_eq!(field_of(&coll, c, "author"), "Автор Вов");
@@ -462,8 +523,8 @@ mod tests {
         let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
         set_ids(&mut coll, a, &lf, &[c]);
         apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, c]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c, a]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![c, a]);
         assert!(ids_of(&coll, b, &lf).is_empty());
         assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
         assert_eq!(field_of(&coll, b, "cr_year"), "2001");

@@ -460,6 +460,10 @@ impl TellicoApp {
                     doc.entry_count()
                 );
                 self.doc = doc;
+                // the auto-managed cdate/mdate always sit at the very
+                // END of the field list, whatever order an older file
+                // carried them in
+                self.doc.collection.pin_system_fields_to_end();
                 self.selected.clear();
                 // NOTHING is selected after a load: the details
                 // panel stays hidden until the user CLICKS one of
@@ -553,8 +557,13 @@ impl TellicoApp {
         match request {
             R::OpenCollection => self.open_file(p),
             R::SaveCollectionAs { .. } => self.save_to_path(p),
-            R::ExportCollection { .. } => {
-                self.export_current_format(p);
+            R::ExportCollection { format } => {
+                // the file name typed in the dialog decides: with NO
+                // extension the format's default one is APPENDED on
+                // save; with an extension written, the file is saved
+                // EXACTLY as written
+                let path = crate::filedlg::with_default_extension(p, format);
+                self.export_current_format(&path);
                 self.close_dialog_now(&Dialog::Export);
             }
             R::ImportFile { .. } | R::ImportDirectory { .. } => {

@@ -45,7 +45,10 @@ pub fn apply(ctx: &egui::Context) {
     }
     v.selection = egui::style::Selection {
         bg_fill: SELECTION,
-        stroke: egui::Stroke::new(1.0, ACCENT),
+        // the color of the SELECTED TEXT itself: white on the dark
+        // blue selection background (was the accent blue — hard to
+        // read)
+        stroke: egui::Stroke::new(1.0, egui::Color32::WHITE),
     };
     v.hyperlink_color = ACCENT;
     // Breeze-ish rounding

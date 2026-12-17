@@ -33,6 +33,32 @@ pub enum FileDialogRequest {
     PickImage { field: String },
 }
 
+/// The export file name decides: with NO extension the default one
+/// of the chosen export format is APPENDED; with an extension
+/// written, the path stays EXACTLY as written — nothing is appended
+/// or replaced («file.txt» stays «file.txt» even for a CSV export).
+pub fn with_default_extension(p: &std::path::Path, format: &str) -> std::path::PathBuf {
+    let default_ext = match format {
+        "CSV" => Some("csv"),
+        "HTML" => Some("html"),
+        "Text" => Some("txt"),
+        "XML" => Some("xml"),
+        "Bibtex" => Some("bib"),
+        "Bibtexml" => Some("xml"),
+        _ => None,
+    };
+    let mut path = p.to_path_buf();
+    if path.extension().is_none() {
+        if let Some(ext) = default_ext {
+            let mut name = path.into_os_string();
+            name.push(".");
+            name.push(ext);
+            path = std::path::PathBuf::from(name);
+        }
+    }
+    path
+}
+
 /// Outcome of a background dialog: `Pending` while the thread runs,
 /// `Done(None)` when the user cancelled.
 #[derive(Debug)]
@@ -148,5 +174,34 @@ mod tests {
         assert_eq!(import_filter("RIS").1, vec!["ris", "txt"]);
         // unknown formats get the all-files filter
         assert!(import_filter("nope").1.is_empty());
+    }
+
+    #[test]
+    fn export_extension_added_only_when_missing() {
+        use super::with_default_extension;
+        use std::path::Path;
+        // no extension: the format's default is appended
+        assert_eq!(
+            with_default_extension(Path::new("/tmp/book"), "CSV"),
+            Path::new("/tmp/book.csv")
+        );
+        assert_eq!(
+            with_default_extension(Path::new("/tmp/book"), "HTML"),
+            Path::new("/tmp/book.html")
+        );
+        assert_eq!(
+            with_default_extension(Path::new("/tmp/book"), "Bibtex"),
+            Path::new("/tmp/book.bib")
+        );
+        // an extension the user wrote is kept VERBATIM — never a
+        // second one appended, never replaced
+        assert_eq!(
+            with_default_extension(Path::new("/tmp/book.txt"), "CSV"),
+            Path::new("/tmp/book.txt")
+        );
+        assert_eq!(
+            with_default_extension(Path::new("/tmp/book.csv"), "HTML"),
+            Path::new("/tmp/book.csv")
+        );
     }
 }
