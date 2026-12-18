@@ -267,7 +267,15 @@ impl TellicoApp {
             Dialog::Fields => {
                 self.field_sel = None;
             }
-            Dialog::EditEntry(_) => {
+            Dialog::EditEntry(id) => {
+                // closing the editor leaves the app on the entry it
+                // edited (the details panel and the table selection),
+                // not on a linked entry previewed from its link list
+                if *id != 0 {
+                    self.current_entry = Some(*id);
+                    self.selected.clear();
+                    self.selected.insert(*id);
+                }
                 self.edit_id = 0;
                 self.edit_buf.clear();
             }
@@ -1854,6 +1862,20 @@ impl TellicoApp {
     /// Open the entry editor for an id (0 = new).
     pub fn begin_edit(&mut self, id: crate::data::entry::EntryId) {
         self.edit_id = id;
+        // the edited entry is the CURRENT entry: the details panel
+        // and the table selection follow the editor. Switching to
+        // another entry (a double-click on a link row, the table,
+        // «Изменить запись…») and saving keep the view on the entry
+        // being edited — never on some linked entry that was merely
+        // previewed (single-clicked) from its link list while
+        // editing. The preview clicks still show linked entries in
+        // the panel; the view returns to the edited entry on save,
+        // on close and on every switch.
+        if id != 0 {
+            self.current_entry = Some(id);
+            self.selected.clear();
+            self.selected.insert(id);
+        }
         self.link_sel_row = None;
         self.link_field_add_id = None;
         self.link_edit_field = None;
@@ -2628,7 +2650,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 if let Some(r) = do_remove {
                                     if r < ids.len() {
                                         ids.remove(r);
-                                        self.link_sel_row = None;
+                                        // the selection stays on the
+                                        // row that took the deleted
+                                        // one's place (like the C++
+                                        // list widget): consecutive
+                                        // deletions do not need a
+                                        // re-click
+                                        self.link_sel_row = (!ids
+                                            .is_empty())
+                                            .then_some(r.min(ids.len() - 1));
                                     }
                                 }
                                 if let Some(r) = do_up {

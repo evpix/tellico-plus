@@ -738,6 +738,74 @@ mod tests {
         );
     }
 
+    /// Variation: delete, add AND delete more rows in ONE editor
+    /// session — the saved roster is exactly the buffer, everyone
+    /// syncs to it.
+    #[test]
+    fn delete_add_delete_in_one_session() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        // the buffer: [a,b,c] - b + d - c = [a,d]
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[a, d]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, d]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, d], "D joined the roster");
+        assert_eq!(
+            ids_of(&coll, b, &lf),
+            vec![b, c],
+            "B and C — removed TOGETHER — stay linked (stage-24 rule)"
+        );
+        assert_eq!(
+            ids_of(&coll, c, &lf),
+            vec![b, c],
+            "and gone from the group's own lists"
+        );
+    }
+
+    /// Variation: every row deleted, then the emptied entry starts a
+    /// fresh group with a later add.
+    #[test]
+    fn remove_everything_then_start_fresh() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        // A deletes every row (its own ✓ included) and saves
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[]);
+        apply(&mut coll, a, &old, None);
+        assert!(!has_key(&coll, a, &lf), "A stores no list data");
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c], "B–C keep their group");
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+
+        // later A picks D from the empty list — a fresh group forms
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![])];
+        set_ids(&mut coll, a, &lf, &[d]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![d, a]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![d, a], "D learns the group");
+        assert_eq!(
+            ids_of(&coll, b, &lf),
+            vec![b, c],
+            "the untouched B–C group stays"
+        );
+    }
+
     /// The edited entry that removes EVERY link (or saves only its
     /// own ✓ row) leaves the group: it stores NO list data at all,
     /// and the remaining members keep their group among themselves.
