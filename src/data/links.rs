@@ -22,15 +22,26 @@
 //!   edited arrangement). The roster keeps the user's arrangement
 //!   VERBATIM — moving the own ✓ row down and saving keeps it down.
 //! * DELETING the own ✓ row and saving KEEPS it deleted: the anchor
-//!   stores the remaining rows and links to the group without
-//!   belonging to it (the other members' shared roster simply lacks
-//!   the anchor). The anchor only ever JOINS (appended at the end,
-//!   never at the front) while its list NEVER carried its own row —
-//!   an empty list's first link, or a legacy self-less list whose
-//!   group still references the anchor.
+//!   leaves the group — the remaining members' shared roster simply
+//!   lacks the anchor, and the anchor's own list keeps the remaining
+//!   rows as its personal links. The anchor only ever JOINS
+//!   (appended at the end, never at the front) while its list NEVER
+//!   carried its own row — an empty list's first link, or a legacy
+//!   self-less list whose group still references the anchor.
+//! * A LEFT anchor's list is PERSONAL: no member references it
+//!   anymore, so its edits are stored verbatim and NEVER
+//!   restructure the group it left (removing or adding rows there
+//!   must not rewrite the members' links — the synchronization
+//!   runs only between the entries still linked among themselves).
+//!   A deleted entry never comes back through a later add. The
+//!   left anchor can rejoin any time: pick itself in the editor —
+//!   the ✓ row returns to the buffer (kept open after a save, so a
+//!   leave can be undone right after saving) and the next save
+//!   broadcasts the roster to everyone again.
 //! * When every link is removed, the link field is erased from the
 //!   entry completely — no empty list data is left behind. A lone
-//!   ✓ self row is not a group either.
+//!   ✓ self row is not a group either — the entry is removed from
+//!   the link list on save.
 //! * The edited entry is never added to its own list by picking one:
 //!   the group marker joins the roster on SAVE, not in the editor.
 
@@ -153,8 +164,28 @@ pub fn apply(
             }
             known
         };
+        let cur_verbatim = verbatim(&cur_raw);
+        // A LEFT anchor — its own ✓ row was deleted earlier (the old
+        // list no longer carries it) and no member's list
+        // references it anymore — keeps a PERSONAL bookmark list:
+        // the buffer is stored VERBATIM and the members' group is
+        // NOT restructured (removing or adding rows in a left
+        // anchor's list must not rewrite the group it left — the
+        // sync runs only between the entries that are still linked
+        // among themselves). The left anchor can always come back:
+        // pick itself in the editor — the row returns to the
+        // buffer and the next save broadcasts the roster to
+        // everyone again.
+        if !cur_verbatim.is_empty()
+            && !cur_verbatim.contains(&id)
+            && !old_verbatim.contains(&id)
+            && !anchor_known
+        {
+            store_list(coll, id, field, &cur_verbatim);
+            continue;
+        }
         let g_new = {
-            let mut g = verbatim(&cur_raw);
+            let mut g = cur_verbatim;
             if !g.contains(&id) && !old_verbatim.contains(&id) && anchor_known {
                 g.push(id);
             }
@@ -547,6 +578,163 @@ mod tests {
         assert!(
             ids_of(&coll, b, &lf).is_empty(),
             "B alone is no group — no list data"
+        );
+    }
+
+    /// R1: removing an entry from the list removes it from
+    /// EVERYONE's list — the staying members get the roster without
+    /// it and the removed entry loses the group completely.
+    #[test]
+    fn removed_entry_is_gone_from_everyone() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[a, c]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c], "A's list lacks B");
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c], "C's list lacks B too");
+        assert!(
+            ids_of(&coll, b, &lf).is_empty(),
+            "the removed B has no list data at all"
+        );
+    }
+
+    /// R3: an entry deleted from the list NEVER comes back through a
+    /// later add — neither in the same session nor after saving and
+    /// editing again.
+    #[test]
+    fn deleted_member_stays_out_on_later_adds() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        // A removes B and saves
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[a, c]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c]);
+
+        // ... then adds D: B must not come back anywhere
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, c])];
+        set_ids(&mut coll, a, &lf, &[a, c, d]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(
+            ids_of(&coll, a, &lf),
+            vec![a, c, d],
+            "B stays out of A's list"
+        );
+        assert!(!ids_of(&coll, a, &lf).contains(&b));
+        assert_eq!(
+            ids_of(&coll, c, &lf),
+            vec![a, c, d],
+            "C holds the new roster without B"
+        );
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, c, d]);
+        assert!(
+            ids_of(&coll, b, &lf).is_empty(),
+            "B never comes back on its own"
+        );
+    }
+
+    /// R4/R5: a LEFT anchor (its own ✓ row deleted, no member
+    /// references it) keeps a PERSONAL list — its edits never
+    /// restructure the group it left; the shared link list lives on
+    /// only among the still-linked entries. It can rejoin any time
+    /// by picking itself: the next save syncs everyone again.
+    #[test]
+    fn left_anchor_list_is_personal() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        // A deletes its own ✓ row and saves: A left, B–C stay a group
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[b, c]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![b, c]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+
+        // A (editor closed, later session) removes B from ITS list:
+        // the B–C group must stay untouched
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c])];
+        set_ids(&mut coll, a, &lf, &[c]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c], "A's personal list");
+        assert_eq!(
+            ids_of(&coll, b, &lf),
+            vec![b, c],
+            "the group A left is NOT restructured by A's edit"
+        );
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+
+        // A adds D — still personal: D is not pulled into anything
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![c])];
+        set_ids(&mut coll, a, &lf, &[c, d]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c, d]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c], "group intact");
+        assert!(
+            ids_of(&coll, d, &lf).is_empty(),
+            "D gains no back-reference from a personal list"
+        );
+
+        // A rejoins by picking itself: the roster syncs everyone again
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![c, d])];
+        set_ids(&mut coll, a, &lf, &[c, d, a]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c, d, a]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![c, d, a]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![c, d, a]);
+        assert!(
+            ids_of(&coll, b, &lf).is_empty(),
+            "C left the B–C group for A's roster, so B alone is no group"
+        );
+    }
+
+    /// R2: a single link onto itself removes the entry from the
+    /// link list on save (the lone ✓ row is no group) — the entry
+    /// itself stores no list data at all.
+    #[test]
+    fn lone_self_row_is_removed_on_save() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b] {
+            set_ids(&mut coll, x, &lf, &[a, b]);
+        }
+        // B's editor keeps only its own ✓ row
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(b, lf.clone(), vec![a, b])];
+        set_ids(&mut coll, b, &lf, &[b]);
+        apply(&mut coll, b, &old, None);
+        assert!(
+            !has_key(&coll, b, &lf),
+            "the lone self row leaves NO list data"
+        );
+        assert!(
+            ids_of(&coll, a, &lf).is_empty(),
+            "the group dissolved — A has no list either"
         );
     }
 
