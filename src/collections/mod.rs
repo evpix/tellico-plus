@@ -24,6 +24,65 @@ fn title_field() -> Field {
     t
 }
 
+/// Generate an internal field NAME from the one «Название» title the
+/// user typed in the «Добавить поле» window: Cyrillic is
+/// transliterated to latin, everything is lowercased, spaces and
+/// punctuation become `_`, neighbouring `_` collapse. The collection
+/// makes the result unique (a trailing counter is appended while the
+/// name is already taken) and an empty title falls back to "field".
+pub fn slug_from_title(title: &str, c: &crate::data::collection::Collection) -> String {
+    const MAP: &[(char, &str)] = &[
+        ('а', "a"), ('б', "b"), ('в', "v"), ('г', "g"), ('д', "d"), ('е', "e"),
+        ('ё', "yo"), ('ж', "zh"), ('з', "z"), ('и', "i"), ('й', "y"), ('к', "k"),
+        ('л', "l"), ('м', "m"), ('н', "n"), ('о', "o"), ('п', "p"), ('р', "r"),
+        ('с', "s"), ('т', "t"), ('у', "u"), ('ф', "f"), ('х', "kh"), ('ц', "ts"),
+        ('ч', "ch"), ('ш', "sh"), ('щ', "sch"), ('ъ', ""), ('ы', "y"), ('ь', ""),
+        ('э', "e"), ('ю', "yu"), ('я', "ya"),
+    ];
+    let mut slug = String::new();
+    let mut prev_underscore = false;
+    for ch in title.chars() {
+        let lower = ch.to_lowercase().next().unwrap_or(ch);
+        let mapped = if let Some((_, repl)) = MAP.iter().find(|(c, _)| *c == lower) {
+            (*repl).to_string()
+        } else if lower.is_ascii_alphanumeric() {
+            lower.to_string()
+        } else {
+            "_".to_string()
+        };
+        for mch in mapped.chars() {
+            if mch == '_' {
+                if !prev_underscore && !slug.is_empty() {
+                    slug.push('_');
+                    prev_underscore = true;
+                }
+            } else {
+                slug.push(mch);
+                prev_underscore = false;
+            }
+        }
+    }
+    // trim a trailing underscore
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug = "field".into();
+    }
+    // unique within the collection
+    if c.field_by_name(&slug).is_none() {
+        return slug;
+    }
+    let mut n = 2;
+    loop {
+        let candidate = format!("{}{}", slug, n);
+        if c.field_by_name(&candidate).is_none() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 /// The personal-group fields (cdate/mdate/owner) every collection has
 /// (like Collection::addDefaultFields).
 fn default_fields(c: &mut Collection) {
@@ -1084,4 +1143,40 @@ fn boardgame_fields(c: &mut Collection) {
     c.add_field(choice("rating", "Rating", &["1", "2", "3", "4", "5"]));
     c.add_field(ft("cover", "Cover", FieldType::Image));
     default_fields(c);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The internal field name is generated from the one «Название»
+    /// input: transliterated, lowercased, `_` for spaces, unique in
+    /// the collection.
+    #[test]
+    fn slug_from_title_generates_unique_names() {
+        let mut c = crate::data::collection::Collection::new(
+            crate::data::collection::CollectionType::Book,
+        );
+        add_default_fields(&mut c);
+
+        // Cyrillic transliterates, spaces collapse to one _
+        assert_eq!(slug_from_title("Моё поле", &c), "moyo_pole");
+        // latin titles lower-case, punctuation → _
+        assert_eq!(slug_from_title("My Field #2", &c), "my_field_2");
+        // empty input falls back, and repeated creates stay unique
+        assert_eq!(slug_from_title("", &c), "field");
+        assert_eq!(slug_from_title("Год издания", &c), "god_izdaniya");
+        // a slug that collides with an EXISTING field gets a counter:
+        // "title" already exists in the book template
+        assert_eq!(slug_from_title("Title", &c), "title2");
+        // ... and stays unique when created again
+        let mut c2 = crate::data::collection::Collection::new(
+            crate::data::collection::CollectionType::Book,
+        );
+        add_default_fields(&mut c2);
+        let mut f = crate::data::field::Field::new("title2", "Title 2");
+        f.field_type = crate::data::field::FieldType::Line;
+        c2.add_field(f);
+        assert_eq!(slug_from_title("Title", &c2), "title3");
+    }
 }

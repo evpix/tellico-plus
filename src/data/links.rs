@@ -20,9 +20,14 @@
 //! * Adding an entry APPENDS it at the end of the shared roster (the
 //!   editor appends the picked entry; the back-references follow the
 //!   edited arrangement). The roster keeps the user's arrangement
-//!   VERBATIM — moving the own ✓ row down and saving keeps it down;
-//!   the anchor only ever JOINS at the end (a legacy self-less list
-//!   gets it appended, never inserted at the front).
+//!   VERBATIM — moving the own ✓ row down and saving keeps it down.
+//! * DELETING the own ✓ row and saving KEEPS it deleted: the anchor
+//!   stores the remaining rows and links to the group without
+//!   belonging to it (the other members' shared roster simply lacks
+//!   the anchor). The anchor only ever JOINS (appended at the end,
+//!   never at the front) while its list NEVER carried its own row —
+//!   an empty list's first link, or a legacy self-less list whose
+//!   group still references the anchor.
 //! * When every link is removed, the link field is erased from the
 //!   entry completely — no empty list data is left behind. A lone
 //!   ✓ self row is not a group either.
@@ -117,24 +122,53 @@ pub fn apply(
             .map(|(_, _, v)| v.clone())
             .unwrap_or_default();
         // the roster: the user's arrangement VERBATIM (deduplicated,
-        // each id at its first position). The anchor's own row stays
-        // exactly where the user put it; a legacy list that lacks it
-        // gets it APPENDED at the end — never inserted at the front
-        // (id 0 is the new-entry sentinel — never a member)
-        let roster = |raw: &[i64]| -> Vec<i64> {
+        // each id at its first position; id 0 is the new-entry
+        // sentinel — never a member)
+        let verbatim = |raw: &[i64]| -> Vec<i64> {
             let mut g: Vec<i64> = Vec::new();
             for x in raw {
                 if *x > 0 && !g.contains(x) {
                     g.push(*x);
                 }
             }
+            g
+        };
+        let old_verbatim = verbatim(&old_raw);
+        // The anchor's own ✓ row can be DELETED: when the old list
+        // carried it and the new one does not, the user removed it —
+        // the deletion sticks and the anchor stays OUT of the group
+        // (its own list keeps the remaining rows it still links
+        // to). The anchor only JOINS — appended at the END, like
+        // every added entry, never at the front — while its list
+        // NEVER carried its own row: an empty list's first link, or
+        // a legacy self-less list whose group still knows the
+        // anchor through a stored back-reference.
+        let anchor_known = old_verbatim.is_empty() || {
+            let mut known = false;
+            for &m in &old_verbatim {
+                if m != id && list_of(coll, m, field).contains(&id) {
+                    known = true;
+                    break;
+                }
+            }
+            known
+        };
+        let g_new = {
+            let mut g = verbatim(&cur_raw);
+            if !g.contains(&id) && !old_verbatim.contains(&id) && anchor_known {
+                g.push(id);
+            }
+            g
+        };
+        // the OLD group always counts the anchor: its old list named
+        // the group it belonged to (a legacy self-less list too)
+        let g_old = {
+            let mut g = old_verbatim.clone();
             if !g.contains(&id) {
                 g.push(id);
             }
             g
         };
-        let g_new = roster(&cur_raw);
-        let g_old = roster(&old_raw);
         // every direct member of the old or the new group
         let mut members: Vec<i64> = Vec::new();
         for m in g_old.iter().chain(g_new.iter()) {
@@ -146,9 +180,11 @@ pub fn apply(
         let mut finals: Vec<(EntryId, Vec<i64>)> = Vec::new();
         // (x, m): x loses the stale back-reference to m
         let mut ghosts: Vec<(EntryId, i64)> = Vec::new();
-        // the edited entry stores the shared roster — a self-only
-        // roster is NO group: nothing is stored at all
-        finals.push((id, if g_new.len() > 1 { g_new.clone() } else { vec![] }));
+        // the edited entry stores the roster VERBATIM — including
+        // when its own ✓ row was deleted (it then links to the group
+        // without belonging to it). A lone self row is no group and
+        // is cleaned at store time below.
+        finals.push((id, g_new.clone()));
         for &m in &members {
             let lm = list_of(coll, m, field);
             if g_new.contains(&m) {
@@ -164,10 +200,17 @@ pub fn apply(
             } else {
                 // a removed member keeps its own row and every link
                 // that is NOT part of the new group (removed entries
-                // stay linked among themselves)
+                // stay linked among themselves). When the ANCHOR
+                // itself left (its ✓ row deleted), the anchor is not
+                // part of the new group either — the others drop it
+                // from their lists
                 let keep: Vec<i64> = lm
                     .into_iter()
-                    .filter(|x| *x == m || !g_new.contains(x))
+                    .filter(|x| {
+                        *x == m
+                            || (!g_new.contains(x)
+                                && (g_new.contains(&id) || *x != id))
+                    })
                     .collect();
                 finals.push((m, keep));
             }
@@ -407,18 +450,104 @@ mod tests {
         for x in [a, b, c, d] {
             set_ids(&mut coll, x, &lf, &[a, b, c, d]);
         }
-        // A keeps only D: B and C are out but keep each other
+        // A keeps only D (its own ✓ row deleted from the buffer —
+        // the deletion sticks): B and C are out but keep each other
         let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c, d])];
         set_ids(&mut coll, a, &lf, &[d]);
         apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![d, a]);
-        assert_eq!(ids_of(&coll, d, &lf), vec![d, a]);
+        assert_eq!(
+            ids_of(&coll, a, &lf),
+            vec![d],
+            "A links to D; its deleted own row does NOT come back"
+        );
+        assert!(
+            ids_of(&coll, d, &lf).is_empty(),
+            "D alone is no group — no list data"
+        );
         assert_eq!(
             ids_of(&coll, b, &lf),
             vec![b, c],
             "B and C, removed together, stay linked"
         );
         assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+    }
+
+    /// Deleting the own ✓ row from the list and saving KEEPS it
+    /// deleted: the anchor links to the remaining rows without
+    /// belonging to the group, the other members' shared roster
+    /// simply lacks the anchor — and a LATER save of the unchanged
+    /// arrangement does not bring the row back either.
+    #[test]
+    fn self_row_deletion_sticks() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        // a group of three
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        // the user deletes the ✓ row of A itself and saves
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[b, c]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(
+            ids_of(&coll, a, &lf),
+            vec![b, c],
+            "the deleted own row does NOT come back"
+        );
+        assert_eq!(
+            ids_of(&coll, b, &lf),
+            vec![b, c],
+            "the group keeps the shared roster without A"
+        );
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+
+        // a later save of the same arrangement keeps it (A stays out)
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c])];
+        set_ids(&mut coll, a, &lf, &[b, c]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(
+            ids_of(&coll, a, &lf),
+            vec![b, c],
+            "still out — the row never resurfaces"
+        );
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+
+        // A can REJOIN by picking itself again — the row returns at
+        // the END, like every added entry
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![b, c])];
+        set_ids(&mut coll, a, &lf, &[b, c, a]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![b, c, a]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c, a]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c, a]);
+    }
+
+    /// Deleting the own ✓ row from a PAIR: the anchor keeps pointing
+    /// at the remaining entry (its list keeps the row), and the lone
+    /// remaining entry has no group.
+    #[test]
+    fn self_row_deletion_from_a_pair() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b] {
+            set_ids(&mut coll, x, &lf, &[a, b]);
+        }
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b])];
+        set_ids(&mut coll, a, &lf, &[b]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![b], "A still links to B");
+        assert!(
+            ids_of(&coll, b, &lf).is_empty(),
+            "B alone is no group — no list data"
+        );
     }
 
     /// The edited entry that removes EVERY link (or saves only its
@@ -519,12 +648,13 @@ mod tests {
         assert_eq!(field_of(&coll, b, "title"), "B");
         assert_eq!(field_of(&coll, c, "title"), "C");
 
-        // REMOVE: A drops B — B keeps its own data, its list is gone
+        // REMOVE: A drops B and its own ✓ row — A keeps pointing at
+        // C, C alone is no group, B keeps its own data
         let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
         set_ids(&mut coll, a, &lf, &[c]);
         apply(&mut coll, a, &old, None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![c, a]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![c, a]);
+        assert_eq!(ids_of(&coll, a, &lf), vec![c]);
+        assert!(ids_of(&coll, c, &lf).is_empty());
         assert!(ids_of(&coll, b, &lf).is_empty());
         assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
         assert_eq!(field_of(&coll, b, "cr_year"), "2001");

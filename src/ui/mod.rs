@@ -164,18 +164,56 @@ impl TellicoApp {
     pub fn open_dialog(&mut self, d: Dialog) {
         // switching away from a dirty editor asks about unsaved changes
         let cur = self.dialog_z.last().cloned();
-        if let Some(cur) = cur {
-            if cur != d && self.dialog_is_dirty(&cur) {
-                self.warn_close = Some(cur);
+        if let Some(ref cur) = cur {
+            if *cur != d && self.dialog_is_dirty(cur) {
+                self.warn_close = Some(cur.clone());
                 self.warn_open_after = Some(d);
                 return;
             }
         }
+        if let Dialog::EditEntry(new_id) = d {
+            // the entry editor is a SINGLE window over one shared
+            // edit buffer: opening another entry's editor (a
+            // double-click on a link row) must REPLACE any other
+            // open EditEntry window. Two editor windows used to share
+            // the one buffer — the old window then rendered the NEW
+            // entry's values and «Сохранить запись» wrote them into
+            // the OLD id, making both entries identical.
+            let other = self
+                .dialog_z
+                .iter()
+                .cloned()
+                .find(|x| matches!(x, Dialog::EditEntry(_) if *x != d))
+                .or_else(|| {
+                    // re-opening the editor of the entry being
+                    // edited (double-click on the own ✓ row) must not
+                    // re-read the buffer and lose unsaved edits
+                    if self.dialog_z.contains(&d) {
+                        None
+                    } else {
+                        cur.clone().filter(|c| matches!(c, Dialog::EditEntry(_)))
+                    }
+                });
+            if let Some(Dialog::EditEntry(old_id)) = other {
+                if self.entry_editor_dirty_id(old_id) {
+                    // a dirty editor buried under other windows asks
+                    // about unsaved changes before the switch
+                    self.warn_close = Some(Dialog::EditEntry(old_id));
+                    self.warn_open_after = Some(d);
+                    return;
+                }
+            }
+            // close every OTHER entry editor window
+            self.dialog_z
+                .retain(|x| !matches!(x, Dialog::EditEntry(_)) || *x == d);
+            // a fresh editor re-reads the entry; an already-open one
+            // (focus) keeps its buffer
+            if !self.dialog_z.contains(&d) {
+                self.begin_edit(new_id);
+            }
+        }
         if let Dialog::Fields = d {
             self.take_fields_snapshot();
-        }
-        if let Dialog::EditEntry(id) = d {
-            self.begin_edit(id);
         }
         // replace an existing slot (re-open = focus) or push on top
         self.dialog_z.retain(|x| *x != d);
@@ -632,12 +670,14 @@ impl TellicoApp {
 
     fn menu_collection(&mut self, ui: &mut egui::Ui) {
         if ui.button(t("Новая запись…")).clicked() {
-            self.begin_edit(0);
+            // through open_dialog: the single editor window is
+            // replaced and a dirty editor asks about unsaved changes
+            self.open_dialog(Dialog::EditEntry(0));
             ui.close();
         }
         if ui.button(t("Изменить запись…")).clicked() {
             if let Some(id) = self.current_entry {
-                self.begin_edit(id);
+                self.open_dialog(Dialog::EditEntry(id));
             }
             ui.close();
         }
@@ -937,7 +977,7 @@ impl TellicoApp {
             self.open_dialog(Dialog::Print);
         }
         if act_add_entry {
-            self.begin_edit(0);
+            self.open_dialog(Dialog::EditEntry(0));
         }
         if act_fields {
             self.field_editor = self
@@ -1625,7 +1665,9 @@ impl TellicoApp {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button(t("Изменить…")).clicked() {
-                    self.begin_edit(id);
+                    // through open_dialog: replaces the single editor
+                    // window (a dirty one asks about unsaved changes)
+                    self.open_dialog(Dialog::EditEntry(id));
                 }
                 if ui.button(t("Выдать…")).clicked() {
                     self.open_dialog(Dialog::LendEntry(id));
@@ -1841,41 +1883,10 @@ impl TellicoApp {
                 None => Vec::new(),
             }
         };
-        // for Link fields make sure the entry itself is in its own
-        // buffer at the ANCHOR (first) position: a link group stores
-        // ONE shared list with EVERY member in it (its own ✓ row
-        // included) — legacy lists written by the stage-21 build
-        // lack the anchor's row and get it re-added here, so saving
-        // keeps the anchor in its group instead of leaving it
-        if id != 0 {
-            for f in &self.doc.collection.fields {
-                let fb = f.borrow();
-                if fb.field_type == crate::data::field::FieldType::Link {
-                    if let Some((_, v)) =
-                        self.edit_buf.iter_mut().find(|(n, _)| *n == fb.name)
-                    {
-                        let mut ids: Vec<i64> = v
-                            .split(';')
-                            .filter_map(|p| p.trim().parse::<i64>().ok())
-                            .collect();
-                        // legacy self-less list: the anchor joins at
-                        // the END — every entry added to the list is
-                        // added at the end, and the stored order of
-                        // everything else is kept VERBATIM; the user
-                        // can move the own row up and the arrangement
-                        // then persists across saves
-                        if !ids.is_empty() && !ids.contains(&id) {
-                            ids.push(id);
-                            *v = ids
-                                .iter()
-                                .map(|i| i.to_string())
-                                .collect::<Vec<_>>()
-                                .join("; ");
-                        }
-                    }
-                }
-            }
-        }
+        // The editor shows the stored link list VERBATIM — the
+        // anchor's own ✓ row appears exactly when the stored list
+        // carries it (deleting it and saving keeps it deleted; the
+        // anchor joins a group only through the link sync on save).
         // snapshot for the unsaved-changes check
         self.edit_snapshot = self.edit_buf.clone();
         // make sure the window manager knows about this editor
@@ -2382,17 +2393,16 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             }
                             FieldType::Rating => {
                                 // interactive half-star picker: click a
-                                // star half to rate 0.5 … 5
-                                star_rating(ui, &mut self.edit_buf[idx].1);
+                                // star half to rate 0.5 … 5. The rating
+                                // number and the reset button sit in ONE
+                                // ROW right after the last star; the
+                                // number uses the normal field text size
+                                // (the same as the «Оценка» field text)
                                 ui.horizontal(|ui| {
-                                    // the rating number under the stars is
-                                    // LARGE (clearly bigger than the form
-                                    // text) so the set value is easy to read
+                                    star_rating(ui, &mut self.edit_buf[idx].1);
                                     ui.label(
                                         egui::RichText::new(&self.edit_buf[idx].1)
-                                            .color(crate::breeze::TEXT_DIM)
-                                            .size(26.0)
-                                            .strong(),
+                                            .color(crate::breeze::TEXT_DIM),
                                     );
                                     if ui
                                         .small_button(t("Сбросить"))
@@ -3247,7 +3257,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             ));
         }
         let buf = self.new_field_name.clone().unwrap();
-        let (mut name, mut title, mut ftype, mut category, mut allowed, mut default_v) = buf;
+        let (name, mut title, mut ftype, mut category, mut allowed, mut default_v) = buf;
         // a CHILD window of Поля коллекции: it opens NEAR the
         // parent, drags freely anywhere, and stays ABOVE the parent
         // the whole time (Order::Foreground) — clicking the parent
@@ -3277,11 +3287,21 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             .min_size(egui::vec2(380.0, 300.0))
             .show(ctx, |ui| {
                 egui::Grid::new("add-field").striped(true).show(ui, |ui| {
-                    ui.label(t("Название (имя поля):"));
-                    ui.text_edit_singleline(&mut name);
-                    ui.end_row();
-                    ui.label(t("Заголовок:"));
-                    ui.text_edit_singleline(&mut title);
+                    // ONE «Название» field (the displayed title); the
+                    // internal field name is generated from it
+                    ui.label(t("Название:"));
+                    ui.vertical(|ui| {
+                        ui.text_edit_singleline(&mut title);
+                        let derived = crate::collections::slug_from_title(
+                            title.trim(),
+                            &self.doc.collection,
+                        );
+                        ui.label(
+                            egui::RichText::new(tf("имя поля: {}", &[&derived]))
+                                .color(crate::breeze::TEXT_DIM)
+                                .small(),
+                        );
+                    });
                     ui.end_row();
                     ui.label(t("Тип:"));
                     let types: [(&str, i64); 11] = [
@@ -3337,16 +3357,14 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             self.open_dialog(Dialog::Fields);
         }
         if do_create {
-            let name = name.trim().to_string();
-            if name.is_empty() {
-                self.status = "Field name can't be empty.".into();
-            } else if self.doc.collection.field_by_name(&name).is_some() {
-                self.status = format!("A field named '{}' already exists.", name);
+            let title = title.trim().to_string();
+            // the internal name is GENERATED from the one «Название»
+            // input (transliterated, lowercased, made unique)
+            let name = crate::collections::slug_from_title(&title, &self.doc.collection);
+            if title.is_empty() {
+                self.status = t("Название поля не может быть пустым.").into();
             } else {
-                let mut f = crate::data::field::Field::new(
-                    &name,
-                    if title.trim().is_empty() { &name } else { title.trim() },
-                );
+                let mut f = crate::data::field::Field::new(&name, &title);
                 f.category = if category.trim().is_empty() {
                     "General".into()
                 } else {
@@ -3364,7 +3382,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 }
                 self.doc.collection.add_field(f);
                 self.doc.dirty = true;
-                self.status = tf("Добавлено поле «{}».", &[&name]);
+                self.status = tf("Добавлено поле «{}».", &[&title]);
                 self.new_field_name = None;
                 // close THIS window, then return to Поля коллекции
                 self.close_dialog_now(&Dialog::AddField);
