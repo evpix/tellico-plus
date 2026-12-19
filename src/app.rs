@@ -282,26 +282,21 @@ impl TellicoApp {
         app
     }
 
-    /// Snapshot the entry's link values before editing (LinkSync needs
-    /// the pre-edit state to compute the delta).
+    /// Snapshot the entry's link values before editing (kept for the
+    /// LinkSync API; этап 32: the group registry IS the pre-edit
+    /// state — apply no longer reads the snapshot).
     pub fn snapshot_links(&mut self, id: EntryId) {
         self.last_link_snapshot.clear();
         if id == 0 {
             return;
         }
-        if let Some(e) = self
-            .doc
-            .collection
-            .entries
-            .iter()
-            .find(|e| e.borrow().id == id)
-        {
-            for f in &self.doc.collection.fields {
-                if f.borrow().field_type == crate::data::field::FieldType::Link {
-                    let name = f.borrow().name.clone();
-                    let ids = e.borrow().link_ids(&name);
-                    self.last_link_snapshot.push((id, name, ids));
-                }
+        for f in &self.doc.collection.fields {
+            if f.borrow().field_type == crate::data::field::FieldType::Link {
+                let name = f.borrow().name.clone();
+                // the resolved member list (through the invisible
+                // group) — the raw «gN» reference is not a list
+                let ids = crate::data::links::member_ids(&self.doc.collection, id, &name);
+                self.last_link_snapshot.push((id, name, ids));
             }
         }
     }
@@ -435,6 +430,11 @@ impl TellicoApp {
         coll.macros = self.doc.collection.macros.clone();
         coll.borrowers = self.doc.collection.borrowers.clone();
         coll.filters = self.doc.collection.filters.clone();
+        // the invisible link groups (этап 32) belong to the snapshot
+        // as a whole: undo/redo restores them together with the
+        // entries' references
+        coll.link_groups = self.doc.collection.link_groups.clone();
+        coll.next_link_group_id = self.doc.collection.next_link_group_id;
         coll
     }
 
@@ -735,37 +735,10 @@ impl TellicoApp {
         let n = self.selected.len();
         let ids: Vec<EntryId> = self.selected.iter().copied().collect();
         for id in ids {
-            // remove back-references to this entry in link fields
-            // (C++ removeentries + LinkSync)
-            for f in &self.doc.collection.fields {
-                if f.borrow().field_type == crate::data::field::FieldType::Link {
-                    let fname = f.borrow().name.clone();
-                    let holders: Vec<EntryId> = self
-                        .doc
-                        .collection
-                        .entries
-                        .iter()
-                        .filter(|e| e.borrow().link_ids(&fname).contains(&id))
-                        .map(|e| e.borrow().id)
-                        .collect();
-                    for h in holders {
-                        if h == id {
-                            continue;
-                        }
-                        if let Some(e) = self
-                            .doc
-                            .collection
-                            .entries
-                            .iter()
-                            .find(|e| e.borrow().id == h)
-                        {
-                            let mut back = e.borrow().link_ids(&fname);
-                            back.retain(|b| *b != id);
-                            e.borrow_mut().set_link_ids(&fname, &back);
-                        }
-                    }
-                }
-            }
+            // the entry leaves its invisible link groups (этап 32):
+            // the groups keep the remaining members and they load
+            // the updated list; fewer than two — the group zeroes
+            crate::data::links::entry_removed(&mut self.doc.collection, id);
             self.doc.collection.remove_entry(id);
             // also remove loans of that entry
             for b in &mut self.doc.collection.borrowers {

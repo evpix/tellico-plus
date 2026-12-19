@@ -37,7 +37,13 @@ pub fn export_csv(doc: &Document, path: &std::path::Path) -> Result<usize, Strin
             .iter()
             .map(|f| {
                 let fb = f.borrow();
-                e.borrow().field(&fb.name)
+                // a link field holds the «gN» group reference —
+                // export the resolved member list instead (этап 32)
+                if fb.field_type == crate::data::field::FieldType::Link {
+                    crate::data::links::export_value(&doc.collection, e.borrow().id, &fb.name)
+                } else {
+                    e.borrow().field(&fb.name)
+                }
             })
             .collect();
         let line = vals.iter().map(|v| csv_escape(v)).collect::<Vec<_>>().join(",");

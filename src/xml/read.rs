@@ -46,6 +46,8 @@ struct State {
     entry_field_name: String,
     /// id attribute of a link field element (authoritative, C++ 69ccad2)
     link_attr_id: String,
+    /// the invisible link group being read (этап 32): (id, field)
+    cur_group: Option<(i64, String)>,
     date_year: String,
     date_month: String,
     date_day: String,
@@ -68,6 +70,7 @@ impl State {
             prop_name: String::new(),
             entry_field_name: String::new(),
             link_attr_id: String::new(),
+            cur_group: None,
             date_year: String::new(),
             date_month: String::new(),
             date_day: String::new(),
@@ -180,6 +183,20 @@ impl State {
             "image" => {
                 self.img_attrs = Some(attrs.clone());
             }
+            // an invisible link group (этап 32): the member list of a
+            // link list, stored separately from the entries
+            "group" => {
+                if self.cur_entry.is_none() {
+                    let gid = attrs
+                        .get("id")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or(0);
+                    let field = attrs.get("field").cloned().unwrap_or_default();
+                    if gid > 0 && !field.is_empty() {
+                        self.cur_group = Some((gid, field));
+                    }
+                }
+            }
             _ => {
                 // A field-value element inside an entry: <title>…</title>
                 // or a multi-value container like <authors><author>…</author></authors>.
@@ -199,6 +216,31 @@ impl State {
     fn end(&mut self, name: &str) {
         self.stack.pop();
         match name {
+            // the invisible link group's member list: space-separated
+            // entry ids (этап 32)
+            "group" => {
+                if let Some((gid, field)) = self.cur_group.take() {
+                    let members: Vec<i64> = self
+                        .text
+                        .split_whitespace()
+                        .filter_map(|p| p.parse::<i64>().ok())
+                        .filter(|id| *id > 0)
+                        .collect();
+                    if let Some(c) = self.coll.as_mut() {
+                        if members.len() >= 2 {
+                            c.link_groups.push(crate::data::links::LinkGroup {
+                                id: gid,
+                                field,
+                                members,
+                            });
+                            if gid >= c.next_link_group_id {
+                                c.next_link_group_id = gid + 1;
+                            }
+                        }
+                    }
+                }
+                self.text.clear();
+            }
             "prop" => {
                 if let Some(f) = self.cur_field.as_mut() {
                     if !self.prop_name.is_empty() {
@@ -425,7 +467,12 @@ pub fn read_document(xml: &str) -> Result<(Collection, ImageStore), String> {
     if st.coll.is_none() {
         return Err("no <collection> element found".to_string());
     }
-    Ok((st.coll.unwrap(), st.images))
+    let mut coll = st.coll.unwrap();
+    // a file from before этап 32 holds bare id lists in the entries
+    // (записи ссылались друг на друга) — convert them into invisible
+    // link groups; a file saved with <linkGroups> is already there
+    crate::data::links::normalize(&mut coll);
+    Ok((coll, st.images))
 }
 
 #[cfg(test)]

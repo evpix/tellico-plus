@@ -78,6 +78,29 @@ pub fn write_document(doc: &crate::data::document::Document) -> Result<String, S
     }
     let _ = writeln!(w, "  </fields>");
 
+    // the invisible link groups (этап 32): the single source of
+    // truth of every link list, stored separately from the entries;
+    // a member entry holds only the «gN» reference in its field
+    if !coll.link_groups.is_empty() {
+        let _ = writeln!(w, "  <linkGroups>");
+        for g in &coll.link_groups {
+            let members = g
+                .members
+                .iter()
+                .map(|m| m.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = writeln!(
+                w,
+                r#"   <group id="{}" field="{}">{}</group>"#,
+                g.id,
+                attr(&g.field),
+                members
+            );
+        }
+        let _ = writeln!(w, "  </linkGroups>");
+    }
+
     // bibtex preamble / macros (bibliography collections)
     if !coll.bibtex_preamble.is_empty() {
         let _ = writeln!(
@@ -210,6 +233,28 @@ fn write_entry(w: &mut String, e: &Entry, coll: &Collection) {
                 if value.is_empty() {
                     continue;
                 }
+                // a member of an invisible link group (этап 32)
+                // stores the «gN» group reference — export it as is;
+                // the group's member list lives in <linkGroups>
+                if let Some(gid) = value.strip_prefix('g') {
+                    if gid.parse::<i64>().is_ok() {
+                        let title = coll
+                            .entries
+                            .iter()
+                            .find(|x| x.borrow().id == e.id)
+                            .map(|x| x.borrow().field("title"))
+                            .unwrap_or_default();
+                        let _ = writeln!(
+                            w,
+                            r#"   <{} id="{}">{}</{}>"#,
+                            fb.name,
+                            attr(&value),
+                            esc(&title),
+                            fb.name
+                        );
+                        continue;
+                    }
+                }
                 for id_str in value.split(';') {
                     let id_str = id_str.trim();
                     if id_str.is_empty() {
@@ -332,5 +377,64 @@ mod tests {
         let (coll, _) = crate::xml::read::read_document(&xml).unwrap();
         let e = coll.entries.first().unwrap().borrow();
         assert_eq!(e.field("related"), "2");
+    }
+
+    /// Этап 32: the invisible link groups are saved as a separate
+    /// <linkGroups> element and the member entries hold only the
+    /// «gN» references — the round-trip restores the identical group.
+    #[test]
+    fn link_groups_roundtrip() {
+        let mut doc = Document::new(CollectionType::Base);
+        let mut lf = crate::data::field::Field::new("related", "Related");
+        lf.field_type = FieldType::Link;
+        doc.collection.add_field(lf);
+        for title in ["First Entry", "Second Entry", "Third Entry"] {
+            let id = doc.collection.next_entry_id();
+            let mut e = Entry::new(id);
+            e.set_field("title", title, true);
+            doc.collection.add_entry(e);
+        }
+        // a group of three (a real save path: the first link)
+        doc.collection.link_groups.push(crate::data::links::LinkGroup {
+            id: 7,
+            field: "related".to_string(),
+            members: vec![1, 2, 3],
+        });
+        doc.collection.next_link_group_id = 8;
+        for id in [1, 2, 3] {
+            if let Some(e) = doc.collection.entries.iter().find(|e| e.borrow().id == id) {
+                e.borrow_mut().set_field("related", "g7", true);
+            }
+        }
+        let xml = write_document(&doc).unwrap();
+        assert!(
+            xml.contains(r#"<group id="7" field="related">1 2 3</group>"#),
+            "the group's member list is a separate element: {xml}"
+        );
+        assert!(
+            xml.contains(r#"<related id="g7">"#),
+            "the member holds the group reference: {xml}"
+        );
+        // round-trip: the identical group + references back
+        let (coll, _) = crate::xml::read::read_document(&xml).unwrap();
+        assert_eq!(coll.link_groups.len(), 1);
+        assert_eq!(coll.link_groups[0].id, 7);
+        assert_eq!(coll.link_groups[0].field, "related");
+        assert_eq!(coll.link_groups[0].members, vec![1, 2, 3]);
+        assert_eq!(coll.next_link_group_id, 8, "the next group id continues");
+        for id in 1..=3 {
+            let e = coll
+                .entries
+                .iter()
+                .find(|e| e.borrow().id == id)
+                .unwrap()
+                .borrow();
+            assert_eq!(e.field("related"), "g7");
+            assert_eq!(
+                crate::data::links::member_ids(&coll, id, "related"),
+                vec![1, 2, 3],
+                "every member displays the group's list"
+            );
+        }
     }
 }
