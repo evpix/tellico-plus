@@ -806,6 +806,156 @@ mod tests {
         );
     }
 
+    /// Этап 30, спека: запись, удалённая из списка связей, после
+    /// сохранения НЕ ВИДИТ другие связи группы — она не входит в
+    /// список связей (средний ряд в группе из четырёх).
+    #[test]
+    fn spec_removed_entry_sees_no_group_links() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c, d] {
+            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+        }
+        // the edited entry removes C: [a,b,d]
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c, d])];
+        set_ids(&mut coll, a, &lf, &[a, b, d]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, d]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, d]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, b, d]);
+        assert!(
+            ids_of(&coll, c, &lf).is_empty(),
+            "the removed entry sees NO group links"
+        );
+        assert!(
+            !has_key(&coll, c, &lf),
+            "and stores no link-list data at all"
+        );
+    }
+
+    /// Этап 30, спека: удалённая запись не добавляется в список
+    /// связей при добавлении другой записи — даже когда добавляет
+    /// ДРУГОЙ участник группы (не тот, кто удалял).
+    #[test]
+    fn spec_left_out_member_never_returns_on_other_saves() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        // A removes B and saves
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[a, c]);
+        apply(&mut coll, a, &old, None);
+        assert!(ids_of(&coll, b, &lf).is_empty(), "B is out");
+
+        // C (another member) adds D: B must not come back anywhere
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(c, lf.clone(), vec![a, c])];
+        set_ids(&mut coll, c, &lf, &[a, c, d]);
+        apply(&mut coll, c, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, c, d]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![a, c, d]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, c, d]);
+        assert!(
+            ids_of(&coll, b, &lf).is_empty(),
+            "B never returns on ANOTHER member's add"
+        );
+    }
+
+    /// Этап 30, спека: если в списке редактируемой записи удалены все
+    /// связи кроме себя, то при сохранении весь список связей этой
+    /// записи обнуляется — данных списка не остаётся вовсе. Удалённые
+    /// вместе записи сохраняют связь ВНЕ новой (пустой) группы —
+    /// задокументированное правило этапов 25–29.
+    #[test]
+    fn spec_all_except_self_zeros_the_list() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c] {
+            set_ids(&mut coll, x, &lf, &[a, b, c]);
+        }
+        // A's editor: every row except its own ✓ removed
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c])];
+        set_ids(&mut coll, a, &lf, &[a]);
+        apply(&mut coll, a, &old, None);
+        assert!(
+            !has_key(&coll, a, &lf),
+            "the whole link list of the edited entry zeroes — no data"
+        );
+        assert_eq!(ids_of(&coll, b, &lf), vec![b, c]);
+        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+    }
+
+    /// Этап 30, спека: пара, в которой один удалил всё кроме себя —
+    /// список обнуляется У ОБОИХ (больше никого нет, вся связь
+    /// исчезает полностью).
+    #[test]
+    fn spec_pair_fully_dissolves() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b] {
+            set_ids(&mut coll, x, &lf, &[a, b]);
+        }
+        // A's editor keeps only its own ✓ row
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b])];
+        set_ids(&mut coll, a, &lf, &[a]);
+        apply(&mut coll, a, &old, None);
+        assert!(!has_key(&coll, a, &lf), "A stores nothing");
+        assert!(
+            !has_key(&coll, b, &lf),
+            "B has nobody else — the pair fully dissolves"
+        );
+    }
+
+    /// Этап 30, спека: повторное сохранение НЕИЗМЕНЁННОГО списка
+    /// ничего не меняет и не возвращает удалённую запись (стабильность
+    /// после удаления).
+    #[test]
+    fn spec_unchanged_resave_is_stable() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c, d] {
+            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+        }
+        // remove C
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c, d])];
+        set_ids(&mut coll, a, &lf, &[a, b, d]);
+        apply(&mut coll, a, &old, None);
+        // A saves the UNCHANGED list again
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, d])];
+        set_ids(&mut coll, a, &lf, &[a, b, d]);
+        apply(&mut coll, a, &old, None);
+        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, d]);
+        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, d]);
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, b, d]);
+        assert!(
+            !has_key(&coll, c, &lf),
+            "the removed entry stays out on an unchanged re-save"
+        );
+    }
+
     /// The edited entry that removes EVERY link (or saves only its
     /// own ✓ row) leaves the group: it stores NO list data at all,
     /// and the remaining members keep their group among themselves.
