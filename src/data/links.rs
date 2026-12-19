@@ -364,6 +364,16 @@ pub fn apply(
                 set_ref(coll, *m, field, None);
             }
         }
+        // the EDITED entry: when it deleted its own ✓ row it LEFT
+        // the group. Its raw field still holds the EDITOR BUFFER
+        // (update_entry wrote the ids before the sync) — not a «gN»
+        // reference, so the leaver cleanup above never matches it.
+        // It must remove itself from the group's list COMPLETELY:
+        // no reference and no raw ids — the entry does not display
+        // the links of the group it is no longer part of
+        if !members_new.contains(&id) {
+            set_ref(coll, id, field, None);
+        }
     }
 }
 
@@ -961,5 +971,71 @@ mod tests {
         apply(&mut coll, a, &[], None);
         assert_eq!(ids_of(&coll, a, &lf), vec![b, a], "now a real group");
         assert_eq!(ids_of(&coll, b, &lf), vec![b, a]);
+    }
+
+    /// Этап 33: a member that deletes its OWN ✓ row and saves leaves
+    /// the group COMPLETELY — the raw editor buffer must not linger
+    /// in its field (the entry displayed the group's list after the
+    /// save, because update_entry writes the ids into the field
+    /// before the sync runs and the leaver cleanup only matches
+    /// «gN» references). It holds NO key, no raw ids, no display.
+    #[test]
+    fn self_row_deletion_fully_leaves_the_group() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c, d] {
+            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+        }
+        // A's editor: the own ✓ row is deleted, the rest stays
+        set_ids(&mut coll, a, &lf, &[b, c, d]);
+        apply(&mut coll, a, &[], None);
+        // the group keeps the remaining three
+        assert_eq!(coll.link_groups.len(), 1);
+        assert_eq!(coll.link_groups[0].members, vec![b, c, d]);
+        for x in [b, c, d] {
+            assert_eq!(ids_of(&coll, x, &lf), vec![b, c, d]);
+        }
+        // A removed itself COMPLETELY: no key, no raw buffer, no list
+        assert!(!has_key(&coll, a, &lf), "no field key at all");
+        assert_eq!(raw(&coll, a, &lf), "", "no raw buffer ids linger");
+        assert!(ids_of(&coll, a, &lf).is_empty(), "A displays no links");
+    }
+
+    /// Этап 33: after the leave, re-saving the entry (the editor
+    /// re-reads the truth after every save — an empty list now)
+    /// keeps it OUT: its own empty save never touches the group of
+    /// the members it left behind.
+    #[test]
+    fn leaver_stays_out_on_its_own_resave() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c, d] {
+            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+        }
+        set_ids(&mut coll, a, &lf, &[b, c, d]);
+        apply(&mut coll, a, &[], None);
+        assert!(ids_of(&coll, a, &lf).is_empty());
+        assert_eq!(coll.link_groups[0].members, vec![b, c, d]);
+        // A's editor after the save shows NO rows — saving that
+        // unchanged (empty) state must not disturb the group
+        set_ids(&mut coll, a, &lf, &[]);
+        apply(&mut coll, a, &[], None);
+        assert!(ids_of(&coll, a, &lf).is_empty(), "still out");
+        assert!(!has_key(&coll, a, &lf));
+        assert_eq!(coll.link_groups.len(), 1, "the members' group survives");
+        assert_eq!(coll.link_groups[0].members, vec![b, c, d]);
+        for x in [b, c, d] {
+            assert_eq!(ids_of(&coll, x, &lf), vec![b, c, d]);
+        }
     }
 }

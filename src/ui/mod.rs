@@ -451,14 +451,15 @@ impl TellicoApp {
             })
             .unwrap_or_default();
         egui::Window::new(t("Добавить связь"))
-            // a STABLE id at a FIXED position: the window must keep
-            // its identity and place between frames — egui matches a
-            // click's press and release by the widget id, so a
-            // per-frame unique id broke every row click in the
-            // picker, and the default cascade placement made the
-            // window drift between opens (clicks landed outside).
-            // The old growth bug is fixed by the bottom dock below
-            .id(egui::Id::new("link-picker-v3"))
+            // a STABLE id at a FIXED position. Id::unique hashes its
+            // source with fixed seeds — the same string yields the
+            // SAME id every frame, keeping the window's identity (and
+            // egui's click press/release matching) intact. The fixed
+            // position pins the window: the default cascade placement
+            // moved it between opens, and clicks at the remembered
+            // place landed outside. The bottom dock below fixed the
+            // old growth bug
+            .id(egui::Id::unique("link-picker-v3"))
             .fixed_pos(egui::pos2(640.0, 60.0))
             .default_size(egui::vec2(380.0, 420.0))
             .min_size(egui::vec2(300.0, 220.0))
@@ -1742,8 +1743,9 @@ impl TellicoApp {
         let Some(pos) = self.table_menu_pos else {
             return;
         };
-        #[expect(deprecated, reason = "a stable literal id is wanted here")]
-        let id = egui::Id::new("tellico-table-cols-menu");
+        // Id::unique hashes a literal with fixed seeds — the same
+        // stable id every frame, exactly what a menu Area needs
+        let id = egui::Id::unique("tellico-table-cols-menu");
         let mut keep = true;
         let key = format!(
             "table_cols:{}",
@@ -1828,8 +1830,9 @@ impl TellicoApp {
         let Some((_fname, text, pos)) = self.copy_menu.clone() else {
             return;
         };
-        #[expect(deprecated, reason = "a stable literal id is wanted here")]
-        let id = egui::Id::new("tellico-copy-menu");
+        // Id::unique hashes a literal with fixed seeds — the same
+        // stable id every frame, exactly what a menu Area needs
+        let id = egui::Id::unique("tellico-copy-menu");
         let mut keep = true;
         let mut do_copy = false;
         let ir = egui::Area::new(id)
