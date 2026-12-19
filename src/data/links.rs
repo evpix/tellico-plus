@@ -101,10 +101,12 @@ fn list_of(coll: &Collection, id: EntryId, field: &str) -> Vec<i64> {
 /// dropped. The
 /// roster is written verbatim onto the edited entry and onto every
 /// staying member: one identical list on all members. A member that
-/// left the roster keeps its links to entries outside the new group.
-/// An outsider whose link to a staying member dies (the member's list
-/// is the roster now) loses the stale back-reference symmetrically —
-/// no ghost links remain.
+/// left the roster FULLY deletes its former links (этап 31) — it
+/// sees no links at all, neither in the editor nor in the view,
+/// while the staying members keep the shared roster among
+/// themselves. An outsider whose link to a staying member dies (the
+/// member's list is the roster now) loses the stale back-reference
+/// symmetrically — no ghost links remain.
 pub fn apply(
     coll: &mut Collection,
     id: EntryId,
@@ -229,21 +231,21 @@ pub fn apply(
                     }
                 }
             } else {
-                // a removed member keeps its own row and every link
-                // that is NOT part of the new group (removed entries
-                // stay linked among themselves). When the ANCHOR
-                // itself left (its ✓ row deleted), the anchor is not
-                // part of the new group either — the others drop it
-                // from their lists
-                let keep: Vec<i64> = lm
-                    .into_iter()
-                    .filter(|x| {
-                        *x == m
-                            || (!g_new.contains(x)
-                                && (g_new.contains(&id) || *x != id))
-                    })
-                    .collect();
-                finals.push((m, keep));
+                // Этап 31: запись, удалённая из списка связей,
+                // ПОЛНОСТЬЮ удаляет прежние связи с другими
+                // записями — она больше не входит в список связей
+                // и не видит никаких связей ни в режиме
+                // редактирования, ни в просмотре (включая другие
+                // удалённые записи). Оставшиеся в списке записи
+                // сохраняют связи между собой — общий ростер выше.
+                // Обратные ссылки на удалённую запись гасятся
+                // симметрично — призраков не остаётся.
+                for x in &lm {
+                    if *x != m && *x != id {
+                        ghosts.push((*x, m));
+                    }
+                }
+                finals.push((m, vec![]));
             }
         }
         // resolve the ghost cleanups against the finals
@@ -465,11 +467,13 @@ mod tests {
         assert!(!ids_of(&coll, e_id, &lf).contains(&b));
     }
 
-    /// Removed members keep the links that are NOT part of the new
-    /// group: two entries removed together stay linked, and a member
-    /// that leaves keeps its outsider link.
+    /// Этап 31: запись, удалённая из списка связей, ПОЛНОСТЬЮ
+    /// удаляет прежние связи с другими записями — она не входит в
+    /// список связей и не видит никаких связей (ни в редакторе, ни в
+    /// просмотре). Удалённые ВМЕСТЕ тоже теряют связь друг с другом —
+    /// прежних связей не остаётся вовсе.
     #[test]
-    fn removed_members_keep_their_own_links() {
+    fn removed_members_fully_lose_their_links() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
@@ -482,7 +486,7 @@ mod tests {
             set_ids(&mut coll, x, &lf, &[a, b, c, d]);
         }
         // A keeps only D (its own ✓ row deleted from the buffer —
-        // the deletion sticks): B and C are out but keep each other
+        // the deletion sticks): B and C are out
         let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c, d])];
         set_ids(&mut coll, a, &lf, &[d]);
         apply(&mut coll, a, &old, None);
@@ -495,12 +499,14 @@ mod tests {
             ids_of(&coll, d, &lf).is_empty(),
             "D alone is no group — no list data"
         );
-        assert_eq!(
-            ids_of(&coll, b, &lf),
-            vec![b, c],
-            "B and C, removed together, stay linked"
+        assert!(
+            !has_key(&coll, b, &lf),
+            "B, removed from the list, FULLY loses its former links"
         );
-        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+        assert!(
+            !has_key(&coll, c, &lf),
+            "C — removed together with B — loses them too (no B–C pair)"
+        );
     }
 
     /// Deleting the own ✓ row from the list and saving KEEPS it
@@ -759,15 +765,13 @@ mod tests {
         apply(&mut coll, a, &old, None);
         assert_eq!(ids_of(&coll, a, &lf), vec![a, d]);
         assert_eq!(ids_of(&coll, d, &lf), vec![a, d], "D joined the roster");
-        assert_eq!(
-            ids_of(&coll, b, &lf),
-            vec![b, c],
-            "B and C — removed TOGETHER — stay linked (stage-24 rule)"
+        assert!(
+            !has_key(&coll, b, &lf),
+            "B, removed from the list, fully loses its former links"
         );
-        assert_eq!(
-            ids_of(&coll, c, &lf),
-            vec![b, c],
-            "and gone from the group's own lists"
+        assert!(
+            !has_key(&coll, c, &lf),
+            "C — also removed — sees no links at all (no B–C pair)"
         );
     }
 
@@ -790,8 +794,11 @@ mod tests {
         set_ids(&mut coll, a, &lf, &[]);
         apply(&mut coll, a, &old, None);
         assert!(!has_key(&coll, a, &lf), "A stores no list data");
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, c], "B–C keep their group");
-        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+        assert!(
+            !has_key(&coll, b, &lf),
+            "B, removed from the list, fully loses its former links"
+        );
+        assert!(!has_key(&coll, c, &lf), "C loses them too");
 
         // later A picks D from the empty list — a fresh group forms
         let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![])];
@@ -799,11 +806,11 @@ mod tests {
         apply(&mut coll, a, &old, None);
         assert_eq!(ids_of(&coll, a, &lf), vec![d, a]);
         assert_eq!(ids_of(&coll, d, &lf), vec![d, a], "D learns the group");
-        assert_eq!(
-            ids_of(&coll, b, &lf),
-            vec![b, c],
-            "the untouched B–C group stays"
+        assert!(
+            !has_key(&coll, b, &lf),
+            "B is not pulled into the new group"
         );
+        assert!(!has_key(&coll, c, &lf), "C is not pulled in either");
     }
 
     /// Этап 30, спека: запись, удалённая из списка связей, после
@@ -835,6 +842,48 @@ mod tests {
         assert!(
             !has_key(&coll, c, &lf),
             "and stores no link-list data at all"
+        );
+    }
+
+    /// Этап 31, спека: «запись, удалённая из списка связей, после
+    /// сохранения не должна отображать другие связи в режиме
+    /// редактирования и просмотра, так как не находится в списке
+    /// связей, а удалённая запись полностью удаляет прежние связи с
+    /// другими записями, но связанные записи в списке сохраняют
+    /// связи между собой».
+    #[test]
+    fn spec_removed_entry_fully_loses_former_links() {
+        let mut coll = book_collection();
+        let a = add(&mut coll, "A");
+        let b = add(&mut coll, "B");
+        let c = add(&mut coll, "C");
+        let d = add(&mut coll, "D");
+        let lf = link_field_name(&coll);
+
+        for x in [a, b, c, d] {
+            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+        }
+        // the edited entry removes B and C together: [a,d]
+        let old: Vec<(EntryId, String, Vec<i64>)> = vec![(a, lf.clone(), vec![a, b, c, d])];
+        set_ids(&mut coll, a, &lf, &[a, d]);
+        apply(&mut coll, a, &old, None);
+        // the staying entries keep the links among themselves
+        assert_eq!(
+            ids_of(&coll, a, &lf),
+            vec![a, d],
+            "the staying members hold the shared roster"
+        );
+        assert_eq!(ids_of(&coll, d, &lf), vec![a, d]);
+        // the removed entries see NOTHING — no data at all, so the
+        // editor shows «Нет связи» and the details panel shows no
+        // link section; even the two removed TOGETHER are not linked
+        assert!(
+            !has_key(&coll, b, &lf),
+            "B fully deleted its former links (edit and view show none)"
+        );
+        assert!(
+            !has_key(&coll, c, &lf),
+            "C — removed together with B — is not linked to B either"
         );
     }
 
@@ -872,11 +921,10 @@ mod tests {
         );
     }
 
-    /// Этап 30, спека: если в списке редактируемой записи удалены все
-    /// связи кроме себя, то при сохранении весь список связей этой
-    /// записи обнуляется — данных списка не остаётся вовсе. Удалённые
-    /// вместе записи сохраняют связь ВНЕ новой (пустой) группы —
-    /// задокументированное правило этапов 25–29.
+    /// Этап 30/31, спека: если в списке редактируемой записи удалены
+    /// все связи кроме себя, то при сохранении ВЕСЬ список связей
+    /// обнуляется — ни у редактируемой записи, ни у удалённых
+    /// участников не остаётся данных списка.
     #[test]
     fn spec_all_except_self_zeros_the_list() {
         let mut coll = book_collection();
@@ -896,8 +944,11 @@ mod tests {
             !has_key(&coll, a, &lf),
             "the whole link list of the edited entry zeroes — no data"
         );
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+        assert!(
+            !has_key(&coll, b, &lf),
+            "B, removed from the list, fully loses its former links"
+        );
+        assert!(!has_key(&coll, c, &lf), "C loses them too");
     }
 
     /// Этап 30, спека: пара, в которой один удалил всё кроме себя —
@@ -956,11 +1007,12 @@ mod tests {
         );
     }
 
-    /// The edited entry that removes EVERY link (or saves only its
-    /// own ✓ row) leaves the group: it stores NO list data at all,
-    /// and the remaining members keep their group among themselves.
+    /// Этап 31: если редактируемая запись удаляет ВСЕ свои связи
+    /// (буфер пустой или только собственный ✓-ряд), то при
+    /// сохранении растворяется ВСЯ группа: и сама запись, и удалённые
+    /// из её списка участники полностью теряют данные списка.
     #[test]
-    fn leaving_leaves_no_data_and_keeps_the_rest() {
+    fn leaving_dissolves_the_whole_group() {
         let mut coll = book_collection();
         let a = add(&mut coll, "A");
         let b = add(&mut coll, "B");
@@ -981,12 +1033,16 @@ mod tests {
                 "buffer {:?}: A stores no list at all",
                 raw
             );
-            assert_eq!(
-                ids_of(&coll, b, &lf),
-                vec![b, c],
-                "the rest keep their group"
+            assert!(
+                !has_key(&coll, b, &lf),
+                "buffer {:?}: B, removed from the list, fully loses its links",
+                raw
             );
-            assert_eq!(ids_of(&coll, c, &lf), vec![b, c]);
+            assert!(
+                !has_key(&coll, c, &lf),
+                "buffer {:?}: C loses them too — the whole group dissolves",
+                raw
+            );
         }
     }
 
