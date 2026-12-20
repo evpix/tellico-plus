@@ -123,7 +123,7 @@ impl TellicoApp {
         // the KDE welcome screenshot) — and with NO entry selected it
         // is not drawn AT ALL: the panel appears only after the user
         // clicks one of the entries
-        if !self.doc.collection.entries.is_empty() && self.current_entry.is_some() {
+        if !self.doc.cur().entries.is_empty() && self.current_entry.is_some() {
             // the width does NOT follow the entry content (the panel
             // keeps its user/default size; values wrap inside); the
             // min width keeps the resize handle comfortable to grab
@@ -471,6 +471,28 @@ impl TellicoApp {
                     }
                     ui.label(t("Выберите запись для связи:"));
                 });
+                // the collection picker (этап 34): links may CROSS
+                // collections in one file — with several collections
+                // choose whose entries to list; the picked foreign
+                // entry joins the same link group
+                if self.doc.collections.len() > 1 {
+                    ui.horizontal(|ui| {
+                        ui.label(t("Коллекция:"));
+                        let cur = self.link_pick_coll.unwrap_or(self.doc.active);
+                        let mut pick = cur;
+                        egui::ComboBox::from_id_salt("link-pick-coll")
+                            .selected_text(self.doc.collections[cur].title.clone())
+                            .show_ui(ui, |ui| {
+                                for (i, c) in self.doc.collections.iter().enumerate() {
+                                    ui.selectable_value(&mut pick, i, c.title.clone());
+                                }
+                            });
+                        if pick != cur {
+                            self.link_pick_coll = Some(pick);
+                            self.link_sel_row = None;
+                        }
+                    });
+                }
                 // live search box: filters the entries below by title
                 ui.horizontal(|ui| {
                     ui.label(t("Поиск:"));
@@ -506,11 +528,14 @@ impl TellicoApp {
                             },
                         );
                     });
+                // the listed collection: the chosen one, or the
+                // active one when the file holds a single collection
+                let list_coll = self.link_pick_coll.unwrap_or(self.doc.active);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
                     let query = self.link_pick_query.trim().to_lowercase();
-                    for e in &self.doc.collection.entries {
+                    for e in &self.doc.collections[list_coll].entries {
                         let id = e.borrow().id;
                         let title = e.borrow().field("title");
                         // the CURRENT entry is listed too — a link can
@@ -525,10 +550,17 @@ impl TellicoApp {
                         // already-linked entries show as selected
                         // with a ✅ checkmark
                         let linked = already_linked.contains(&id);
-                        let row_text = if linked {
-                            format!("✅ #{} — {}", id, title)
+                        // an entry of ANOTHER collection carries its
+                        // collection name in parentheses (этап 34)
+                        let coll_mark = if list_coll != self.doc.active {
+                            format!(" ({})", self.doc.collections[list_coll].title)
                         } else {
-                            format!("#{} — {}", id, title)
+                            String::new()
+                        };
+                        let row_text = if linked {
+                            format!("✅ #{} — {}{}", id, title, coll_mark)
+                        } else {
+                            format!("#{} — {}{}", id, title, coll_mark)
                         };
                         if ui
                             .selectable_label(
@@ -545,6 +577,7 @@ impl TellicoApp {
             });
         if close {
             self.link_pick_open = false;
+            self.link_pick_coll = None;
         }
         if let Some(id) = pick {
             // the picked entry goes into the field's buffer via
@@ -577,7 +610,7 @@ impl TellicoApp {
     }
 
     fn menu_file(&mut self, ui: &mut egui::Ui) {
-        if ui.button(t("Новая коллекция…")).clicked() {
+        if ui.button(t("Создать файл…")).clicked() {
             self.open_dialog(Dialog::NewCollection);
             ui.close();
         }
@@ -693,6 +726,16 @@ impl TellicoApp {
             }
             ui.close();
         }
+        // the collections live INSIDE one file (этап 34): create and
+        // remove them here, right after «Изменить запись…»
+        if ui.button(t("Создать коллекцию…")).clicked() {
+            self.open_dialog(Dialog::AddCollection);
+            ui.close();
+        }
+        if ui.button(t("Удалить коллекцию…")).clicked() {
+            self.open_dialog(Dialog::DeleteCollection);
+            ui.close();
+        }
         ui.separator();
         if ui.button(t("Фильтр…")).clicked() {
             if self.filter_rules.is_empty() {
@@ -706,7 +749,7 @@ impl TellicoApp {
             if self.report_field.is_empty() {
                 self.report_field = self
                     .doc
-                    .collection
+                    .cur()
                     .fields
                     .iter()
                     .find(|f| f.borrow().allows_grouped())
@@ -720,7 +763,7 @@ impl TellicoApp {
         if ui.button(t("Поля…")).clicked() {
             self.field_editor = self
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .map(|f| {
@@ -786,7 +829,7 @@ impl TellicoApp {
             w
         };
         let avail = ui.available_width();
-        let l1 = [t("Новая коллекция"), t("Открыть"), t("Сохранить"), t("Печать")];
+        let l1 = [t("Создать файл"), t("Открыть"), t("Сохранить"), t("Печать")];
         let l2 = [t("Добавить запись"), t("Поля"), t("Отчёты")];
         let l3 = [t("Группировать")];
         let l4 = [t("Поиск")];
@@ -849,8 +892,10 @@ impl TellicoApp {
                     }
                     let x0 = ui.cursor().left();
                     match gi {
-            // Новая коллекция
-            0 => { if self.tool_clicked(ui, "tb-new-collection", &t("Новая коллекция")) {
+            // Создать файл — a brand-new .tp document (the collections
+            // themselves are created inside a file through the
+            // «Коллекция» menu, этап 34)
+            0 => { if self.tool_clicked(ui, "tb-new-collection", &t("Создать файл")) {
                 act_new_coll = true;
             }
             // Открыть
@@ -885,14 +930,14 @@ impl TellicoApp {
             // "Группировать" combo (group-by selector in the toolbar)
             let groupable_any = self
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .any(|f| f.borrow().allows_grouped());
             if groupable_any {
                 let cur_title = self
                     .doc
-                    .collection
+                    .cur()
                     .field_by_name(&self.group_field)
                     .map(|f| f.borrow().title.clone())
                     .unwrap_or_else(|| t("Группировать"));
@@ -900,7 +945,7 @@ impl TellicoApp {
                     .selected_text(cur_title)
                     .width(150.0)
                     .show_ui(ui, |ui| {
-                        for f in &self.doc.collection.fields {
+                        for f in &self.doc.cur().fields {
                             if f.borrow().allows_grouped() {
                                 let title = f.borrow().title.clone();
                                 let name = f.borrow().name.clone();
@@ -994,7 +1039,7 @@ impl TellicoApp {
         if act_fields {
             self.field_editor = self
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .map(|f| {
@@ -1015,7 +1060,7 @@ impl TellicoApp {
             if self.report_field.is_empty() {
                 self.report_field = self
                     .doc
-                    .collection
+                    .cur()
                     .fields
                     .iter()
                     .find(|f| f.borrow().allows_grouped())
@@ -1102,7 +1147,7 @@ impl TellicoApp {
             // header combo like the KDE group view header
             let groupable: Vec<String> = self
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .filter(|f| f.borrow().allows_grouped())
@@ -1113,14 +1158,14 @@ impl TellicoApp {
                     t("Группа").to_string()
                 } else {
                     self.doc
-                        .collection
+                        .cur()
                         .field_by_name(&self.group_field)
                         .map(|f| f.borrow().title.clone())
                         .unwrap_or_else(|| "Группа".into())
                 })
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for f in &self.doc.collection.fields {
+                    for f in &self.doc.cur().fields {
                         if f.borrow().allows_grouped() {
                             let title = f.borrow().title.clone();
                             let name = f.borrow().name.clone();
@@ -1151,7 +1196,7 @@ impl TellicoApp {
             if ui.selectable_label(false, &header).clicked() {
                 self.selected.clear();
             }
-            let groups = self.doc.collection.group_by_field(&self.group_field);
+            let groups = self.doc.cur().group_by_field(&self.group_field);
             for (gname, entries) in groups {
                 let header = format!("{} ({})", gname, entries.len());
                 ui.collapsing(egui::RichText::new(header).color(TEXT), |ui| {
@@ -1201,19 +1246,37 @@ impl TellicoApp {
             if ic.clicked() {
                 self.view_icons = true;
             }
+            // the collection SWITCHER (этап 34): shown only when the
+            // file holds more than one collection — with a single
+            // collection there is nothing to switch
+            if self.doc.collections.len() > 1 {
+                ui.separator();
+                let mut pick = self.doc.active;
+                egui::ComboBox::from_id_salt("coll-switch")
+                    .selected_text(self.doc.cur().title.clone())
+                    .width(ui.available_width().min(220.0))
+                    .show_ui(ui, |ui| {
+                        for (i, c) in self.doc.collections.iter().enumerate() {
+                            ui.selectable_value(&mut pick, i, c.title.clone());
+                        }
+                    });
+                if pick != self.doc.active {
+                    self.switch_collection(pick);
+                }
+            }
             ui.separator();
             ui.label(
                 egui::RichText::new(format!(
                     "{} — {}",
-                    self.doc.collection.coll_type.title(),
-                    self.doc.collection.title.as_str()
+                    self.doc.cur().coll_type.title(),
+                    self.doc.cur().title.as_str()
                 ))
                 .color(TEXT_DIM)
                 .small(),
             );
         });
         ui.separator();
-        if self.doc.collection.entries.is_empty() {
+        if self.doc.cur().entries.is_empty() {
             self.draw_welcome(ui);
             return;
         }
@@ -1240,7 +1303,7 @@ impl TellicoApp {
         let type_w = |name: &str| -> f32 {
             let ft = self
                 .doc
-                .collection
+                .cur()
                 .field_by_name(name)
                 .map(|f| f.borrow().field_type);
             match ft {
@@ -1303,7 +1366,7 @@ impl TellicoApp {
                             t("Название").to_string()
                         } else {
                             self.doc
-                                .collection
+                                .cur()
                                 .field_by_name(col_name)
                                 .map(|f| field_title_ru(col_name, &f.borrow().title))
                                 .unwrap_or_else(|| col_name.clone())
@@ -1348,7 +1411,7 @@ impl TellicoApp {
                             // (ratingfieldwidget.cpp)
                             let is_rating = self
                                 .doc
-                                .collection
+                                .cur()
                                 .field_by_name(c)
                                 .map(|f| f.borrow().field_type == FieldType::Rating)
                                 .unwrap_or(false);
@@ -1370,7 +1433,7 @@ impl TellicoApp {
                                 }
                             } else if self
                                 .doc
-                                .collection
+                                .cur()
                                 .field_by_name(c)
                                 .map(|f| f.borrow().field_type == FieldType::Link)
                                 .unwrap_or(false)
@@ -1378,25 +1441,12 @@ impl TellicoApp {
                                 // links display as "id — title", never as
                                 // a bare comma-joined id list
                                 let names: Vec<String> = crate::data::links::member_ids(
-                                    &self.doc.collection,
+                                    &self.doc,
                                     e.borrow().id,
                                     c,
                                 )
                                 .iter()
-                                    .map(|lid| {
-                                        self.doc
-                                            .collection
-                                            .entries
-                                            .iter()
-                                            .find(|x| x.borrow().id == *lid)
-                                            .map(|x| x.borrow().field("title"))
-                                            .unwrap_or_else(|| {
-                                                crate::i18n::tf(
-                                                    "(запись {} не найдена)",
-                                                    &[&lid],
-                                                )
-                                            })
-                                    })
+                                    .map(|lid| self.link_member_title(*lid, self.doc.active))
                                     .collect();
                                 ui.label(names.join("; "));
                             } else {
@@ -1503,7 +1553,7 @@ impl TellicoApp {
                 // «Детали» heading, no hint, no placeholder)
                 None => return,
             };
-            let e = match self.doc.collection.entries.iter().find(|e| e.borrow().id == id) {
+            let e = match self.doc.cur().entries.iter().find(|e| e.borrow().id == id) {
                 Some(e) => e.clone(),
                 None => {
                     ui.label(t("Запись больше не существует."));
@@ -1513,7 +1563,7 @@ impl TellicoApp {
             // cover image if the collection has an image field
             let img_field = self
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .find(|f| f.borrow().field_type == FieldType::Image)
@@ -1530,7 +1580,7 @@ impl TellicoApp {
                     }
                 }
             }
-            for f in &self.doc.collection.fields {
+            for f in &self.doc.cur().fields {
                 let fb = f.borrow();
                 if fb.field_type == FieldType::Image || fb.name == "cdate" || fb.name == "mdate" {
                     continue;
@@ -1549,7 +1599,7 @@ impl TellicoApp {
                     // the group's member list — resolved through the
                     // invisible link group (этап 32)
                     let ids = crate::data::links::member_ids(
-                        &self.doc.collection,
+                        &self.doc,
                         e.borrow().id,
                         &fb.name,
                     );
@@ -1560,16 +1610,7 @@ impl TellicoApp {
                     }
                     for (n, lid) in ids.iter().enumerate() {
                         let lid = *lid;
-                        let title = self
-                            .doc
-                            .collection
-                            .entries
-                            .iter()
-                            .find(|x| x.borrow().id == lid)
-                            .map(|x| x.borrow().field("title"))
-                            .unwrap_or_else(|| {
-                                crate::i18n::tf("(запись {} не найдена)", &[&lid])
-                            });
+                        let title = self.link_member_title(lid, self.doc.active);
                         // the position number first, then the title;
                         // a manually added self-row keeps its ✓ mark
                         let text = if lid == id {
@@ -1707,10 +1748,10 @@ impl TellicoApp {
     /// per-collection-type choice (set through the right-click column
     /// menu) wins; the default shows the first three data fields.
     fn table_extra_cols(&self) -> Vec<String> {
-        let names: Vec<String> = self.doc.collection.field_names();
+        let names: Vec<String> = self.doc.cur().field_names();
         let key = format!(
             "table_cols:{}",
-            self.doc.collection.coll_type.to_int()
+            self.doc.cur().coll_type.to_int()
         );
         let cfg = crate::config::get(&key);
         // "-" = the user explicitly unchecked EVERY extra column (an
@@ -1749,7 +1790,7 @@ impl TellicoApp {
         let mut keep = true;
         let key = format!(
             "table_cols:{}",
-            self.doc.collection.coll_type.to_int()
+            self.doc.cur().coll_type.to_int()
         );
         // the CURRENT list (config choice or default) — the first
         // toggle freezes it into an explicit configuration
@@ -1768,7 +1809,7 @@ impl TellicoApp {
                                 .color(TEXT_DIM),
                         );
                         ui.separator();
-                        for f in &self.doc.collection.fields {
+                        for f in &self.doc.cur().fields {
                             let fb = f.borrow();
                             // the title column is always there; the
                             // system fields are never table columns
@@ -1901,14 +1942,14 @@ impl TellicoApp {
         } else {
             let e = self
                 .doc
-                .collection
+                .cur()
                 .entries
                 .iter()
                 .find(|e| e.borrow().id == id);
             match e {
                 Some(e) => self
                     .doc
-                    .collection
+                    .cur()
                     .fields
                     .iter()
                     .map(|f| {
@@ -1918,7 +1959,7 @@ impl TellicoApp {
                         // RESOLVED member list of the group
                         if fb.field_type == FieldType::Link {
                             let ids = crate::data::links::member_ids(
-                                &self.doc.collection,
+                                &self.doc,
                                 id,
                                 &fb.name,
                             );
@@ -1957,6 +1998,8 @@ impl TellicoApp {
         match d {
             Dialog::None => {}
             Dialog::NewCollection => self.dialog_new_collection(ctx),
+            Dialog::AddCollection => self.dialog_add_collection(ctx),
+            Dialog::DeleteCollection => self.dialog_delete_collection(ctx),
             Dialog::About => self.dialog_about(ctx),
             Dialog::ConfirmClose => self.dialog_confirm_close(ctx),
             Dialog::ConfirmDelete => self.dialog_confirm_delete(ctx),
@@ -1977,16 +2020,43 @@ impl TellicoApp {
         }
     }
 
+    /// «Создать файл» (toolbar / menu Файл): pick a NAME and a type —
+    /// a brand-new document with ONE named collection is created.
     fn dialog_new_collection(&mut self, ctx: &egui::Context) {
+        self.dialog_create_collection(ctx, false);
+    }
+
+    /// «Создать коллекцию» (menu Коллекция): the SAME name+type form,
+    /// but the new collection goes INTO the current file.
+    fn dialog_add_collection(&mut self, ctx: &egui::Context) {
+        self.dialog_create_collection(ctx, true);
+    }
+
+    /// The shared name+type creator. `in_file` — add into the
+    /// current file instead of creating a whole new document.
+    fn dialog_create_collection(&mut self, ctx: &egui::Context, in_file: bool) {
         let mut open = true;
         let mut create: Option<CollectionType> = None;
-        egui::Window::new(t("Новая коллекция"))
+        let title = if in_file {
+            t("Создать коллекцию")
+        } else {
+            t("Создать файл")
+        };
+        egui::Window::new(title)
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
+                // the NAME the collection is stored by (этап 34); a
+                // fresh dialog pre-fills the type's title
+                if self.new_coll_name.is_empty() {
+                    self.new_coll_name = CollectionType::Book.title().to_string();
+                }
+                ui.label(t("Имя коллекции:"));
+                ui.text_edit_singleline(&mut self.new_coll_name);
+                ui.separator();
                 ui.label(t("Выберите тип коллекции:"));
                 ui.spacing();
-                for t in [
+                for ty in [
                     CollectionType::Book,
                     CollectionType::Video,
                     CollectionType::Album,
@@ -2002,25 +2072,101 @@ impl TellicoApp {
                 ] {
                     ui.horizontal(|ui| {
                         // the embedded type icon (C++ collection icons)
-                        let icon_name = crate::icons::icon_for_collection(t.to_int());
+                        let icon_name = crate::icons::icon_for_collection(ty.to_int());
                         if let Some((tex, size)) = self
                             .icon_cache
                             .texture_sized(ui.ctx(), icon_name, 16.0)
                         {
                             ui.image((tex.id(), size));
                         }
-                        if ui.button(t.title()).clicked() {
-                            create = Some(t);
+                        if ui.button(ty.title()).clicked() {
+                            create = Some(ty);
                         }
                     });
                 }
             });
         if !open {
-            self.close_dialog_now(&Dialog::NewCollection);
+            self.close_dialog_now(&if in_file {
+                Dialog::AddCollection
+            } else {
+                Dialog::NewCollection
+            });
+            self.new_coll_name.clear();
         }
-        if let Some(t) = create {
-            self.new_collection(t);
-            self.close_dialog_now(&Dialog::NewCollection);
+        if let Some(ty) = create {
+            let name = {
+                let n = self.new_coll_name.trim().to_string();
+                if n.is_empty() {
+                    ty.title().to_string()
+                } else {
+                    n
+                }
+            };
+            if in_file {
+                self.create_collection_in_file(ty, &name);
+            } else {
+                self.new_file(ty, &name);
+            }
+            self.new_coll_name.clear();
+            self.close_dialog_now(&if in_file {
+                Dialog::AddCollection
+            } else {
+                Dialog::NewCollection
+            });
+        }
+    }
+
+    /// «Удалить коллекцию»: confirm removing the ACTIVE collection
+    /// from the file. All link entries between it and the remaining
+    /// collections are removed with it.
+    fn dialog_delete_collection(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut do_delete = false;
+        let mut do_cancel = false;
+        let name = self.doc.cur().title.clone();
+        let count = self.doc.cur().entry_count();
+        let last = self.doc.collections.len() <= 1;
+        egui::Window::new(t("Удалить коллекцию"))
+            .default_pos(self.dialog_pos())
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(tf(
+                    "Удалить коллекцию «{}» вместе с её записями ({})?",
+                    &[&name, &count],
+                ));
+                ui.label(t(
+                    "Все связи записей с этой коллекцией будут удалены.",
+                ));
+                if last {
+                    ui.label(
+                        egui::RichText::new(t(
+                            "Это последняя коллекция в файле — удалить нельзя.",
+                        ))
+                        .color(crate::breeze::WARNING),
+                    );
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!last, egui::Button::new(t("Удалить")))
+                        .clicked()
+                    {
+                        do_delete = true;
+                    }
+                    if ui.button(t("Отмена")).clicked() {
+                        do_cancel = true;
+                    }
+                });
+            });
+        if do_cancel {
+            open = false;
+        }
+        if !open {
+            self.close_dialog_now(&Dialog::DeleteCollection);
+        }
+        if do_delete {
+            self.remove_collection_at(self.doc.active);
+            self.close_dialog_now(&Dialog::DeleteCollection);
         }
     }
 
@@ -2083,7 +2229,7 @@ impl TellicoApp {
                 ui.set_min_width(420.0);
                 ui.label(tf(
                     "Коллекция «{}» содержит несохранённые изменения.",
-                    &[&self.doc.collection.title],
+                    &[&self.doc.cur().title],
                 ));
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2162,7 +2308,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             .show(ctx, |ui| {
                 let e = self
                     .doc
-                    .collection
+                    .cur()
                     .entries
                     .iter()
                     .find(|e| e.borrow().id == id);
@@ -2198,7 +2344,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // loaned = entries with the "loaned" flag set
                 let loans: Vec<_> = self
                     .doc
-                    .collection
+                    .cur()
                     .entries
                     .iter()
                     .filter(|e| {
@@ -2318,10 +2464,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     .auto_shrink([false; 2])
                     .max_height(max_h)
                     .show(ui, |ui| {
-                    let field_names: Vec<String> = self.doc.collection.field_names();
+                    let field_names: Vec<String> = self.doc.cur().field_names();
                     for fname in field_names {
                         // find the field definition
-                        let fdef = match self.doc.collection.field_by_name(&fname) {
+                        let fdef = match self.doc.cur().field_by_name(&fname) {
                             Some(f) => f,
                             None => continue,
                         };
@@ -2583,16 +2729,12 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     // itself scrolls when long
                                     ui.vertical(|ui| {
                                             for (row, id) in ids.iter().enumerate() {
-                                                let title = self
-                                                    .doc
-                                                    .collection
-                                                    .entries
-                                                    .iter()
-                                                    .find(|e| e.borrow().id == *id)
-                                                    .map(|e| e.borrow().field("title"))
-                                                    .unwrap_or_else(|| {
-                                                        tf("(запись {} не найдена)", &[&id])
-                                                    });
+                                                // a member from ANOTHER collection
+                                                // carries its collection name in
+                                                // parentheses after the title
+                                                // (этап 34)
+                                                let title =
+                                                    self.link_member_title(*id, self.doc.active);
                                                 // the row's position number in
                                                 // brackets first, then the title
                                                 // («[1] Книга одна»); a manually
@@ -2878,7 +3020,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         {
             self.field_sel = self
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .map(|f| f.borrow().name.clone())
@@ -2887,11 +3029,11 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let sel_name = self.field_sel.clone().unwrap_or_default();
         let sel_idx = self
             .doc
-            .collection
+            .cur()
             .fields
             .iter()
             .position(|f| f.borrow().name == sel_name);
-        let field_count = self.doc.collection.fields.len();
+        let field_count = self.doc.cur().fields.len();
 
         // clicking the window raises it to the top of the z-order
         let mut raise = false;
@@ -2986,8 +3128,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             let can_down = sel_idx
                                 .map(|i| {
                                     i + 1 < field_count
-                                        && self.doc.collection.fields[i + 1].borrow().name != "cdate"
-                                        && self.doc.collection.fields[i + 1].borrow().name != "mdate"
+                                        && self.doc.cur().fields[i + 1].borrow().name != "cdate"
+                                        && self.doc.cur().fields[i + 1].borrow().name != "mdate"
                                 })
                                 .unwrap_or(false);
                             if ui
@@ -3010,7 +3152,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             .auto_shrink([false; 2])
                             .show(ui, |ui| {
                                 for i in 0..field_count {
-                                    let f = self.doc.collection.fields[i].borrow();
+                                    let f = self.doc.cur().fields[i].borrow();
                                     // the auto-managed date fields are
                                     // not editable here — they never
                                     // appear in the list (they show as
@@ -3053,7 +3195,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 ui.label(t("Выберите поле слева."));
                             }
                             Some(i) => {
-                                let fdef = self.doc.collection.fields[i].clone();
+                                let fdef = self.doc.cur().fields[i].clone();
                                 let mut fb = fdef.borrow().clone();
 
                                 // (a) Свойства поля
@@ -3213,7 +3355,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     fb.flags &= !crate::data::field::ALLOW_GROUPED;
                                 }
                                 // write back the edited field
-                                *self.doc.collection.fields[i].borrow_mut() = fb;
+                                *self.doc.cur().fields[i].borrow_mut() = fb;
                             }
                         }
                             }); // inner margin Frame::show
@@ -3234,26 +3376,26 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         }
         if let Some(i) = do_delete {
             // like the C++ removeField: refuse to remove mandatory fields
-            let name = self.doc.collection.fields[i].borrow().name.clone();
+            let name = self.doc.cur().fields[i].borrow().name.clone();
             if ["title", "cdate", "mdate"].contains(&name.as_str()) {
                 self.status = tf("Поле «{}» нельзя удалить.", &[&name]);
             } else {
-                self.doc.collection.fields.remove(i);
+                self.doc.cur_mut().fields.remove(i);
                 self.field_sel = None;
                 self.doc.dirty = true;
                 self.status = tf("Поле «{}» удалено.", &[&name]);
             }
             // the system date fields stay at the very end
-            self.doc.collection.pin_system_fields_to_end();
+            self.doc.cur_mut().pin_system_fields_to_end();
         }
         if let Some(i) = do_up {
             if i > 0 {
-                self.doc.collection.fields.swap(i, i - 1);
+                self.doc.cur_mut().fields.swap(i, i - 1);
                 // the system date fields stay at the very end
-                self.doc.collection.pin_system_fields_to_end();
+                self.doc.cur_mut().pin_system_fields_to_end();
                 // keep the selection on the moved field so repeated
                 // ↑ presses keep moving it without re-clicking
-                self.field_sel = self.doc.collection.fields[i - 1]
+                self.field_sel = self.doc.cur().fields[i - 1]
                     .borrow()
                     .name
                     .clone()
@@ -3262,11 +3404,11 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             }
         }
         if let Some(i) = do_down {
-            if i + 1 < self.doc.collection.fields.len() {
-                self.doc.collection.fields.swap(i, i + 1);
+            if i + 1 < self.doc.cur().fields.len() {
+                self.doc.cur_mut().fields.swap(i, i + 1);
                 // the system date fields stay at the very end
-                self.doc.collection.pin_system_fields_to_end();
-                self.field_sel = self.doc.collection.fields[i + 1]
+                self.doc.cur_mut().pin_system_fields_to_end();
+                self.field_sel = self.doc.cur().fields[i + 1]
                     .borrow()
                     .name
                     .clone()
@@ -3279,10 +3421,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         }
         if do_defaults {
             // restore this collection type's default fields
-            let ct = self.doc.collection.coll_type;
+            let ct = self.doc.cur().coll_type;
             let mut fresh = crate::data::collection::Collection::new(ct);
             crate::collections::add_default_fields(&mut fresh);
-            self.doc.collection.fields = fresh.fields;
+            self.doc.cur_mut().fields = fresh.fields;
             self.field_sel = None;
             self.doc.dirty = true;
             self.status = t("Поля восстановлены к значениям по умолчанию.").into();
@@ -3356,7 +3498,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         ui.text_edit_singleline(&mut title);
                         let derived = crate::collections::slug_from_title(
                             title.trim(),
-                            &self.doc.collection,
+                            &self.doc.cur(),
                         );
                         ui.label(
                             egui::RichText::new(tf("имя поля: {}", &[&derived]))
@@ -3422,7 +3564,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             let title = title.trim().to_string();
             // the internal name is GENERATED from the one «Название»
             // input (transliterated, lowercased, made unique)
-            let name = crate::collections::slug_from_title(&title, &self.doc.collection);
+            let name = crate::collections::slug_from_title(&title, &self.doc.cur());
             if title.is_empty() {
                 self.status = t("Название поля не может быть пустым.").into();
             } else {
@@ -3442,7 +3584,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 if f.field_type == crate::data::field::FieldType::Table {
                     f.set_property("columns", "2");
                 }
-                self.doc.collection.add_field(f);
+                self.doc.cur_mut().add_field(f);
                 self.doc.dirty = true;
                 self.status = tf("Добавлено поле «{}».", &[&title]);
                 self.new_field_name = None;
@@ -3462,13 +3604,13 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
         // find the image field
         let img_field = self
             .doc
-            .collection
+            .cur()
             .fields
             .iter()
             .find(|f| f.borrow().field_type == FieldType::Image)
             .map(|f| f.borrow().name.clone());
         let nocover_name: &'static str = crate::icons::nocover_icon(
-            self.doc.collection.coll_type.to_int(),
+            self.doc.cur().coll_type.to_int(),
         );
         let tile_w = 96.0;
         let tile_h = 130.0;

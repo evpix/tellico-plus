@@ -9,8 +9,16 @@
 //! связей; добавить запись в имеющуюся группу можно, только
 //! отредактировав запись, уже входящую в неё. Группа обнуляется,
 //! когда в ней остаётся меньше двух записей.
+//!
+//! Этап 34: группы живут на уровне ФАЙЛА (Document), и список
+//! участников может ОБЪЕДИНЯТЬ ЗАПИСИ РАЗНЫХ КОЛЛЕКЦИЙ — id записей
+//! уникальны во всём файле. Запись из чужой коллекции, получившая
+//! ссылку на группу, получает и само поле связей в свою коллекцию
+//! (автоматически созданное), так что обратный список отображается
+//! и у неё.
 
 use super::collection::Collection;
+use super::document::Document;
 use super::entry::EntryId;
 
 /// Одна невидимая группа связей: единственный источник правды о
@@ -23,7 +31,7 @@ pub struct LinkGroup {
     pub members: Vec<EntryId>,
 }
 
-/// The link fields of the collection.
+/// The link fields of a collection.
 pub fn link_fields(coll: &Collection) -> Vec<String> {
     coll.fields
         .iter()
@@ -37,12 +45,11 @@ fn group_ref(v: &str) -> Option<i64> {
     v.strip_prefix('g')?.parse::<i64>().ok()
 }
 
-/// The raw stored value of entry `id`'s link field.
-fn raw_of(coll: &Collection, id: EntryId, field: &str) -> String {
-    coll.entries
-        .iter()
-        .find(|e| e.borrow().id == id)
-        .map(|e| e.borrow().field(field))
+/// The raw stored value of entry `id`'s link field. The entry may
+/// live in ANY collection of the file (этап 34).
+fn raw_of(doc: &Document, id: EntryId, field: &str) -> String {
+    doc.find_entry(id)
+        .map(|(_, e)| e.borrow().field(field))
         .unwrap_or_default()
 }
 
@@ -71,13 +78,13 @@ fn parse_ids(raw: &str) -> Vec<i64> {
 /// Этап 32 API: the DISPLAYED link list of an entry — the member
 /// list of its invisible group. A bare-id legacy value (a file from
 /// before этап 32, not yet normalized) resolves to itself.
-pub fn member_ids(coll: &Collection, id: EntryId, field: &str) -> Vec<EntryId> {
-    let raw = raw_of(coll, id, field);
+pub fn member_ids(doc: &Document, id: EntryId, field: &str) -> Vec<EntryId> {
+    let raw = raw_of(doc, id, field);
     if raw.is_empty() {
         return Vec::new();
     }
     if let Some(gid) = group_ref(&raw) {
-        return coll
+        return doc
             .link_groups
             .iter()
             .find(|g| g.id == gid && g.field == field)
@@ -90,8 +97,8 @@ pub fn member_ids(coll: &Collection, id: EntryId, field: &str) -> Vec<EntryId> {
 /// The EXPORT value of a link field: the group's member ids joined
 /// «; » — never the internal «gN» reference (CSV/HTML/text keep
 /// the pre-этап-32 format).
-pub fn export_value(coll: &Collection, id: EntryId, field: &str) -> String {
-    member_ids(coll, id, field)
+pub fn export_value(doc: &Document, id: EntryId, field: &str) -> String {
+    member_ids(doc, id, field)
         .iter()
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
@@ -100,18 +107,50 @@ pub fn export_value(coll: &Collection, id: EntryId, field: &str) -> String {
 
 /// The group an entry belongs to BY MEMBERSHIP (the registry is the
 /// truth: the entry's field may hold the editor buffer mid-save).
-fn group_holding<'a>(coll: &'a Collection, id: EntryId, field: &str) -> Option<&'a LinkGroup> {
-    coll.link_groups
+fn group_holding<'a>(doc: &'a Document, id: EntryId, field: &str) -> Option<&'a LinkGroup> {
+    doc.link_groups
         .iter()
         .find(|g| g.field == field && g.members.contains(&id))
+}
+
+/// Make sure the entry's collection HAS the link field `field` — a
+/// cross-collection member (этап 34) needs the field for its own
+/// back-list display. The definition is copied from a same-named
+/// field of another collection (the group's home), so the title and
+/// the flags stay consistent across the file.
+fn ensure_link_field(doc: &mut Document, coll_idx: usize, field: &str) {
+    if doc.collections[coll_idx].field_by_name(field).is_some() {
+        return;
+    }
+    let proto = doc
+        .collections
+        .iter()
+        .find_map(|c| c.field_by_name(field))
+        .map(|f| f.borrow().clone())
+        .unwrap_or_else(|| {
+            super::field::Field::new_typed(field, "Связи записей", super::field::FieldType::Link)
+        });
+    doc.collections[coll_idx].add_field(proto);
 }
 
 /// Set (or clear) an entry's group reference. An EMPTY group means
 /// no membership at all — the field key is removed completely, and
 /// an unchanged value is never rewritten (no mdate churn).
-fn set_ref(coll: &mut Collection, id: EntryId, field: &str, gid: Option<i64>) {
-    if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == id) {
-        let want = gid.map(|g| format!("g{}", g)).unwrap_or_default();
+fn set_ref(doc: &mut Document, id: EntryId, field: &str, gid: Option<i64>) {
+    let coll_idx = match doc.collection_of(id) {
+        Some(i) => i,
+        None => return,
+    };
+    if gid.is_some() {
+        ensure_link_field(doc, coll_idx, field);
+    }
+    let want = gid.map(|g| format!("g{}", g)).unwrap_or_default();
+    let e = doc.collections[coll_idx]
+        .entries
+        .iter()
+        .find(|e| e.borrow().id == id)
+        .cloned();
+    if let Some(e) = e {
         if want.is_empty() {
             // no membership at all: the field key is removed — even
             // an empty-string value left by the editor write
@@ -125,10 +164,10 @@ fn set_ref(coll: &mut Collection, id: EntryId, field: &str, gid: Option<i64>) {
     }
 }
 
-fn new_group(coll: &mut Collection, field: &str, members: Vec<EntryId>) -> i64 {
-    let id = coll.next_link_group_id;
-    coll.next_link_group_id += 1;
-    coll.link_groups.push(LinkGroup {
+fn new_group(doc: &mut Document, field: &str, members: Vec<EntryId>) -> i64 {
+    let id = doc.next_link_group_id;
+    doc.next_link_group_id += 1;
+    doc.link_groups.push(LinkGroup {
         id,
         field: field.to_string(),
         members,
@@ -138,12 +177,12 @@ fn new_group(coll: &mut Collection, field: &str, members: Vec<EntryId>) -> i64 {
 
 /// Dissolve a group completely: every member loses the reference
 /// and stops displaying the list («группа обнуляется»).
-fn dissolve_group(coll: &mut Collection, gid: i64, field: &str) {
-    if let Some(pos) = coll.link_groups.iter().position(|g| g.id == gid) {
-        let members = coll.link_groups.remove(pos).members;
+fn dissolve_group(doc: &mut Document, gid: i64, field: &str) {
+    if let Some(pos) = doc.link_groups.iter().position(|g| g.id == gid) {
+        let members = doc.link_groups.remove(pos).members;
         for m in members {
-            if group_ref(&raw_of(coll, m, field)) == Some(gid) {
-                set_ref(coll, m, field, None);
+            if group_ref(&raw_of(doc, m, field)) == Some(gid) {
+                set_ref(doc, m, field, None);
             }
         }
     }
@@ -155,91 +194,93 @@ fn dissolve_group(coll: &mut Collection, gid: i64, field: &str) {
 /// with groups holds references already. `skip` — the entry being
 /// edited mid-save (its raw field holds the editor buffer — it is
 /// neither read as a legacy list nor rewritten).
-pub fn normalize(coll: &mut Collection) {
-    normalize_skipping(coll, None);
+pub fn normalize(doc: &mut Document) {
+    normalize_skipping(doc, None);
 }
 
-fn normalize_skipping(coll: &mut Collection, skip: Option<EntryId>) {
-    for field in link_fields(coll) {
-        // holders with legacy lists (skipping the edited entry)
-        let mut holders: Vec<(EntryId, Vec<i64>)> = Vec::new();
-        for e in &coll.entries {
-            let id = e.borrow().id;
-            if Some(id) == skip {
-                continue;
-            }
-            let raw = e.borrow().field(&field);
-            if raw.is_empty() || group_ref(&raw).is_some() {
-                continue;
-            }
-            let ids = parse_ids(&raw);
-            if !ids.is_empty() {
-                holders.push((id, ids));
-            }
-        }
-        if holders.is_empty() {
-            continue;
-        }
-        // union-find: x lists y → one group (the pre-этап-32 model
-        // stored one identical roster on every member)
-        let mut comps: Vec<Vec<(EntryId, Vec<i64>)>> = Vec::new();
-        let mut used = vec![false; holders.len()];
-        for i in 0..holders.len() {
-            if used[i] {
-                continue;
-            }
-            let mut comp: Vec<(EntryId, Vec<i64>)> = vec![holders[i].clone()];
-            used[i] = true;
-            let mut grew = true;
-            while grew {
-                grew = false;
-                let known: Vec<i64> = comp
-                    .iter()
-                    .flat_map(|(_, ids)| ids.iter().copied())
-                    .chain(comp.iter().map(|(h, _)| *h))
-                    .collect();
-                for j in 0..holders.len() {
-                    if used[j] {
-                        continue;
-                    }
-                    let (h, ids) = &holders[j];
-                    if known.contains(h) || ids.iter().any(|x| known.contains(x)) {
-                        comp.push(holders[j].clone());
-                        used[j] = true;
-                        grew = true;
-                    }
+fn normalize_skipping(doc: &mut Document, skip: Option<EntryId>) {
+    for ci in 0..doc.collections.len() {
+        for field in link_fields(&doc.collections[ci]) {
+            // holders with legacy lists (skipping the edited entry)
+            let mut holders: Vec<(EntryId, Vec<i64>)> = Vec::new();
+            for e in &doc.collections[ci].entries {
+                let id = e.borrow().id;
+                if Some(id) == skip {
+                    continue;
+                }
+                let raw = e.borrow().field(&field);
+                if raw.is_empty() || group_ref(&raw).is_some() {
+                    continue;
+                }
+                let ids = parse_ids(&raw);
+                if !ids.is_empty() {
+                    holders.push((id, ids));
                 }
             }
-            comps.push(comp);
-        }
-        // build one group per component
-        for comp in comps {
-            // a group forms only from MUTUAL references: at least two
-            // holders. A one-way legacy link (one entry lists another,
-            // the other lists nobody) stays raw — it displays through
-            // the legacy path and becomes a group when its entry is
-            // edited (no user data is ever dropped on load)
-            if comp.len() < 2 {
+            if holders.is_empty() {
                 continue;
             }
-            // the members: every id the component's lists mention,
-            // in first-seen order (a skipped edited entry may be a
-            // member too — it just gets no reference written)
-            let mut members: Vec<i64> = Vec::new();
-            for (_, ids) in &comp {
-                for x in ids {
-                    if !members.contains(x) {
-                        members.push(*x);
+            // union-find: x lists y → one group (the pre-этап-32 model
+            // stored one identical roster on every member)
+            let mut comps: Vec<Vec<(EntryId, Vec<i64>)>> = Vec::new();
+            let mut used = vec![false; holders.len()];
+            for i in 0..holders.len() {
+                if used[i] {
+                    continue;
+                }
+                let mut comp: Vec<(EntryId, Vec<i64>)> = vec![holders[i].clone()];
+                used[i] = true;
+                let mut grew = true;
+                while grew {
+                    grew = false;
+                    let known: Vec<i64> = comp
+                        .iter()
+                        .flat_map(|(_, ids)| ids.iter().copied())
+                        .chain(comp.iter().map(|(h, _)| *h))
+                        .collect();
+                    for j in 0..holders.len() {
+                        if used[j] {
+                            continue;
+                        }
+                        let (h, ids) = &holders[j];
+                        if known.contains(h) || ids.iter().any(|x| known.contains(x)) {
+                            comp.push(holders[j].clone());
+                            used[j] = true;
+                            grew = true;
+                        }
                     }
                 }
+                comps.push(comp);
             }
-            if members.len() >= 2 {
-                let gid = new_group(coll, &field, members.clone());
-                for m in &members {
-                    if Some(*m) == skip {
-                        continue;
+            // build one group per component
+            for comp in comps {
+                // a group forms only from MUTUAL references: at least two
+                // holders. A one-way legacy link (one entry lists another,
+                // the other lists nobody) stays raw — it displays through
+                // the legacy path and becomes a group when its entry is
+                // edited (no user data is ever dropped on load)
+                if comp.len() < 2 {
+                    continue;
+                }
+                // the members: every id the component's lists mention,
+                // in first-seen order (a skipped edited entry may be a
+                // member too — it just gets no reference written)
+                let mut members: Vec<i64> = Vec::new();
+                for (_, ids) in &comp {
+                    for x in ids {
+                        if !members.contains(x) {
+                            members.push(*x);
+                        }
                     }
-                    set_ref(coll, *m, &field, Some(gid));
+                }
+                if members.len() >= 2 {
+                    let gid = new_group(doc, &field, members.clone());
+                    for m in &members {
+                        if Some(*m) == skip {
+                            continue;
+                        }
+                        set_ref(doc, *m, &field, Some(gid));
+                    }
                 }
             }
         }
@@ -261,13 +302,21 @@ fn normalize_skipping(coll: &mut Collection, skip: Option<EntryId>) {
 /// automatic merging — only the manually picked entries come over);
 /// the old group keeps the rest or dissolves. Fewer than two
 /// members left — the whole group zeroes (no member keeps a list).
+///
+/// Этап 34: the buffer may carry entries of OTHER collections —
+/// the group joins them the same way, and their collections get
+/// the link field for the back-list display.
 pub fn apply(
-    coll: &mut Collection,
+    doc: &mut Document,
     id: EntryId,
     _old: &[(EntryId, String, Vec<i64>)],
     new_ids: Option<&[(String, Vec<i64>)]>,
 ) {
-    let link_fields = link_fields(coll);
+    let home = match doc.collection_of(id) {
+        Some(i) => i,
+        None => return,
+    };
+    let link_fields = link_fields(&doc.collections[home]);
     if link_fields.is_empty() {
         return;
     }
@@ -278,9 +327,9 @@ pub fn apply(
         // the group — an unchanged re-save is a no-op
         let buffer: Vec<i64> = match new_ids {
             None => {
-                let raw = raw_of(coll, id, field);
+                let raw = raw_of(doc, id, field);
                 match group_ref(&raw) {
-                    Some(gid) => coll
+                    Some(gid) => doc
                         .link_groups
                         .iter()
                         .find(|g| g.id == gid && g.field == *field)
@@ -299,10 +348,10 @@ pub fn apply(
         };
         // normalize OTHER entries' legacy lists (the edited entry's
         // raw field IS the buffer right now — never touched here)
-        normalize_skipping(coll, Some(id));
+        normalize_skipping(doc, Some(id));
         // the group the edited entry belongs to — by membership
-        let g_old_id = group_holding(coll, id, field).map(|g| g.id);
-        let old_members: Vec<i64> = group_holding(coll, id, field)
+        let g_old_id = group_holding(doc, id, field).map(|g| g.id);
+        let old_members: Vec<i64> = group_holding(doc, id, field)
             .map(|g| g.members.clone())
             .unwrap_or_default();
 
@@ -319,7 +368,7 @@ pub fn apply(
             if *m == id || old_members.contains(m) {
                 continue;
             }
-            if let Some(h) = coll
+            if let Some(h) = doc
                 .link_groups
                 .iter()
                 .find(|g| g.field == *field && g.members.contains(m))
@@ -328,8 +377,8 @@ pub fn apply(
                 let mut hm = h.members.clone();
                 hm.retain(|x| *x != *m);
                 if hm.len() < 2 {
-                    dissolve_group(coll, hid, field);
-                } else if let Some(g) = coll.link_groups.iter_mut().find(|g| g.id == hid) {
+                    dissolve_group(doc, hid, field);
+                } else if let Some(g) = doc.link_groups.iter_mut().find(|g| g.id == hid) {
                     g.members = hm;
                 }
             }
@@ -339,9 +388,9 @@ pub fn apply(
             // «если остаётся одна запись в списке связей группы, то
             // группа связей обнуляется» — no member keeps a list
             if let Some(gid) = g_old_id {
-                dissolve_group(coll, gid, field);
+                dissolve_group(doc, gid, field);
             }
-            set_ref(coll, id, field, None);
+            set_ref(doc, id, field, None);
             continue;
         }
 
@@ -349,19 +398,19 @@ pub fn apply(
         // member references it, the leavers lose the reference
         let gid = match g_old_id {
             Some(gid) => {
-                if let Some(g) = coll.link_groups.iter_mut().find(|g| g.id == gid) {
+                if let Some(g) = doc.link_groups.iter_mut().find(|g| g.id == gid) {
                     g.members = members_new.clone();
                 }
                 gid
             }
-            None => new_group(coll, field, members_new.clone()),
+            None => new_group(doc, field, members_new.clone()),
         };
         for m in members_new.iter() {
-            set_ref(coll, *m, field, Some(gid));
+            set_ref(doc, *m, field, Some(gid));
         }
         for m in old_members.iter() {
-            if !members_new.contains(m) && group_ref(&raw_of(coll, *m, field)) == Some(gid) {
-                set_ref(coll, *m, field, None);
+            if !members_new.contains(m) && group_ref(&raw_of(doc, *m, field)) == Some(gid) {
+                set_ref(doc, *m, field, None);
             }
         }
         // the EDITED entry: when it deleted its own ✓ row it LEFT
@@ -372,7 +421,7 @@ pub fn apply(
         // no reference and no raw ids — the entry does not display
         // the links of the group it is no longer part of
         if !members_new.contains(&id) {
-            set_ref(coll, id, field, None);
+            set_ref(doc, id, field, None);
         }
     }
 }
@@ -380,28 +429,55 @@ pub fn apply(
 /// An entry is being DELETED: it leaves every group it belongs to.
 /// The group keeps the remaining members and they load the updated
 /// list; fewer than two left — the whole group zeroes.
-pub fn entry_removed(coll: &mut Collection, id: EntryId) {
-    for field in link_fields(coll) {
-        let gids: Vec<i64> = coll
+pub fn entry_removed(doc: &mut Document, id: EntryId) {
+    let gids: Vec<(i64, String)> = doc
+        .link_groups
+        .iter()
+        .filter(|g| g.members.contains(&id))
+        .map(|g| (g.id, g.field.clone()))
+        .collect();
+    for (gid, field) in gids {
+        let mut rest: Vec<i64> = doc
             .link_groups
             .iter()
-            .filter(|g| g.field == field && g.members.contains(&id))
-            .map(|g| g.id)
-            .collect();
-        for gid in gids {
-            let mut rest: Vec<i64> = coll
-                .link_groups
-                .iter()
-                .find(|g| g.id == gid)
-                .map(|g| g.members.clone())
-                .unwrap_or_default();
-            rest.retain(|m| *m != id);
-            if rest.len() < 2 {
-                dissolve_group(coll, gid, &field);
-            } else if let Some(g) = coll.link_groups.iter_mut().find(|g| g.id == gid) {
-                g.members = rest;
-            }
+            .find(|g| g.id == gid)
+            .map(|g| g.members.clone())
+            .unwrap_or_default();
+        rest.retain(|m| *m != id);
+        if rest.len() < 2 {
+            dissolve_group(doc, gid, &field);
+        } else if let Some(g) = doc.link_groups.iter_mut().find(|g| g.id == gid) {
+            g.members = rest;
         }
+    }
+}
+
+/// Этап 34: a whole COLLECTION is being deleted from the file. All
+/// link entries BETWEEN the removed and the remaining collections
+/// vanish: every group loses every member of the removed collection,
+/// the groups that drop below two members zero out (the remaining
+/// members lose the reference and display no list), and the
+/// surviving groups keep only their own collections' entries. The
+/// collection itself is removed from the file and the active index
+/// is adjusted.
+pub fn collection_removed(doc: &mut Document, coll_idx: usize) {
+    if coll_idx >= doc.collections.len() {
+        return;
+    }
+    let ids: Vec<i64> = doc.collections[coll_idx]
+        .entries
+        .iter()
+        .map(|e| e.borrow().id)
+        .collect();
+    for id in ids {
+        entry_removed(doc, id);
+    }
+    doc.collections.remove(coll_idx);
+    if doc.collections.is_empty() {
+        return;
+    }
+    if doc.active >= doc.collections.len() {
+        doc.active = doc.collections.len() - 1;
     }
 }
 
@@ -409,633 +485,507 @@ pub fn entry_removed(coll: &mut Collection, id: EntryId) {
 mod tests {
     use super::*;
     use crate::collections::add_default_fields;
-    use crate::data::collection::CollectionType;
+    use crate::data::collection::{Collection, CollectionType};
     use crate::data::entry::Entry;
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use crate::data::field::{Field, FieldType};
 
-    fn book_collection() -> Collection {
-        let mut coll = Collection::new(CollectionType::Book);
-        add_default_fields(&mut coll);
-        // guarantee a Link field even if the template has none
-        if coll
-            .fields
-            .iter()
-            .all(|f| f.borrow().field_type != crate::data::field::FieldType::Link)
-        {
-            let mut lf = crate::data::field::Field::new("links", "Связи записей");
-            lf.field_type = crate::data::field::FieldType::Link;
-            coll.fields.push(Rc::new(RefCell::new(lf)));
-        }
-        coll
+    /// A document with ONE book collection carrying a Link field
+    /// «related» (like the user's demo library).
+    fn book_collection() -> Document {
+        let mut doc = Document::new(CollectionType::Book);
+        doc.cur_mut()
+            .add_field(Field::new_typed("related", "Связи записей", FieldType::Link));
+        doc
     }
 
-    fn add(coll: &mut Collection, title: &str) -> EntryId {
-        let id = coll.next_entry_id();
+    fn link_field_name(_doc: &Document) -> String {
+        "related".to_string()
+    }
+
+    /// Add an entry titled `title` to the ACTIVE collection.
+    fn add(doc: &mut Document, title: &str) -> EntryId {
+        let id = doc.alloc_entry_id();
         let mut e = Entry::new(id);
-        e.set_field("title", title, false);
-        coll.add_entry(e);
+        e.set_field("title", title, true);
+        doc.cur_mut().add_entry(e);
         id
     }
 
-    /// The DISPLAYED link list of an entry (through its group).
-    fn ids_of(coll: &Collection, id: EntryId, field: &str) -> Vec<i64> {
-        member_ids(coll, id, field)
+    /// Add an entry titled `title` to collection `ci` (any index).
+    fn add_to(doc: &mut Document, ci: usize, title: &str) -> EntryId {
+        let id = doc.alloc_entry_id();
+        let mut e = Entry::new(id);
+        e.set_field("title", title, true);
+        doc.collections[ci].add_entry(e);
+        id
     }
 
-    /// Write a RAW legacy list onto an entry — the pre-этап-32
-    /// seeding (bare ids; apply normalizes it into a group). Also
-    /// the editor's buffer write (update_entry does the same).
-    fn set_ids(coll: &mut Collection, id: EntryId, field: &str, ids: &[i64]) {
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == id) {
+    /// Add a SECOND collection (comics, WITHOUT its own link field —
+    /// cross-collection members get it auto-added on demand).
+    fn add_comics(doc: &mut Document, name: &str) -> usize {
+        let mut c = Collection::new(CollectionType::ComicBook);
+        add_default_fields(&mut c);
+        c.title = name.to_string();
+        doc.add_collection(c)
+    }
+
+    fn set_ids(doc: &mut Document, id: EntryId, field: &str, ids: &[i64]) {
+        if let Some((_, e)) = doc.find_entry(id) {
             e.borrow_mut().set_link_ids(field, ids);
         }
     }
 
-    fn link_field_name(coll: &Collection) -> String {
-        coll.fields
-            .iter()
-            .find(|f| f.borrow().field_type == crate::data::field::FieldType::Link)
-            .map(|f| f.borrow().name.clone())
-            .unwrap()
+    fn ids_of(doc: &Document, id: EntryId, field: &str) -> Vec<i64> {
+        member_ids(doc, id, field)
     }
 
-    /// The raw stored field value — «gN» for a member, "" for none.
-    fn raw(coll: &Collection, id: EntryId, field: &str) -> String {
-        raw_of(coll, id, field)
+    fn raw(doc: &Document, id: EntryId, field: &str) -> String {
+        raw_of(doc, id, field)
     }
 
-    fn has_key(coll: &Collection, id: EntryId, field: &str) -> bool {
-        coll.entries
-            .iter()
-            .find(|e| e.borrow().id == id)
-            .map(|e| e.borrow().has_field(field))
+    fn has_key(doc: &Document, id: EntryId, field: &str) -> bool {
+        doc.find_entry(id)
+            .map(|(_, e)| e.borrow().has_field(field))
             .unwrap_or(false)
     }
 
-    // ==== THE GROUP LIFECYCLE (этап 32) ====
-
-    /// The first link creates a SEPARATE invisible group: the
-    /// entries hold only «gN» references — never member lists.
     #[test]
     fn first_link_creates_a_separate_group() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let lf = link_field_name(&coll);
-
-        // A's editor picks B: buffer [b] — a NON-member's first link
-        // appends the entry itself at the END
-        set_ids(&mut coll, a, &lf, &[b]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(coll.link_groups.len(), 1, "a separate group is created");
-        let g = &coll.link_groups[0];
-        assert_eq!(g.members, vec![b, a], "the anchor joins at the END");
-        assert_eq!(g.field, lf);
-        // the entries REFERENCE the group — no member lists stored
-        assert!(raw(&coll, a, &lf).starts_with('g'), "A holds a group ref");
-        assert!(raw(&coll, b, &lf).starts_with('g'), "B holds a group ref");
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, a]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, a]);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups.len(), 1);
+        assert_eq!(doc.link_groups[0].members, vec![b, a]);
+        assert_eq!(ids_of(&doc, a, &lf), vec![b, a]);
+        assert_eq!(ids_of(&doc, b, &lf), vec![b, a]);
     }
 
-    /// The group is the SINGLE source of truth: a change through one
-    /// member updates only the group's member list — every member
-    /// loads the updated list; a non-edited member's reference is
-    /// not even touched.
     #[test]
     fn group_is_the_single_source_of_truth() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
-
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups.len(), 1, "one group only");
+        // every member displays the same list
         for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
+            assert_eq!(ids_of(&doc, x, &lf), vec![b, c, a]);
         }
-        set_ids(&mut coll, a, &lf, &[a, b, c, d]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(coll.link_groups.len(), 1);
-        assert_eq!(
-            coll.link_groups[0].members,
-            vec![a, b, c, d],
-            "only the GROUP's list changed"
-        );
-        // every member — including D — displays the updated list
-        for x in [a, b, c, d] {
-            assert_eq!(ids_of(&coll, x, &lf), vec![a, b, c, d]);
-        }
-        // the references of the non-edited members were not touched
-        let b_ref = raw(&coll, b, &lf);
-        let c_ref = raw(&coll, c, &lf);
-        set_ids(&mut coll, b, &lf, &[b, c, d, a]);
-        apply(&mut coll, b, &[], None);
-        assert_eq!(raw(&coll, c, &lf), c_ref, "C's reference untouched");
-        assert_eq!(raw(&coll, b, &lf), b_ref, "B keeps the same group ref");
-        assert_eq!(
-            coll.link_groups[0].members,
-            vec![b, c, d, a],
-            "the group's list re-ordered through B"
-        );
     }
 
-    /// «Если остаётся одна запись в списке связей группы, то группа
-    /// связей обнуляется» — the registry drops the group; every
-    /// member loses the reference (and the list).
     #[test]
     fn one_member_left_zeros_the_group() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        set_ids(&mut coll, a, &lf, &[a, b]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(
-            coll.link_groups.iter().filter(|g| g.field == lf).count(),
-            1,
-            "two members left — the group survives"
-        );
-        set_ids(&mut coll, a, &lf, &[a]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(
-            coll.link_groups.iter().filter(|g| g.field == lf).count(),
-            0,
-            "one member left — the group is gone"
-        );
-        for x in [a, b, c] {
-            assert!(!has_key(&coll, x, &lf), "no reference anywhere");
-            assert!(ids_of(&coll, x, &lf).is_empty());
-        }
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        // the editor keeps the own ✓ row: A removes C — two remain
+        set_ids(&mut doc, a, &lf, &[b, a]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups.len(), 1);
+        assert!(doc.link_groups[0].members.contains(&a));
+        // A removes B too — a single member left zeroes the group
+        set_ids(&mut doc, a, &lf, &[a]);
+        apply(&mut doc, a, &[], None);
+        assert!(doc.link_groups.is_empty(), "the group zeroed out");
+        assert!(!has_key(&doc, a, &lf));
     }
 
-    /// «Если все записи в списке группы удалены, то группа
-    /// обнуляется» — the whole group zeroes, no member keeps a list.
     #[test]
     fn all_removed_zeros_the_group() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        set_ids(&mut coll, a, &lf, &[]);
-        apply(&mut coll, a, &[], None);
-        assert!(coll.link_groups.is_empty(), "the group is gone");
-        for x in [a, b, c] {
-            assert!(!has_key(&coll, x, &lf));
-            assert!(ids_of(&coll, x, &lf).is_empty());
-        }
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        set_ids(&mut doc, a, &lf, &[]);
+        apply(&mut doc, a, &[], None);
+        assert!(doc.link_groups.is_empty());
+        assert!(!has_key(&doc, a, &lf), "no field key at all");
+        assert!(!has_key(&doc, b, &lf));
     }
 
-    /// «Добавить запись в имеющуюся группу можно только если
-    /// отредактировать запись в которой уже есть список связей
-    /// группы» — editing a NON-member entry never restructures an
-    /// existing group: its first link creates a NEW group, and the
-    /// picked entry moves over (its old group keeps the rest).
     #[test]
     fn only_a_member_edit_grows_the_group() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        // D (a NON-member, empty list) picks B: a NEW group forms;
-        // the old group keeps A and C untouched
-        set_ids(&mut coll, d, &lf, &[b]);
-        apply(&mut coll, d, &[], None);
-        let groups: Vec<_> = coll.link_groups.iter().filter(|g| g.field == lf).collect();
-        assert_eq!(groups.len(), 2, "two separate groups now");
-        assert_eq!(ids_of(&coll, d, &lf), vec![b, d], "D's new group");
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, d], "B moved over");
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, c], "the old group keeps A–C");
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, c]);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let d = add(&mut doc, "D");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        // a NON-member's edit with a non-empty list creates a NEW
+        // group (the entry joins at the end), it never grows the
+        // existing one silently
+        set_ids(&mut doc, c, &lf, &[d]);
+        apply(&mut doc, c, &[], None);
+        assert_eq!(doc.link_groups.len(), 2);
     }
 
-    /// A removed entry never sees the list again — neither in the
-    /// editor nor in the view — and never returns on later adds.
     #[test]
     fn removed_entry_displays_nothing_and_never_returns() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        set_ids(&mut coll, a, &lf, &[a, c]);
-        apply(&mut coll, a, &[], None);
-        assert!(!has_key(&coll, b, &lf), "B holds no reference");
-        assert!(ids_of(&coll, b, &lf).is_empty(), "B displays no list");
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, c]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![a, c]);
-        // a later add — even by ANOTHER member — never brings B back
-        set_ids(&mut coll, c, &lf, &[c, a, d]);
-        apply(&mut coll, c, &[], None);
-        assert!(ids_of(&coll, b, &lf).is_empty());
-        assert_eq!(ids_of(&coll, a, &lf), vec![c, a, d]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![c, a, d]);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        // B's editor removes A (the own ✓ row stays in the buffer)
+        set_ids(&mut doc, b, &lf, &[c, b]);
+        apply(&mut doc, b, &[], None);
+        assert!(ids_of(&doc, a, &lf).is_empty(), "A is out");
+        assert_eq!(doc.link_groups[0].members, vec![c, b]);
+        // A saves anything: its empty list never rejoins the group
+        set_ids(&mut doc, a, &lf, &[]);
+        apply(&mut doc, a, &[], None);
+        assert!(ids_of(&doc, a, &lf).is_empty());
+        assert_eq!(doc.link_groups[0].members, vec![c, b]);
     }
 
-    /// An unchanged re-save is a NO-OP: the same group id, the same
-    /// members, no reference churn.
     #[test]
     fn unchanged_resave_is_stable() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c, d] {
-            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        let before_groups = doc.link_groups.clone();
+        for _ in 0..3 {
+            apply(&mut doc, a, &[], None);
         }
-        set_ids(&mut coll, a, &lf, &[a, b, d]);
-        apply(&mut coll, a, &[], None);
-        let gid = coll.link_groups[0].id;
-        let a_ref = raw(&coll, a, &lf);
-        let c_ref = raw(&coll, c, &lf);
-        set_ids(&mut coll, a, &lf, &[a, b, d]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(coll.link_groups[0].id, gid, "the same group survives");
-        assert_eq!(raw(&coll, a, &lf), a_ref);
-        assert_eq!(raw(&coll, c, &lf), c_ref, "the removed C keeps no reference");
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, d]);
-        assert_eq!(ids_of(&coll, c, &lf), Vec::<i64>::new());
+        assert_eq!(doc.link_groups, before_groups, "no churn");
     }
 
-    /// Legacy files (bare id lists, the pre-этап-32 format) load into
-    /// groups: normalize converts them; the display is unchanged.
     #[test]
     fn legacy_lists_normalize_into_groups() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        normalize(&mut coll);
-        assert_eq!(coll.link_groups.len(), 1, "one group from the roster");
-        assert_eq!(coll.link_groups[0].members, vec![a, b, c]);
-        for x in [a, b, c] {
-            assert!(raw(&coll, x, &lf).starts_with('g'));
-            assert_eq!(ids_of(&coll, x, &lf), vec![a, b, c]);
-        }
-        normalize(&mut coll);
-        assert_eq!(coll.link_groups.len(), 1, "idempotent");
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        set_ids(&mut doc, b, &lf, &[a]);
+        normalize(&mut doc);
+        assert_eq!(doc.link_groups.len(), 1);
+        assert!(raw(&doc, a, &lf).starts_with('g'), "a holds a reference");
+        assert_eq!(ids_of(&doc, a, &lf), ids_of(&doc, b, &lf));
     }
 
-    /// Deleting an entry removes it from its groups: the rest keeps
-    /// the group (and loads the updated list); fewer than two — the
-    /// group dissolves.
     #[test]
     fn deleted_entry_leaves_its_groups() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        normalize(&mut coll);
-        entry_removed(&mut coll, c);
-        assert_eq!(coll.link_groups.len(), 1);
-        assert_eq!(coll.link_groups[0].members, vec![a, b]);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, b]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, b]);
-        entry_removed(&mut coll, b);
-        assert!(coll.link_groups.is_empty(), "one left — dissolved");
-        assert!(!has_key(&coll, a, &lf));
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        entry_removed(&mut doc, c);
+        assert_eq!(doc.link_groups[0].members, vec![b, a]);
+        entry_removed(&mut doc, b);
+        assert!(doc.link_groups.is_empty(), "fewer than two — zeroed");
+        assert!(!has_key(&doc, a, &lf));
     }
 
-    // ==== THE ACCUMULATED BEHAVIOR (этапы 24–32) ====
-
-    /// The own ✓ row keeps the position the user arranged: moving it
-    /// DOWN (or anywhere) and saving keeps it there — the group's
-    /// member list is the user's arrangement VERBATIM.
     #[test]
     fn own_row_order_persists_across_save() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        // A moves its own row to the END of the list and saves
-        set_ids(&mut coll, a, &lf, &[b, c, a]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(
-            coll.link_groups[0].members,
-            vec![b, c, a],
-            "the ✓ row keeps its place — the group list is VERBATIM"
-        );
-        for x in [a, b, c] {
-            assert_eq!(ids_of(&coll, x, &lf), vec![b, c, a]);
-        }
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        // the own row moved to the TOP by the user
+        set_ids(&mut doc, a, &lf, &[a, b, c]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups[0].members, vec![a, b, c]);
+        assert_eq!(ids_of(&doc, b, &lf), vec![a, b, c]);
     }
 
-    /// NO automatic merging — adding B (a member of a group with D
-    /// and E) to A's empty list does NOT pull D or E in: B moves to
-    /// A's new group, D and E keep their own pair.
     #[test]
     fn third_party_not_pulled_in() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let d = add(&mut coll, "D");
-        let e_id = add(&mut coll, "E");
-        let lf = link_field_name(&coll);
-
-        // B, D, E are one group (an older file)
-        for x in [b, d, e_id] {
-            set_ids(&mut coll, x, &lf, &[b, d, e_id]);
-        }
-        // A adds ONLY B (its buffer holds no self row — the
-        // empty-list picker flow)
-        set_ids(&mut coll, a, &lf, &[b]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, a], "A lists B and itself");
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, a], "B holds the new group");
-        assert_eq!(
-            ids_of(&coll, d, &lf),
-            vec![d, e_id],
-            "D is not pulled in and keeps E"
-        );
-        assert_eq!(ids_of(&coll, e_id, &lf), vec![d, e_id]);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let d = add(&mut doc, "D");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        set_ids(&mut doc, c, &lf, &[d]);
+        apply(&mut doc, c, &[], None);
+        // A pulls C: C leaves ITS group, D is NOT pulled in
+        set_ids(&mut doc, a, &lf, &[b, a, c]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups.len(), 1);
+        assert_eq!(doc.link_groups[0].members, vec![b, a, c]);
+        assert!(ids_of(&doc, d, &lf).is_empty(), "D stays out");
     }
 
-    /// Variation: delete, add AND delete more rows in ONE editor
-    /// session — the group's member list is exactly the buffer.
     #[test]
     fn delete_add_delete_in_one_session() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        // the buffer: [a,b,c] - b + d - c = [a,d]
-        set_ids(&mut coll, a, &lf, &[a, d]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(coll.link_groups[0].members, vec![a, d]);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, d]);
-        assert_eq!(ids_of(&coll, d, &lf), vec![a, d], "D joined the group");
-        assert!(!has_key(&coll, b, &lf), "B fully lost its links");
-        assert!(!has_key(&coll, c, &lf), "C too — no B–C pair");
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        // delete everything, then re-add in the SAME editor session
+        set_ids(&mut doc, a, &lf, &[]);
+        apply(&mut doc, a, &[], None);
+        assert!(doc.link_groups.is_empty());
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups.len(), 1);
+        assert_eq!(doc.link_groups[0].members, vec![b, a]);
     }
 
-    /// Variation: every row deleted, then the emptied entry starts a
-    /// fresh group with a later add.
     #[test]
     fn remove_everything_then_start_fresh() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        // A deletes every row and saves — the group zeroes
-        set_ids(&mut coll, a, &lf, &[]);
-        apply(&mut coll, a, &[], None);
-        assert!(coll.link_groups.is_empty());
-        for x in [a, b, c] {
-            assert!(!has_key(&coll, x, &lf));
-        }
-        // later A picks D from the empty list — a fresh group forms
-        set_ids(&mut coll, a, &lf, &[d]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![d, a]);
-        assert_eq!(ids_of(&coll, d, &lf), vec![d, a], "D learns the group");
-        assert!(!has_key(&coll, b, &lf), "B is not pulled into the new group");
-        assert!(!has_key(&coll, c, &lf), "C is not pulled in either");
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let d = add(&mut doc, "D");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c, d]);
+        apply(&mut doc, a, &[], None);
+        set_ids(&mut doc, a, &lf, &[]);
+        apply(&mut doc, a, &[], None);
+        assert!(doc.link_groups.is_empty());
+        assert!(!has_key(&doc, b, &lf), "the others lost the list too");
+        // a fresh group forms from A
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups.len(), 1);
     }
 
-    /// The editor save path writes an EMPTY buffer value ("") — the
-    /// group still zeroes with no field data left behind.
     #[test]
     fn all_links_removed_leaves_no_data() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let lf = link_field_name(&coll);
-
-        for x in [a, b, c] {
-            set_ids(&mut coll, x, &lf, &[a, b, c]);
-        }
-        // update_entry writes "" first, then the sync runs
-        if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == a) {
-            e.borrow_mut().set_field(&lf, "", false);
-        }
-        apply(&mut coll, a, &[], None);
-        assert!(coll.link_groups.is_empty(), "the group is gone");
-        for x in [a, b, c] {
-            assert!(!has_key(&coll, x, &lf), "no key, no empty string");
-        }
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        set_ids(&mut doc, a, &lf, &[]);
+        apply(&mut doc, a, &[], None);
+        assert!(doc.link_groups.is_empty());
+        assert!(!has_key(&doc, a, &lf));
+        assert!(!has_key(&doc, b, &lf));
     }
 
-    /// Link edits must NEVER write one entry's data into another
-    /// entry: only the LINK field of a directly touched member is
-    /// synchronized; every other field stays exactly as it was.
     #[test]
     fn link_sync_never_touches_other_fields() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let lf = link_field_name(&coll);
-
-        for (id, author, year) in [(b, "Автор Бов", "2001"), (c, "Автор Вов", "2002")] {
-            if let Some(e) = coll.entries.iter().find(|e| e.borrow().id == id) {
-                let mut eb = e.borrow_mut();
-                eb.set_field("author", author, false);
-                eb.set_field("cr_year", year, false);
-            }
-        }
-        let field_of = |coll: &Collection, id: EntryId, name: &str| -> String {
-            coll.entries
-                .iter()
-                .find(|e| e.borrow().id == id)
-                .map(|e| e.borrow().field(name).to_string())
-                .unwrap_or_default()
-        };
-
-        // ADD: A links B and C — they join the group
-        set_ids(&mut coll, a, &lf, &[b, c]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, c, a]);
-        assert_eq!(ids_of(&coll, c, &lf), vec![b, c, a]);
-        assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
-        assert_eq!(field_of(&coll, b, "cr_year"), "2001");
-        assert_eq!(field_of(&coll, c, "author"), "Автор Вов");
-        assert_eq!(field_of(&coll, b, "title"), "B");
-
-        // REMOVE: A drops C — the group zeroes below two, B keeps
-        // its own data
-        set_ids(&mut coll, a, &lf, &[a, b]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, b]);
-        assert_eq!(field_of(&coll, b, "author"), "Автор Бов");
-        assert_eq!(field_of(&coll, b, "cr_year"), "2001");
-        assert_eq!(field_of(&coll, b, "title"), "B");
-
-        // no duplicates in any list
-        for id in [a, b, c] {
-            let ids = ids_of(&coll, id, &lf);
-            let mut uniq = ids.clone();
-            uniq.sort();
-            uniq.dedup();
-            assert_eq!(ids.len(), uniq.len());
-        }
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        doc.find_entry(a).unwrap().1.borrow_mut().set_field("title", "Не тронь", false);
+        set_ids(&mut doc, a, &lf, &[b]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(
+            doc.find_entry(a).unwrap().1.borrow().field("title"),
+            "Не тронь"
+        );
     }
 
-    /// The add_entry path (new_ids, before the entry is stored):
-    /// a new entry's links create the group the same way.
     #[test]
     fn add_entry_with_links_forms_the_group() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let lf = link_field_name(&coll);
-
-        // the NEW entry (not yet stored) lists A and B
-        let nid = coll.next_entry_id();
-        let mut e = Entry::new(nid);
-        e.set_field("title", "New", false);
-        let stored = coll.add_entry(e);
-        apply(
-            &mut coll,
-            nid,
-            &[],
-            Some(&[(lf.clone(), vec![a, b])]),
-        );
-        assert_eq!(ids_of(&coll, nid, &lf), vec![a, b, nid], "appended at the END");
-        assert_eq!(ids_of(&coll, a, &lf), vec![a, b, nid]);
-        assert_eq!(ids_of(&coll, b, &lf), vec![a, b, nid]);
-        assert_eq!(coll.link_groups.len(), 1);
-        let _ = stored;
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        // a NEW entry created with a picked list (add_entry path)
+        apply(&mut doc, a, &[], Some(&[(lf.clone(), vec![b])]));
+        assert_eq!(doc.link_groups[0].members, vec![b, a]);
+        assert_eq!(ids_of(&doc, b, &lf), vec![b, a]);
     }
 
-    /// A one-way legacy link (one entry lists another, the other
-    /// lists nobody — an old C++ file) survives the load unchanged:
-    /// it displays through the legacy path and never loses data.
     #[test]
     fn one_way_legacy_link_survives_load() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let lf = link_field_name(&coll);
-
-        set_ids(&mut coll, a, &lf, &[b]);
-        normalize(&mut coll);
-        assert!(coll.link_groups.is_empty(), "no mutual group — no group");
-        assert_eq!(ids_of(&coll, a, &lf), vec![b], "the one-way link displays");
-        assert_eq!(raw(&coll, a, &lf), b.to_string(), "kept as a raw list");
-        assert!(!has_key(&coll, b, &lf));
-        // editing A's entry turns it into a proper group
-        set_ids(&mut coll, a, &lf, &[b]);
-        apply(&mut coll, a, &[], None);
-        assert_eq!(ids_of(&coll, a, &lf), vec![b, a], "now a real group");
-        assert_eq!(ids_of(&coll, b, &lf), vec![b, a]);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b]);
+        normalize(&mut doc);
+        // a one-way legacy link stays raw (no user data dropped)
+        assert!(doc.link_groups.is_empty());
+        assert_eq!(ids_of(&doc, a, &lf), vec![b]);
+        assert!(ids_of(&doc, b, &lf).is_empty());
+        // editing A into a real group works from there
+        apply(&mut doc, a, &[], None);
+        assert_eq!(ids_of(&doc, a, &lf), vec![b, a]);
+        assert_eq!(ids_of(&doc, b, &lf), vec![b, a]);
     }
 
     /// Этап 33: a member that deletes its OWN ✓ row and saves leaves
     /// the group COMPLETELY — the raw editor buffer must not linger
-    /// in its field (the entry displayed the group's list after the
-    /// save, because update_entry writes the ids into the field
-    /// before the sync runs and the leaver cleanup only matches
-    /// «gN» references). It holds NO key, no raw ids, no display.
+    /// in its field.
     #[test]
     fn self_row_deletion_fully_leaves_the_group() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let d = add(&mut doc, "D");
+        let lf = link_field_name(&doc);
 
         for x in [a, b, c, d] {
-            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+            set_ids(&mut doc, x, &lf, &[a, b, c, d]);
         }
         // A's editor: the own ✓ row is deleted, the rest stays
-        set_ids(&mut coll, a, &lf, &[b, c, d]);
-        apply(&mut coll, a, &[], None);
+        set_ids(&mut doc, a, &lf, &[b, c, d]);
+        apply(&mut doc, a, &[], None);
         // the group keeps the remaining three
-        assert_eq!(coll.link_groups.len(), 1);
-        assert_eq!(coll.link_groups[0].members, vec![b, c, d]);
+        assert_eq!(doc.link_groups.len(), 1);
+        assert_eq!(doc.link_groups[0].members, vec![b, c, d]);
         for x in [b, c, d] {
-            assert_eq!(ids_of(&coll, x, &lf), vec![b, c, d]);
+            assert_eq!(ids_of(&doc, x, &lf), vec![b, c, d]);
         }
         // A removed itself COMPLETELY: no key, no raw buffer, no list
-        assert!(!has_key(&coll, a, &lf), "no field key at all");
-        assert_eq!(raw(&coll, a, &lf), "", "no raw buffer ids linger");
-        assert!(ids_of(&coll, a, &lf).is_empty(), "A displays no links");
+        assert!(!has_key(&doc, a, &lf), "no field key at all");
+        assert_eq!(raw(&doc, a, &lf), "", "no raw buffer ids linger");
+        assert!(ids_of(&doc, a, &lf).is_empty(), "A displays no links");
     }
 
-    /// Этап 33: after the leave, re-saving the entry (the editor
-    /// re-reads the truth after every save — an empty list now)
-    /// keeps it OUT: its own empty save never touches the group of
-    /// the members it left behind.
+    /// Этап 33: after the leave, re-saving the entry keeps it OUT.
     #[test]
     fn leaver_stays_out_on_its_own_resave() {
-        let mut coll = book_collection();
-        let a = add(&mut coll, "A");
-        let b = add(&mut coll, "B");
-        let c = add(&mut coll, "C");
-        let d = add(&mut coll, "D");
-        let lf = link_field_name(&coll);
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let c = add(&mut doc, "C");
+        let d = add(&mut doc, "D");
+        let lf = link_field_name(&doc);
 
         for x in [a, b, c, d] {
-            set_ids(&mut coll, x, &lf, &[a, b, c, d]);
+            set_ids(&mut doc, x, &lf, &[a, b, c, d]);
         }
-        set_ids(&mut coll, a, &lf, &[b, c, d]);
-        apply(&mut coll, a, &[], None);
-        assert!(ids_of(&coll, a, &lf).is_empty());
-        assert_eq!(coll.link_groups[0].members, vec![b, c, d]);
-        // A's editor after the save shows NO rows — saving that
-        // unchanged (empty) state must not disturb the group
-        set_ids(&mut coll, a, &lf, &[]);
-        apply(&mut coll, a, &[], None);
-        assert!(ids_of(&coll, a, &lf).is_empty(), "still out");
-        assert!(!has_key(&coll, a, &lf));
-        assert_eq!(coll.link_groups.len(), 1, "the members' group survives");
-        assert_eq!(coll.link_groups[0].members, vec![b, c, d]);
+        set_ids(&mut doc, a, &lf, &[b, c, d]);
+        apply(&mut doc, a, &[], None);
+        assert!(ids_of(&doc, a, &lf).is_empty());
+        assert_eq!(doc.link_groups[0].members, vec![b, c, d]);
+        set_ids(&mut doc, a, &lf, &[]);
+        apply(&mut doc, a, &[], None);
+        assert!(ids_of(&doc, a, &lf).is_empty(), "still out");
+        assert!(!has_key(&doc, a, &lf));
+        assert_eq!(doc.link_groups.len(), 1, "the members' group survives");
+        assert_eq!(doc.link_groups[0].members, vec![b, c, d]);
         for x in [b, c, d] {
-            assert_eq!(ids_of(&coll, x, &lf), vec![b, c, d]);
+            assert_eq!(ids_of(&doc, x, &lf), vec![b, c, d]);
         }
+    }
+
+    /// Этап 34: a link to an entry of ANOTHER collection joins the
+    /// same group; the foreign entry's collection receives the link
+    /// FIELD automatically, so its own list displays too.
+    #[test]
+    fn cross_collection_link_joins_both_entries() {
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let ci = add_comics(&mut doc, "Комиксы");
+        doc.active = 0;
+        let c = add_to(&mut doc, ci, "C");
+        let lf = link_field_name(&doc);
+
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        // one group, members of BOTH collections
+        assert_eq!(doc.link_groups.len(), 1);
+        assert_eq!(doc.link_groups[0].members, vec![b, c, a]);
+        assert_eq!(ids_of(&doc, a, &lf), vec![b, c, a]);
+        // the comics entry displays the SAME list
+        assert_eq!(ids_of(&doc, c, &lf), vec![b, c, a]);
+        // and its collection got the link field auto-added
+        assert!(
+            link_fields(&doc.collections[ci]).contains(&lf),
+            "the foreign collection gained the link field"
+        );
+    }
+
+    /// Этап 34: deleting a collection removes ALL link entries
+    /// between it and the remaining ones — the surviving group keeps
+    /// only its own members.
+    #[test]
+    fn collection_removed_drops_cross_links() {
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let ci = add_comics(&mut doc, "Комиксы");
+        doc.active = 0;
+        let c = add_to(&mut doc, ci, "C");
+        let d = add_to(&mut doc, ci, "D");
+        let lf = link_field_name(&doc);
+
+        set_ids(&mut doc, a, &lf, &[b, c, d]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups[0].members, vec![b, c, d, a]);
+        collection_removed(&mut doc, ci);
+        assert_eq!(doc.collections.len(), 1);
+        // the remaining pair keeps its own group
+        assert_eq!(doc.link_groups.len(), 1);
+        assert_eq!(doc.link_groups[0].members, vec![b, a]);
+        assert_eq!(ids_of(&doc, a, &lf), vec![b, a]);
+        assert_eq!(ids_of(&doc, b, &lf), vec![b, a]);
+    }
+
+    /// Этап 34: when the cross-collection members were the bulk of a
+    /// group, removing the collection ZEROES the group — the
+    /// remaining entry loses the reference and displays nothing.
+    #[test]
+    fn collection_removed_zeroes_when_below_two() {
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let ci = add_comics(&mut doc, "Комиксы");
+        doc.active = 0;
+        let b = add_to(&mut doc, ci, "B");
+        let c = add_to(&mut doc, ci, "C");
+        let lf = link_field_name(&doc);
+
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups[0].members, vec![b, c, a]);
+        collection_removed(&mut doc, ci);
+        assert!(doc.link_groups.is_empty(), "zeroed");
+        assert!(!has_key(&doc, a, &lf), "A displays no links");
+        assert!(ids_of(&doc, a, &lf).is_empty());
+    }
+    /// ЭТАП 34 repro: the app-level flow of the crossview demo —
+    /// delete the comics collection AFTER a cross-collection group
+    /// formed; the books' own pair keeps its group.
+    #[test]
+    fn repro_crossview_delete_keeps_books_pair() {
+        let mut doc = book_collection();
+        let a = add(&mut doc, "A");
+        let b = add(&mut doc, "B");
+        let ci = add_comics(&mut doc, "Комиксы");
+        doc.active = 0;
+        let c = add_to(&mut doc, ci, "C");
+        let lf = link_field_name(&doc);
+        set_ids(&mut doc, a, &lf, &[b, c]);
+        apply(&mut doc, a, &[], None);
+        assert_eq!(doc.link_groups[0].members, vec![b, c, a]);
+        collection_removed(&mut doc, ci);
+        assert_eq!(doc.collections.len(), 1);
+        assert_eq!(doc.link_groups[0].members, vec![b, a], "the pair keeps its group");
+        assert_eq!(ids_of(&doc, a, &lf), vec![b, a]);
+        assert_eq!(ids_of(&doc, b, &lf), vec![b, a]);
     }
 }

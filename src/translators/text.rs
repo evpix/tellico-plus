@@ -10,7 +10,7 @@ use crate::data::document::Document;
 /// Export a simple text report, grouped by the first groupable field
 /// like the C++ text exporter's default grouping.
 pub fn export_text(doc: &Document, grouped: bool) -> Result<String, String> {
-    let coll = &doc.collection;
+    let coll = &doc.cur();
     let mut w = String::new();
     let _ = writeln!(w, "{}", coll.title);
     let _ = writeln!(w, "{}", "-".repeat(coll.title.chars().count().max(4)));
@@ -80,12 +80,12 @@ mod tests {
     #[test]
     fn text_export() {
         let mut doc = Document::new(CollectionType::Book);
-        let id = doc.collection.next_entry_id();
+        let id = doc.cur_mut().next_entry_id();
         let mut e = Entry::new(id);
         e.set_field("title", "A Book", false);
         e.set_field("author", "Doe, John", false);
         e.set_field("pub_year", "1990", false);
-        doc.collection.add_entry(e);
+        doc.cur_mut().add_entry(e);
         let t = export_text(&doc, false).unwrap();
         // title has Title format ("A" shifts): author Name format
         assert!(t.contains("Book, A by John Doe (1990)"));

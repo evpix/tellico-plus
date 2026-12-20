@@ -29,7 +29,10 @@ fn attr(s: &str) -> String {
 
 /// Serialize a full document: collection + images.
 pub fn write_document(doc: &crate::data::document::Document) -> Result<String, String> {
-    let coll = &doc.collection;
+    // a legacy `.tc`/`.xml` export carries the ACTIVE collection
+    // only — the original Tellico format has no notion of several
+    // collections in one file (этап 34)
+    let coll = doc.cur();
     let mut w = String::new();
     let _ = writeln!(w, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
     let _ = writeln!(w, r#"<!DOCTYPE tellico PUBLIC '{}' {}'>"#, DOCTYPE, DOCTYPE_URL);
@@ -38,19 +41,17 @@ pub fn write_document(doc: &crate::data::document::Document) -> Result<String, S
         r#"<tellico xmlns="http://periapsis.org/tellico/" syntaxVersion="{}">"#,
         SYNTAX_VERSION
     );
+    write_collection_body(&mut w, coll, &doc.link_groups, Some(doc));
+    // borrowers and filters sit at the document level of the legacy
+    // format (outside <collection>)
+    write_borrowers(&mut w, coll);
+    write_filters(&mut w, coll);
+    let _ = writeln!(w, "</tellico>");
+    Ok(w)
+}
 
-    // <collection>
-    let _ = writeln!(
-        w,
-        r#" <collection type="{}" title="{}">"#,
-        coll.coll_type.to_int(),
-        attr(&coll.title)
-    );
-    if coll.entry_title != "title" {
-        let _ = writeln!(w, r#"  <entryTitle>{}</entryTitle>"#, esc(&coll.entry_title));
-    }
-
-    // <fields>
+/// The `<fields>` block of a collection.
+pub(crate) fn write_fields(w: &mut String, coll: &Collection) {
     let _ = writeln!(w, "  <fields>");
     for f in &coll.fields {
         let fb = f.borrow();
@@ -77,19 +78,56 @@ pub fn write_document(doc: &crate::data::document::Document) -> Result<String, S
         let _ = writeln!(w, "   </field>");
     }
     let _ = writeln!(w, "  </fields>");
+}
+
+/// The body of one `<collection>` element: fields, the link groups
+/// visible to it, preamble/macros, entries. `doc_images` — the
+/// document image store for the legacy single-collection export
+/// (`None` in the `.tp` writer, which stores the images at the file
+/// level itself).
+pub(crate) fn write_collection_body(
+    w: &mut String,
+    coll: &Collection,
+    doc_groups: &[crate::data::links::LinkGroup],
+    doc_images: Option<&crate::data::document::Document>,
+) {
+    let _ = writeln!(
+        w,
+        r#" <collection type="{}" title="{}">"#,
+        coll.coll_type.to_int(),
+        attr(&coll.title)
+    );
+    if coll.entry_title != "title" {
+        let _ = writeln!(w, r#"  <entryTitle>{}</entryTitle>"#, esc(&coll.entry_title));
+    }
+    write_fields(w, coll);
 
     // the invisible link groups (этап 32): the single source of
     // truth of every link list, stored separately from the entries;
-    // a member entry holds only the «gN» reference in its field
-    if !coll.link_groups.is_empty() {
+    // a member entry holds only the «gN» reference in its field.
+    // In a legacy single-collection export the groups are filtered
+    // to the members that live in THIS collection (a cross-
+    // collection member cannot be represented in the format)
+    let own: Vec<&crate::data::links::LinkGroup> = doc_groups
+        .iter()
+        .filter(|g| {
+            g.field.is_empty()
+                || coll.fields.iter().any(|f| f.borrow().name == g.field)
+        })
+        .collect();
+    if !own.is_empty() {
         let _ = writeln!(w, "  <linkGroups>");
-        for g in &coll.link_groups {
-            let members = g
+        for g in own {
+            let members: Vec<String> = g
                 .members
                 .iter()
+                .filter(|m| coll.entries.iter().any(|e| e.borrow().id == **m))
                 .map(|m| m.to_string())
-                .collect::<Vec<_>>()
-                .join(" ");
+                .collect();
+            if members.len() < 2 {
+                continue;
+            }
+            let members = members.join(" ");
             let _ = writeln!(
                 w,
                 r#"   <group id="{}" field="{}">{}</group>"#,
@@ -125,82 +163,111 @@ pub fn write_document(doc: &crate::data::document::Document) -> Result<String, S
     // entries
     for e in &coll.entries {
         let snap = e.borrow().clone();
-        write_entry(&mut w, &snap, coll);
+        write_entry(w, &snap, coll);
     }
 
-    // images
-    if !doc.images.is_empty() {
-        let _ = writeln!(w, "  <images>");
-        for img in doc.images.iter() {
-            let _ = write!(
-                w,
-                r#"   <image format="{}" id="{}""#,
-                attr(&img.format),
-                attr(&img.id)
-            );
-            if img.width > 0 {
-                let _ = write!(w, r#" width="{}""#, img.width);
+    // images — the legacy export keeps them INSIDE the collection
+    if let Some(doc) = doc_images {
+        if !doc.images.is_empty() {
+            let _ = writeln!(w, "  <images>");
+            for img in doc.images.iter() {
+                let _ = write!(
+                    w,
+                    r#"   <image format="{}" id="{}""#,
+                    attr(&img.format),
+                    attr(&img.id)
+                );
+                if img.width > 0 {
+                    let _ = write!(w, r#" width="{}""#, img.width);
+                }
+                if img.height > 0 {
+                    let _ = write!(w, r#" height="{}""#, img.height);
+                }
+                let _ = writeln!(w, ">{}</image>", img.to_base64());
             }
-            if img.height > 0 {
-                let _ = write!(w, r#" height="{}""#, img.height);
-            }
-            let _ = writeln!(w, ">{}</image>", img.to_base64());
+            let _ = writeln!(w, "  </images>");
         }
-        let _ = writeln!(w, "  </images>");
     }
     let _ = writeln!(w, " </collection>");
+}
 
-    // borrowers
-    if !coll.borrowers.is_empty() {
-        let _ = writeln!(w, " <borrowers>");
-        for b in &coll.borrowers {
-            let _ = write!(
-                w,
-                r#"  <borrower name="{}" uid="{}">"#,
-                attr(&b.name),
-                attr(&b.uid)
-            );
-            for l in &b.loans {
-                let _ = writeln!(
-                    w,
-                    r#"   <loan uid="{}" loanDate="{}" dueDate="{}" entryRef="{}"></loan>"#,
-                    attr(&l.uid),
-                    attr(&l.loan_date),
-                    attr(&l.due_date),
-                    l.entry_id
-                );
-            }
-            let _ = writeln!(w, "  </borrower>");
-        }
-        let _ = writeln!(w, " </borrowers>");
+/// The `<borrowers>` block.
+pub(crate) fn write_borrowers(w: &mut String, coll: &Collection) {
+    if coll.borrowers.is_empty() {
+        return;
     }
-
-    // filters
-    if !coll.filters.is_empty() {
-        let _ = writeln!(w, " <filters>");
-        for f in &coll.filters {
+    let _ = writeln!(w, " <borrowers>");
+    for b in &coll.borrowers {
+        let _ = write!(
+            w,
+            r#"  <borrower name="{}" uid="{}">"#,
+            attr(&b.name),
+            attr(&b.uid)
+        );
+        for l in &b.loans {
             let _ = writeln!(
                 w,
-                r#"  <filter name="{}" match="{}">"#,
-                attr(&f.name),
-                if f.match_all { "all" } else { "any" }
+                r#"   <loan uid="{}" loanDate="{}" dueDate="{}" entryRef="{}"></loan>"#,
+                attr(&l.uid),
+                attr(&l.loan_date),
+                attr(&l.due_date),
+                l.entry_id
             );
-            for r in &f.rules {
-                let _ = writeln!(
-                    w,
-                    r#"   <rule field="{}" function="{}" pattern="{}"/>"#,
-                    attr(&r.field_name),
-                    r.function.clone().to_str(),
-                    attr(&r.pattern)
-                );
-            }
-            let _ = writeln!(w, "  </filter>");
         }
-        let _ = writeln!(w, " </filters>");
+        let _ = writeln!(w, "  </borrower>");
     }
+    let _ = writeln!(w, " </borrowers>");
+}
 
-    let _ = writeln!(w, "</tellico>");
-    Ok(w)
+/// The `<filters>` block.
+pub(crate) fn write_filters(w: &mut String, coll: &Collection) {
+    if coll.filters.is_empty() {
+        return;
+    }
+    let _ = writeln!(w, " <filters>");
+    for f in &coll.filters {
+        let _ = writeln!(
+            w,
+            r#"  <filter name="{}" match="{}">"#,
+            attr(&f.name),
+            if f.match_all { "all" } else { "any" }
+        );
+        for r in &f.rules {
+            let _ = writeln!(
+                w,
+                r#"   <rule field="{}" function="{}" pattern="{}"/>"#,
+                attr(&r.field_name),
+                r.function.clone().to_str(),
+                attr(&r.pattern)
+            );
+        }
+        let _ = writeln!(w, "  </filter>");
+    }
+    let _ = writeln!(w, " </filters>");
+}
+
+/// The document-level `<images>` block (the .tp format, этап 34).
+pub(crate) fn write_images(w: &mut String, images: &crate::data::image::ImageStore) {
+    if images.is_empty() {
+        return;
+    }
+    let _ = writeln!(w, "  <images>");
+    for img in images.iter() {
+        let _ = write!(
+            w,
+            r#"   <image format="{}" id="{}""#,
+            attr(&img.format),
+            attr(&img.id)
+        );
+        if img.width > 0 {
+            let _ = write!(w, r#" width="{}""#, img.width);
+        }
+        if img.height > 0 {
+            let _ = write!(w, r#" height="{}""#, img.height);
+        }
+        let _ = writeln!(w, ">{}</image>", img.to_base64());
+    }
+    let _ = writeln!(w, "  </images>");
 }
 
 /// Write a single entry, like XMLExporter::writeEntry.
@@ -335,15 +402,15 @@ mod tests {
     #[test]
     fn roundtrip() {
         let mut doc = Document::new(CollectionType::Book);
-        let id = doc.collection.next_entry_id();
+        let id = doc.cur_mut().next_entry_id();
         let mut e = Entry::new(id);
         e.set_field("title", "A Test Book", true);
         e.set_field("author", "Author One; Author Two", false);
-        doc.collection.add_entry(e);
+        doc.cur_mut().add_entry(e);
         let xml = write_document(&doc).unwrap();
         assert!(xml.contains(r#"<entry id="1">"#));
         // round-trip
-        let (coll, _) = crate::xml::read::read_document(&xml).unwrap();
+        let (coll, _images, _g, _n) = crate::xml::read::read_document(&xml).unwrap();
         assert_eq!(coll.entry_count(), 1);
         let e = coll.entries[0].borrow();
         assert_eq!(e.field("title"), "A Test Book");
@@ -357,15 +424,15 @@ mod tests {
         let mut doc = Document::new(CollectionType::Base);
         let mut lf = crate::data::field::Field::new("related", "Related");
         lf.field_type = FieldType::Link;
-        doc.collection.add_field(lf);
+        doc.cur_mut().add_field(lf);
         for title in ["First Entry", "Second Entry"] {
-            let id = doc.collection.next_entry_id();
+            let id = doc.cur_mut().next_entry_id();
             let mut e = Entry::new(id);
             e.set_field("title", title, true);
-            doc.collection.add_entry(e);
+            doc.cur_mut().add_entry(e);
         }
         // entry #1 links to entry #2
-        if let Some(e) = doc.collection.entries.first() {
+        if let Some(e) = doc.cur().entries.first() {
             e.borrow_mut().set_field("related", "2", true);
         }
         let xml = write_document(&doc).unwrap();
@@ -374,7 +441,7 @@ mod tests {
             "link export must carry the id attribute and the title text:             {xml}"
         );
         // round-trip: the id attribute wins over the text
-        let (coll, _) = crate::xml::read::read_document(&xml).unwrap();
+        let (coll, _images, _g, _n) = crate::xml::read::read_document(&xml).unwrap();
         let e = coll.entries.first().unwrap().borrow();
         assert_eq!(e.field("related"), "2");
     }
@@ -387,22 +454,22 @@ mod tests {
         let mut doc = Document::new(CollectionType::Base);
         let mut lf = crate::data::field::Field::new("related", "Related");
         lf.field_type = FieldType::Link;
-        doc.collection.add_field(lf);
+        doc.cur_mut().add_field(lf);
         for title in ["First Entry", "Second Entry", "Third Entry"] {
-            let id = doc.collection.next_entry_id();
+            let id = doc.cur_mut().next_entry_id();
             let mut e = Entry::new(id);
             e.set_field("title", title, true);
-            doc.collection.add_entry(e);
+            doc.cur_mut().add_entry(e);
         }
         // a group of three (a real save path: the first link)
-        doc.collection.link_groups.push(crate::data::links::LinkGroup {
+        doc.link_groups.push(crate::data::links::LinkGroup {
             id: 7,
             field: "related".to_string(),
             members: vec![1, 2, 3],
         });
-        doc.collection.next_link_group_id = 8;
+        doc.next_link_group_id = 8;
         for id in [1, 2, 3] {
-            if let Some(e) = doc.collection.entries.iter().find(|e| e.borrow().id == id) {
+            if let Some(e) = doc.cur().entries.iter().find(|e| e.borrow().id == id) {
                 e.borrow_mut().set_field("related", "g7", true);
             }
         }
@@ -416,14 +483,26 @@ mod tests {
             "the member holds the group reference: {xml}"
         );
         // round-trip: the identical group + references back
-        let (coll, _) = crate::xml::read::read_document(&xml).unwrap();
-        assert_eq!(coll.link_groups.len(), 1);
-        assert_eq!(coll.link_groups[0].id, 7);
-        assert_eq!(coll.link_groups[0].field, "related");
-        assert_eq!(coll.link_groups[0].members, vec![1, 2, 3]);
-        assert_eq!(coll.next_link_group_id, 8, "the next group id continues");
+        let (coll, _images, _groups, _ng) = crate::xml::read::read_document(&xml).unwrap();
+        assert_eq!(_groups.len(), 1);
+        assert_eq!(_groups[0].id, 7);
+        assert_eq!(_groups[0].field, "related");
+        assert_eq!(_groups[0].members, vec![1, 2, 3]);
+        assert_eq!(_ng, 8, "the next group id continues");
+        let doc = crate::data::document::Document {
+            collections: vec![coll],
+            active: 0,
+            link_groups: _groups,
+            next_link_group_id: _ng,
+            next_entry_id: 1,
+            images: _images,
+            filename: None,
+            dirty: false,
+            imported: false,
+        };
         for id in 1..=3 {
-            let e = coll
+            let e = doc
+                .cur()
                 .entries
                 .iter()
                 .find(|e| e.borrow().id == id)
@@ -431,7 +510,7 @@ mod tests {
                 .borrow();
             assert_eq!(e.field("related"), "g7");
             assert_eq!(
-                crate::data::links::member_ids(&coll, id, "related"),
+                crate::data::links::member_ids(&doc, id, "related"),
                 vec![1, 2, 3],
                 "every member displays the group's list"
             );

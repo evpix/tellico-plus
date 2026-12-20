@@ -47,7 +47,7 @@ pub struct PrintReport {
 
 impl PrintReport {
     pub fn from_document(doc: &Document, grouped: bool) -> PrintReport {
-        let coll = &doc.collection;
+        let coll = &doc.cur();
         let mut report = PrintReport {
             title: coll.title.clone(),
             total: coll.entry_count(),
@@ -291,12 +291,12 @@ mod tests {
             ("B2", "B. Two", "1991"),
             ("B3", "A. One", "1992"),
         ] {
-            let id = doc.collection.next_entry_id();
+            let id = doc.cur_mut().next_entry_id();
             let mut e = Entry::new(id);
             e.set_field("title", title, false);
             e.set_field("author", author, false);
             e.set_field("pub_year", year, false);
-            doc.collection.add_entry(e);
+            doc.cur_mut().add_entry(e);
         }
         doc
     }

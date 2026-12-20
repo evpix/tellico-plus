@@ -29,7 +29,7 @@ impl Default for BibtexOptions {
 
 /// Export the whole document as .bib text.
 pub fn export_bibtex(doc: &Document, opts: &BibtexOptions) -> Result<String, String> {
-    let coll = &doc.collection;
+    let coll = &doc.cur();
     if coll.coll_type != crate::data::collection::CollectionType::Bibtex {
         return Err("bibtex export requires a bibliography collection".into());
     }
@@ -275,7 +275,7 @@ mod tests {
 
     fn sample_doc() -> Document {
         let mut doc = Document::new(CollectionType::Bibtex);
-        let id = doc.collection.next_entry_id();
+        let id = doc.cur_mut().next_entry_id();
         let mut e = Entry::new(id);
         e.set_field("title", "The X Window System", false);
         e.set_field("author", "Jim Gettys; Phil Karlton", false);
@@ -283,7 +283,7 @@ mod tests {
         e.set_field("entry-type", "book", false);
         e.set_field("publisher", "Digital Press", false);
         e.set_field("year", "1990", false);
-        doc.collection.add_entry(e);
+        doc.cur_mut().add_entry(e);
         doc
     }
 

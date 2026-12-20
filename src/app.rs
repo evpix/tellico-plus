@@ -48,12 +48,26 @@ pub enum Dialog {
     Merge,
     /// settings (API keys, options)
     Settings,
+    /// create a collection INSIDE the current file (этап 34)
+    AddCollection,
+    /// remove the active collection from the file (этап 34)
+    DeleteCollection,
 }
 
-/// Undo history entry: snapshot of the collection.
+/// Undo history entry: a snapshot of the whole file data.
 struct UndoItem {
     label: String,
-    coll: Collection,
+    doc: DocSnapshot,
+}
+
+/// Deep copy of the document DATA used by undo/redo (all
+/// collections, the file-level link groups, the counters, the
+/// active index).
+struct DocSnapshot {
+    collections: Vec<Collection>,
+    link_groups: Vec<crate::data::links::LinkGroup>,
+    next_link_group_id: i64,
+    active: usize,
 }
 
 pub struct TellicoApp {
@@ -161,7 +175,12 @@ pub struct TellicoApp {
     /// whether the "add link" entry picker is open
     pub link_pick_open: bool,
     /// live search query of the "Добавить связь" entry picker
+    /// the typed NAME of a collection being created (этап 34)
+    pub new_coll_name: String,
     pub link_pick_query: String,
+    /// the collection whose entries the link picker lists (этап 34;
+    /// None = the active collection)
+    pub link_pick_coll: Option<usize>,
     /// id chosen in the link picker, applied to the open Link editor
     pub link_field_add_id: Option<i64>,
     /// name of the Link field whose editor is open (picker target)
@@ -258,7 +277,9 @@ impl TellicoApp {
             field_sel: None,
             link_sel_row: None,
             link_pick_open: false,
+            new_coll_name: String::new(),
             link_pick_query: String::new(),
+            link_pick_coll: None,
             link_field_add_id: None,
             link_edit_field: None,
             last_link_snapshot: Vec::new(),
@@ -290,12 +311,12 @@ impl TellicoApp {
         if id == 0 {
             return;
         }
-        for f in &self.doc.collection.fields {
+        for f in &self.doc.cur().fields {
             if f.borrow().field_type == crate::data::field::FieldType::Link {
                 let name = f.borrow().name.clone();
                 // the resolved member list (through the invisible
                 // group) — the raw «gN» reference is not a list
-                let ids = crate::data::links::member_ids(&self.doc.collection, id, &name);
+                let ids = crate::data::links::member_ids(&self.doc, id, &name);
                 self.last_link_snapshot.push((id, name, ids));
             }
         }
@@ -310,7 +331,7 @@ impl TellicoApp {
     /// category, type, flags, allowed — everything the dialog edits).
     pub(crate) fn fields_signature(&self) -> Vec<String> {
         self.doc
-            .collection
+            .cur()
             .fields
             .iter()
             .map(|f| {
@@ -338,7 +359,7 @@ impl TellicoApp {
         self.take_fields_snapshot();
         self.field_editor = self
             .doc
-            .collection
+            .cur()
             .fields
             .iter()
             .map(|f| {
@@ -365,7 +386,7 @@ impl TellicoApp {
     fn pick_default_group_field(&mut self) {
         let gf = self
             .doc
-            .collection
+            .cur()
             .fields
             .iter()
             .find(|f| f.borrow().allows_grouped())
@@ -374,12 +395,14 @@ impl TellicoApp {
         self.group_field = gf;
     }
 
-    /// Snapshot for undo.
+    /// Snapshot for undo — the WHOLE file data (every collection,
+    /// the link groups, the counters, the active index), because a
+    /// link group may span collections (этап 34).
     fn push_undo(&mut self, label: &str) {
-        let coll = self.snapshot_coll();
+        let snap = self.snapshot_doc();
         self.undo.push(UndoItem {
             label: label.to_string(),
-            coll,
+            doc: snap,
         });
         if self.undo.len() > 50 {
             self.undo.remove(0);
@@ -390,11 +413,13 @@ impl TellicoApp {
 
     pub fn undo(&mut self) {
         if let Some(item) = self.undo.pop() {
-            let redo_snap = self.snapshot_coll();
-            self.doc.collection = item.coll;
+            let redo_snap = self.snapshot_doc();
+            let active_before = self.doc.active;
+            self.restore_doc(item.doc);
+            self.after_collection_switch(active_before);
             self.redo.push(UndoItem {
                 label: item.label.clone(),
-                coll: redo_snap,
+                doc: redo_snap,
             });
             self.status = format!("Undo: {}", item.label);
             self.doc.dirty = true;
@@ -403,52 +428,151 @@ impl TellicoApp {
 
     pub fn redo(&mut self) {
         if let Some(item) = self.redo.pop() {
-            let undo_snap = self.snapshot_coll();
-            self.doc.collection = item.coll;
+            let undo_snap = self.snapshot_doc();
+            let active_before = self.doc.active;
+            self.restore_doc(item.doc);
+            self.after_collection_switch(active_before);
             self.undo.push(UndoItem {
                 label: item.label,
-                coll: undo_snap,
+                doc: undo_snap,
             });
             self.status = "Redo".into();
             self.doc.dirty = true;
         }
     }
 
-    fn snapshot_coll(&self) -> Collection {
-        let mut coll = Collection::new(self.doc.collection.coll_type);
-        coll.title = self.doc.collection.title.clone();
-        coll.entry_title = self.doc.collection.entry_title.clone();
-        coll.next_id = self.doc.collection.next_id;
-        for f in &self.doc.collection.fields {
-            coll.fields.push(Rc::new(RefCell::new(f.borrow().clone())));
+    /// Deep copy of one collection (fields, entries, borrowers,
+    /// filters) for a snapshot.
+    fn snapshot_one(coll: &Collection) -> Collection {
+        let mut c = Collection::new(coll.coll_type);
+        c.id = coll.id;
+        c.title = coll.title.clone();
+        c.entry_title = coll.entry_title.clone();
+        c.next_id = coll.next_id;
+        for f in &coll.fields {
+            c.fields.push(Rc::new(RefCell::new(f.borrow().clone())));
         }
-        for e in &self.doc.collection.entries {
+        for e in &coll.entries {
             let snap = e.borrow().clone();
-            coll.entries.push(Rc::new(RefCell::new(snap)));
+            c.entries.push(Rc::new(RefCell::new(snap)));
         }
-        coll.bibtex_preamble = self.doc.collection.bibtex_preamble.clone();
-        coll.macros = self.doc.collection.macros.clone();
-        coll.borrowers = self.doc.collection.borrowers.clone();
-        coll.filters = self.doc.collection.filters.clone();
-        // the invisible link groups (этап 32) belong to the snapshot
-        // as a whole: undo/redo restores them together with the
-        // entries' references
-        coll.link_groups = self.doc.collection.link_groups.clone();
-        coll.next_link_group_id = self.doc.collection.next_link_group_id;
-        coll
+        c.bibtex_preamble = coll.bibtex_preamble.clone();
+        c.macros = coll.macros.clone();
+        c.borrowers = coll.borrowers.clone();
+        c.filters = coll.filters.clone();
+        c
+    }
+
+    fn snapshot_doc(&self) -> DocSnapshot {
+        DocSnapshot {
+            collections: self
+                .doc
+                .collections
+                .iter()
+                .map(Self::snapshot_one)
+                .collect(),
+            link_groups: self.doc.link_groups.clone(),
+            next_link_group_id: self.doc.next_link_group_id,
+            active: self.doc.active,
+        }
+    }
+
+    /// Put a snapshot back into the live document (undo/redo).
+    fn restore_doc(&mut self, snap: DocSnapshot) {
+        self.doc.collections = snap.collections;
+        self.doc.link_groups = snap.link_groups;
+        self.doc.next_link_group_id = snap.next_link_group_id;
+        self.doc.active = snap.active.min(self.doc.collections.len() - 1);
+    }
+
+    /// After the active collection changed (undo/redo/switch):
+    /// drop the selection, the details pane and the group-by field
+    /// of the collection that is no longer shown.
+    fn after_collection_switch(&mut self, active_before: usize) {
+        if self.doc.active == active_before {
+            return;
+        }
+        self.selected.clear();
+        self.current_entry = None;
+        self.pick_default_group_field();
+        self.cover_textures.clear();
     }
 
     // ---------- operations on the document ----------
 
     pub fn new_collection(&mut self, t: CollectionType) {
-        self.doc = Document::new(t);
+        self.new_file(t, t.title());
+    }
+
+    /// «Создать файл»: a brand-new DOCUMENT with one named collection
+    /// of the chosen type (the collections are stored by the name
+    /// given at creation, этап 34).
+    pub fn new_file(&mut self, t: CollectionType, name: &str) {
+        self.doc = Document::new_named(t, name);
         self.selected.clear();
         self.current_entry = None;
         self.undo.clear();
         self.redo.clear();
         self.pick_default_group_field();
         self.cover_textures.clear();
-        self.status = crate::i18n::tf("Создана коллекция «{}».", &[&t.title()]);
+        self.status = crate::i18n::tf("Создан файл с коллекцией «{}».", &[&name]);
+    }
+
+    /// «Создать коллекцию» (menu Коллекция): add a NEW collection to
+    /// the CURRENT file and switch to it. Undoable like every data
+    /// change.
+    pub fn create_collection_in_file(&mut self, t: CollectionType, name: &str) {
+        self.push_undo("Create collection");
+        let mut c = Collection::new(t);
+        crate::collections::add_default_fields(&mut c);
+        c.title = name.to_string();
+        self.doc.add_collection(c);
+        self.switch_collection(self.doc.collections.len() - 1);
+        self.status = crate::i18n::tf("Создана коллекция «{}».", &[&name]);
+    }
+
+    /// «Удалить коллекцию»: remove the collection from the file.
+    /// All link entries between it and the remaining collections are
+    /// removed first (the groups lose their members, the groups that
+    /// drop below two members zero out), then the collection itself
+    /// goes — undoable.
+    pub fn remove_collection_at(&mut self, idx: usize) {
+        if self.doc.collections.len() <= 1 {
+            return;
+        }
+        self.push_undo("Delete collection");
+        let name = self.doc.collections[idx].title.clone();
+        let active_before = self.doc.active;
+        crate::data::links::collection_removed(&mut self.doc, idx);
+        self.after_collection_switch(active_before);
+        self.status = crate::i18n::tf(
+            "Коллекция «{}» удалена. Связи с ней убраны.",
+            &[&name],
+        );
+    }
+
+    /// Switch the shown collection (the dropdown next to the view
+    /// buttons, этап 34). The editor/picker of the old collection
+    /// close; the selection, the details pane and the group-by
+    /// field reset to the new collection's.
+    pub fn switch_collection(&mut self, idx: usize) {
+        if idx >= self.doc.collections.len() || idx == self.doc.active {
+            return;
+        }
+        let active_before = self.doc.active;
+        self.doc.active = idx;
+        // close the editor and the picker of the old collection —
+        // they edit entries that are no longer shown
+        self.dialog_z.retain(|d| !matches!(d, Dialog::EditEntry(_)));
+        if matches!(self.dialog, Dialog::EditEntry(_)) {
+            self.dialog = Dialog::None;
+        }
+        self.edit_id = 0;
+        self.edit_buf.clear();
+        self.edit_snapshot.clear();
+        self.link_pick_open = false;
+        self.link_edit_field = None;
+        self.after_collection_switch(active_before);
     }
 
     pub fn open_file(&mut self, path: &std::path::Path) {
@@ -463,7 +587,7 @@ impl TellicoApp {
                 // the auto-managed cdate/mdate always sit at the very
                 // END of the field list, whatever order an older file
                 // carried them in
-                self.doc.collection.pin_system_fields_to_end();
+                self.doc.cur_mut().pin_system_fields_to_end();
                 self.selected.clear();
                 // NOTHING is selected after a load: the details
                 // panel stays hidden until the user CLICKS one of
@@ -495,12 +619,28 @@ impl TellicoApp {
                 },
             );
         } else if let Some(p) = self.doc.filename.clone() {
-            self.save_to_path(&p);
+            if self.doc.imported {
+                // the document was IMPORTED from a legacy Tellico
+                // file (.tc/.xml): a plain Save converts it into the
+                // new .tp format — a SIBLING file; the original stays
+                // untouched (этап 34)
+                let mut tp = p.clone();
+                tp.set_extension("tp");
+                self.save_to_path(&tp);
+                self.doc.imported = false;
+                self.status = crate::i18n::tf(
+                    "Файл преобразован в формат Tellico+ (*.tp): {}",
+                    &[&tp.display()],
+                );
+            } else {
+                self.save_to_path(&p);
+            }
         }
     }
 
     /// Write the collection to `path` and update the recent list.
     pub fn save_to_path(&mut self, p: &std::path::Path) {
+        self.doc.imported = false;
         match self.doc.save(p) {
             Ok(()) => {
                 self.status = crate::i18n::tf("Сохранено: {}", &[&p.display()]);
@@ -605,7 +745,7 @@ impl TellicoApp {
     /// after saving an add-mode form and switches to the new entry).
     pub fn add_entry(&mut self, values: &[(String, String)]) -> EntryId {
         self.push_undo("Add entry");
-        let id = self.doc.collection.next_entry_id();
+        let id = self.doc.alloc_entry_id();
         let mut e = Entry::new(id);
         for (name, value) in values {
             if !value.is_empty() {
@@ -616,7 +756,7 @@ impl TellicoApp {
         e.mdate = Some(crate::data::entry::today());
         // collect the link ids the new entry carries (for LinkSync)
         let mut link_pairs: Vec<(String, Vec<i64>)> = Vec::new();
-        for f in &self.doc.collection.fields {
+        for f in &self.doc.cur().fields {
             if f.borrow().field_type == crate::data::field::FieldType::Link {
                 let name = f.borrow().name.clone();
                 if let Some((_, v)) = values.iter().find(|(n, _)| *n == name) {
@@ -628,11 +768,11 @@ impl TellicoApp {
                 }
             }
         }
-        self.doc.collection.add_entry(e);
+        self.doc.cur_mut().add_entry(e);
         // add back-references on the entries the new entry links to
         self.sync_links_(id, Some(link_pairs));
         // recompute derived field values (derivedvalue.cpp)
-        crate::derived::update_derived_values(&mut self.doc.collection, id);
+        crate::derived::update_derived_values(&mut self.doc.cur_mut(), id);
         // a freshly added entry is NOT auto-selected: the details
         // panel appears only after the user clicks an entry
         self.current_entry = None;
@@ -644,7 +784,7 @@ impl TellicoApp {
         self.push_undo("Edit entry");
         if let Some(e) = self
             .doc
-            .collection
+            .cur()
             .entries
             .iter()
             .find(|e| e.borrow().id == id)
@@ -655,7 +795,7 @@ impl TellicoApp {
                 // the last link), unlike the no-op for other fields
                 let is_link = self
                     .doc
-                    .collection
+                    .cur()
                     .field_by_name(name)
                     .map(|f| f.borrow().field_type == crate::data::field::FieldType::Link)
                     .unwrap_or(false);
@@ -667,7 +807,7 @@ impl TellicoApp {
         // keep entry links symmetric (LinkSync, C++ 69ccad2)
         self.sync_links(id);
         // recompute derived field values (derivedvalue.cpp)
-        crate::derived::update_derived_values(&mut self.doc.collection, id);
+        crate::derived::update_derived_values(&mut self.doc.cur_mut(), id);
         self.status = crate::i18n::tf("Обновлена запись {}.", &[&self.entry_label(id)]);
     }
 
@@ -680,7 +820,7 @@ impl TellicoApp {
     /// add_entry before the entry exists in the collection).
     fn sync_links_(&mut self, id: EntryId, new_ids: Option<Vec<(String, Vec<i64>)>>) {
         crate::data::links::apply(
-            &mut self.doc.collection,
+            &mut self.doc,
             id,
             &self.last_link_snapshot,
             new_ids.as_deref(),
@@ -738,10 +878,10 @@ impl TellicoApp {
             // the entry leaves its invisible link groups (этап 32):
             // the groups keep the remaining members and they load
             // the updated list; fewer than two — the group zeroes
-            crate::data::links::entry_removed(&mut self.doc.collection, id);
-            self.doc.collection.remove_entry(id);
+            crate::data::links::entry_removed(&mut self.doc, id);
+            self.doc.cur_mut().remove_entry(id);
             // also remove loans of that entry
-            for b in &mut self.doc.collection.borrowers {
+            for b in &mut self.doc.cur_mut().borrowers {
                 b.remove_loan(id);
             }
         }
@@ -752,7 +892,7 @@ impl TellicoApp {
 
     pub fn lend_entry(&mut self, id: EntryId, borrower_name: &str, due: &str) {
         self.push_undo("Lend entry");
-        let c = &mut self.doc.collection;
+        let c = &mut self.doc.cur_mut();
         let name = borrower_name.trim();
         if name.is_empty() {
             return;
@@ -778,7 +918,7 @@ impl TellicoApp {
 
     pub fn return_entry(&mut self, id: EntryId) {
         self.push_undo("Return entry");
-        let c = &mut self.doc.collection;
+        let c = &mut self.doc.cur_mut();
         for b in &mut c.borrowers {
             if b.has_entry(id) {
                 b.remove_loan(id);
@@ -798,7 +938,7 @@ impl TellicoApp {
 
     /// Apply the filter-dialog rules to the quick filter view.
     pub fn apply_filter_rules(&mut self) {
-        let coll = &self.doc.collection;
+        let coll = &self.doc.cur();
         let mut filter = crate::data::filter::Filter::new("");
         filter.match_all = self.filter_match_all;
         for (field, func, pattern) in &self.filter_rules {
@@ -821,7 +961,7 @@ impl TellicoApp {
     /// Merge the selected entries.
     pub fn merge_selected(&mut self) {
         let ids: Vec<EntryId> = self.selected.iter().copied().collect();
-        match crate::merger::merge_entries(&mut self.doc.collection, &ids) {
+        match crate::merger::merge_entries(&mut self.doc.cur_mut(), &ids) {
             Ok(report) => {
                 self.status = format!(
                     "Merged {} entries into #{}: {} fields filled, {} conflicts kept-first.",
@@ -884,11 +1024,11 @@ impl TellicoApp {
             "CSV" => std::fs::read_to_string(path)
                 .map_err(|e| format!("could not read {}: {}", path.display(), e))
                 .and_then(|text| {
-                    let before = self.doc.collection.entry_count();
-                    let mut coll = self.doc.collection.clone_shallow();
+                    let before = self.doc.cur().entry_count();
+                    let mut coll = self.doc.cur().clone_shallow();
                     crate::translators::csv_import::import_csv_text(&mut coll, &text)?;
                     let added = coll.entry_count() - before;
-                    self.doc.collection = coll;
+                    self.doc.replace_active_collection(coll);
                     self.doc.dirty = true;
                     Ok(added)
                 }),
@@ -913,7 +1053,7 @@ impl TellicoApp {
                 Ok((coll, images)) => {
                     self.push_undo("Import Alexandria library");
                     let n = coll.entry_count();
-                    self.doc.collection = coll;
+                    self.doc.replace_active_collection(coll);
                     for img in images.iter() {
                         let id = img.id.clone();
                         self.doc.images.insert(crate::data::image::Image {
@@ -937,7 +1077,7 @@ impl TellicoApp {
                 Ok(coll) => {
                     self.push_undo("Import audio files");
                     let n = coll.entry_count();
-                    self.doc.collection = coll;
+                    self.doc.replace_active_collection(coll);
                     self.doc.dirty = true;
                     self.pick_default_group_field();
                     Ok(n)
@@ -948,7 +1088,7 @@ impl TellicoApp {
                 Ok(coll) => {
                     self.push_undo("Import CIW");
                     let n = coll.entry_count();
-                    self.doc.collection = coll;
+                    self.doc.replace_active_collection(coll);
                     self.doc.dirty = true;
                     self.pick_default_group_field();
                     Ok(n)
@@ -974,9 +1114,9 @@ impl TellicoApp {
     /// Swap the current collection for an imported bibliography.
     fn replace_with_bibtex(&mut self, coll: Collection, macros: Vec<(String, String)>, preamble: String) {
         self.push_undo("Import bibliography");
-        self.doc.collection = coll;
-        self.doc.collection.macros = macros;
-        self.doc.collection.bibtex_preamble = preamble;
+        self.doc.replace_active_collection(coll);
+        self.doc.cur_mut().macros = macros;
+        self.doc.cur_mut().bibtex_preamble = preamble;
         self.doc.dirty = true;
         self.pick_default_group_field();
     }
@@ -992,22 +1132,38 @@ impl TellicoApp {
     /// Entries after applying the live text filter.
     /// "#id «title»" — how a record is named in the status bar.
     pub fn entry_label(&self, id: EntryId) -> String {
+        // the entry may live in ANY collection of the file (a
+        // cross-collection link member, этап 34)
         self.doc
-            .collection
-            .entries
-            .iter()
-            .find(|e| e.borrow().id == id)
-            .map(|e| format!("#{} «{}»", id, e.borrow().field("title")))
+            .find_entry(id)
+            .map(|(_, e)| format!("#{} «{}»", id, e.borrow().field("title")))
             .unwrap_or_else(|| format!("#{}", id))
+    }
+
+    /// The link-list marker of a member: the plain title inside its
+    /// own collection, «Имя (Коллекция)» when the member comes from
+    /// ANOTHER collection and the file holds more than one (этап 34).
+    pub fn link_member_title(&self, id: EntryId, viewer_coll: usize) -> String {
+        match self.doc.find_entry(id) {
+            None => crate::i18n::tf("(запись {} не найдена)", &[&id]),
+            Some((ci, e)) => {
+                let title = e.borrow().field("title");
+                if self.doc.collections.len() > 1 && ci != viewer_coll {
+                    format!("{} ({})", title, self.doc.collections[ci].title)
+                } else {
+                    title
+                }
+            }
+        }
     }
 
     pub fn visible_entries(&self) -> Vec<Rc<RefCell<Entry>>> {
         let q = self.filter_text.trim().to_lowercase();
         if q.is_empty() {
-            return self.doc.collection.entries.clone();
+            return self.doc.cur().entries.clone();
         }
         self.doc
-            .collection
+            .cur()
             .entries
             .iter()
             .filter(|e| {

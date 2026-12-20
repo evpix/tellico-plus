@@ -22,7 +22,7 @@ pub fn export_csv(doc: &Document, path: &std::path::Path) -> Result<usize, Strin
     let mut out = std::io::BufWriter::new(file);
     // header
     let titles: Vec<String> = doc
-        .collection
+        .cur()
         .fields
         .iter()
         .map(|f| f.borrow().title.clone())
@@ -30,9 +30,9 @@ pub fn export_csv(doc: &Document, path: &std::path::Path) -> Result<usize, Strin
     let line = titles.iter().map(|t| csv_escape(t)).collect::<Vec<_>>().join(",");
     writeln!(out, "{}", line).map_err(|e| e.to_string())?;
     let mut n = 0;
-    for e in &doc.collection.entries {
+    for e in &doc.cur().entries {
         let vals: Vec<String> = doc
-            .collection
+            .cur()
             .fields
             .iter()
             .map(|f| {
@@ -40,7 +40,7 @@ pub fn export_csv(doc: &Document, path: &std::path::Path) -> Result<usize, Strin
                 // a link field holds the «gN» group reference —
                 // export the resolved member list instead (этап 32)
                 if fb.field_type == crate::data::field::FieldType::Link {
-                    crate::data::links::export_value(&doc.collection, e.borrow().id, &fb.name)
+                    crate::data::links::export_value(&doc, e.borrow().id, &fb.name)
                 } else {
                     e.borrow().field(&fb.name)
                 }
@@ -98,7 +98,7 @@ pub fn import_csv(app: &mut TellicoApp, path: &std::path::Path) -> usize {
     };
     // map header titles to field names
     let title_to_name: Vec<(String, String)> = {
-        let coll = &app.doc.collection;
+        let coll = app.doc.cur();
         header
             .iter()
             .map(|h| {
@@ -118,7 +118,7 @@ pub fn import_csv(app: &mut TellicoApp, path: &std::path::Path) -> usize {
         if vals.iter().all(|v| v.trim().is_empty()) {
             continue;
         }
-        let id = app.doc.collection.next_entry_id();
+        let id = app.doc.alloc_entry_id();
         let mut e = crate::data::entry::Entry::new(id);
         for (i, v) in vals.iter().enumerate() {
             let (_, fname) = &title_to_name[i.min(title_to_name.len() - 1)];
@@ -127,7 +127,7 @@ pub fn import_csv(app: &mut TellicoApp, path: &std::path::Path) -> usize {
             }
         }
         e.cdate = Some(crate::data::entry::today());
-        app.doc.collection.add_entry(e);
+        app.doc.cur_mut().add_entry(e);
         count += 1;
     }
     if count > 0 {

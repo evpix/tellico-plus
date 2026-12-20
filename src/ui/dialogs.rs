@@ -26,7 +26,7 @@ impl TellicoApp {
                     ui.selectable_value(&mut self.filter_match_all, false, t("любое правило"));
                 });
                 ui.separator();
-                let field_names: Vec<String> = self.doc.collection.field_names();
+                let field_names: Vec<String> = self.doc.cur().field_names();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for i in 0..self.filter_rules.len() {
                         ui.horizontal(|ui| {
@@ -113,13 +113,13 @@ impl TellicoApp {
                     // internal field name; the first field is
                     // preselected so the combo never starts empty
                     if self.report_field.is_empty() {
-                        if let Some(f) = self.doc.collection.fields.first() {
+                        if let Some(f) = self.doc.cur().fields.first() {
                             self.report_field = f.borrow().name.clone();
                         }
                     }
                     let groupable: Vec<(String, String)> = self
                         .doc
-                        .collection
+                        .cur()
                         .fields
                         .iter()
                         .map(|f| {
@@ -205,7 +205,7 @@ impl TellicoApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 let mut formats = vec!["CSV", "HTML", "Text", "XML"];
-                if self.doc.collection.coll_type == crate::data::collection::CollectionType::Bibtex
+                if self.doc.cur().coll_type == crate::data::collection::CollectionType::Bibtex
                 {
                     formats.push("Bibtex");
                     formats.push("Bibtexml");

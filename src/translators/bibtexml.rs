@@ -14,7 +14,7 @@ fn esc(s: &str) -> String {
 
 /// Export the document as bibtexml XML.
 pub fn export_bibtexml(doc: &Document) -> Result<String, String> {
-    let coll = &doc.collection;
+    let coll = &doc.cur();
     if coll.coll_type != CollectionType::Bibtex {
         return Err("bibtexml export requires a bibliography collection".into());
     }
@@ -122,14 +122,14 @@ mod tests {
     #[test]
     fn export_bibtexml_sample() {
         let mut doc = Document::new(CollectionType::Bibtex);
-        let id = doc.collection.next_entry_id();
+        let id = doc.cur_mut().next_entry_id();
         let mut e = Entry::new(id);
         e.set_field("title", "A Test Paper", false);
         e.set_field("author", "Doe, John; Smith, Jane", false);
         e.set_field("bibtex-key", "doe2000", false);
         e.set_field("entry-type", "article", false);
         e.set_field("year", "2000", false);
-        doc.collection.add_entry(e);
+        doc.cur_mut().add_entry(e);
         let xml = export_bibtexml(&doc).unwrap();
         assert!(xml.contains(r#"<entry id="doe2000">"#));
         assert!(xml.contains("<article>"));

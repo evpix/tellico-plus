@@ -35,7 +35,7 @@ impl ReportType {
 
 /// Compute the bars of a report.
 pub fn compute(doc: &Document, report: ReportType, field: &str) -> Vec<Bar> {
-    let coll = &doc.collection;
+    let coll = &doc.cur();
     match report {
         ReportType::GroupSummary => {
             if field.is_empty() {
@@ -138,12 +138,12 @@ mod tests {
             ("B4", "Fiction", "1999"),
             ("B5", "Poetry", "1992"),
         ] {
-            let id = doc.collection.next_entry_id();
+            let id = doc.cur_mut().next_entry_id();
             let mut e = Entry::new(id);
             e.set_field("title", title, false);
             e.set_field("genre", genre, false);
             e.set_field("pub_year", year, false);
-            doc.collection.add_entry(e);
+            doc.cur_mut().add_entry(e);
         }
         doc
     }

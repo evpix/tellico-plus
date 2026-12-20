@@ -143,6 +143,113 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ]);
             }
         }
+        "multicoll" => {
+            // ЭТАП 34: a file with TWO collections (books linked in
+            // a group + comics) — the dropdown appears next to the
+            // view buttons, links may cross collections
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            if let Some(pos) = app
+                .doc
+                .cur()
+                .fields
+                .iter()
+                .position(|x| x.borrow().name == "related")
+            {
+                let f = app.doc.cur_mut().fields.remove(pos);
+                app.doc.cur_mut().fields.insert(1, f);
+            }
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+                ("author".into(), "Автор Двоев".into()),
+            ]);
+            app.update_entry(1, &[("related".into(), "1; 2".into())]);
+            // a second named collection INSIDE the same file
+            let mut c = crate::data::collection::Collection::new(
+                crate::data::collection::CollectionType::ComicBook,
+            );
+            crate::collections::add_default_fields(&mut c);
+            c.title = "Комиксы".into();
+            app.doc.add_collection(c);
+            app.doc.active = 0;
+            // a comic entry (a global id — above the books' 1, 2)
+            let id = app.doc.alloc_entry_id();
+            let mut e = crate::data::entry::Entry::new(id);
+            e.set_field("title", "Ран", true);
+            app.doc.collections[1].add_entry(e);
+            // the editor of entry 1 opens right away (like the
+            // linkedit demo) — deterministic test position
+            app.begin_edit(1);
+            app.open_dialog(crate::app::Dialog::EditEntry(1));
+        }
+        "crossview" => {
+            // ЭТАП 34: the comics side of a cross-collection link —
+            // the editor of the comic entry shows the group with the
+            // BOOKS entries marked by their collection name
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+                ("author".into(), "Автор Двоев".into()),
+            ]);
+            let mut c = crate::data::collection::Collection::new(
+                crate::data::collection::CollectionType::ComicBook,
+            );
+            crate::collections::add_default_fields(&mut c);
+            c.title = "Комиксы".into();
+            app.doc.add_collection(c);
+            app.doc.active = 1;
+            let cid = app.doc.alloc_entry_id();
+            let mut e = crate::data::entry::Entry::new(cid);
+            e.set_field("title", "Ран", true);
+            app.doc.cur_mut().add_entry(e);
+            app.doc.active = 0;
+            // the books' entry 1 links itself, entry 2 AND the comic:
+            // ONE group spanning both collections
+            app.update_entry(1, &[("related".into(), format!("1; 2; {}", cid))]);
+            // the comics side: the editor of «Ран» shows the group
+            app.doc.active = 1;
+            app.begin_edit(cid);
+            app.open_dialog(crate::app::Dialog::EditEntry(cid));
+        }
+        "afterdelete" => {
+            // ЭТАП 34: cross-group formed, the comics collection
+            // deleted programmatically — the books' own pair keeps
+            // its group; «Книга одна»'s editor shows the two rows
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[("title".into(), "Книга одна".into())]);
+            app.add_entry(&[("title".into(), "Книга две".into())]);
+            let mut c = crate::data::collection::Collection::new(
+                crate::data::collection::CollectionType::ComicBook,
+            );
+            crate::collections::add_default_fields(&mut c);
+            c.title = "Комиксы".into();
+            app.doc.add_collection(c);
+            app.doc.active = 0;
+            let cid = app.doc.alloc_entry_id();
+            let mut e = crate::data::entry::Entry::new(cid);
+            e.set_field("title", "Ран", true);
+            app.doc.collections[1].add_entry(e);
+            app.update_entry(1, &[("related".into(), format!("1; 2; {}", cid))]);
+            app.remove_collection_at(1);
+            app.begin_edit(1);
+            app.open_dialog(crate::app::Dialog::EditEntry(1));
+        }
         "linkedit" => {
             // a collection with a Link field: the editor's link list
             // spans the full width, grows with the row count and shows
@@ -150,18 +257,18 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.new_collection(crate::data::collection::CollectionType::Book);
             let mut f = crate::data::field::Field::new("related", "Связи записей");
             f.field_type = crate::data::field::FieldType::Link;
-            app.doc.collection.add_field(f);
+            app.doc.cur_mut().add_field(f);
             // put the link field right after "title" so the widget is
             // visible without scrolling the editor form
             if let Some(pos) = app
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .position(|x| x.borrow().name == "related")
             {
-                let f = app.doc.collection.fields.remove(pos);
-                app.doc.collection.fields.insert(1, f);
+                let f = app.doc.cur_mut().fields.remove(pos);
+                app.doc.cur_mut().fields.insert(1, f);
             }
             app.add_entry(&[
                 ("title".into(), "Книга одна".into()),
@@ -188,13 +295,13 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             // move the rating field right after the title
             if let Some(pos) = app
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .position(|x| x.borrow().field_type == crate::data::field::FieldType::Rating)
             {
-                let f = app.doc.collection.fields.remove(pos);
-                app.doc.collection.fields.insert(1, f);
+                let f = app.doc.cur_mut().fields.remove(pos);
+                app.doc.cur_mut().fields.insert(1, f);
             }
             app.add_entry(&[
                 ("title".into(), "Книга с оценкой".into()),
@@ -232,7 +339,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.new_collection(crate::data::collection::CollectionType::Book);
             let mut f = crate::data::field::Field::new("related", "Связи записей");
             f.field_type = crate::data::field::FieldType::Link;
-            app.doc.collection.add_field(f);
+            app.doc.cur_mut().add_field(f);
             app.add_entry(&[
                 ("title".into(), "Книга одна".into()),
                 ("author".into(), "Автор Разов".into()),
@@ -290,16 +397,16 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.new_collection(crate::data::collection::CollectionType::Book);
             let mut f = crate::data::field::Field::new("related", "Связи записей");
             f.field_type = crate::data::field::FieldType::Link;
-            app.doc.collection.add_field(f);
+            app.doc.cur_mut().add_field(f);
             if let Some(pos) = app
                 .doc
-                .collection
+                .cur()
                 .fields
                 .iter()
                 .position(|x| x.borrow().name == "related")
             {
-                let f = app.doc.collection.fields.remove(pos);
-                app.doc.collection.fields.insert(1, f);
+                let f = app.doc.cur_mut().fields.remove(pos);
+                app.doc.cur_mut().fields.insert(1, f);
             }
             app.add_entry(&[("title".into(), "Запись один".into())]);
             app.add_entry(&[("title".into(), "Запись два".into())]);
@@ -322,7 +429,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.new_collection(crate::data::collection::CollectionType::Book);
             let mut f = crate::data::field::Field::new("related", "Связи записей");
             f.field_type = crate::data::field::FieldType::Link;
-            app.doc.collection.add_field(f);
+            app.doc.cur_mut().add_field(f);
             app.add_entry(&[("title".into(), "Запись один".into())]);
             app.add_entry(&[("title".into(), "Запись два".into())]);
             app.add_entry(&[("title".into(), "Запись три".into())]);
@@ -337,10 +444,10 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.new_collection(crate::data::collection::CollectionType::Book);
             let mut f = crate::data::field::Field::new("related", "Связи записей");
             f.field_type = crate::data::field::FieldType::Link;
-            app.doc.collection.add_field(f);
+            app.doc.cur_mut().add_field(f);
             let mut url = crate::data::field::Field::new("url", "Сайт");
             url.field_type = crate::data::field::FieldType::Url;
-            app.doc.collection.add_field(url);
+            app.doc.cur_mut().add_field(url);
             app.add_entry(&[
                 ("title".into(), "Книга одна".into()),
                 (

@@ -18,7 +18,7 @@ fn esc(s: &str) -> String {
 
 /// Export the collection as a standalone HTML page.
 pub fn export_html(doc: &Document, grouped: bool) -> Result<String, String> {
-    let coll = &doc.collection;
+    let coll = &doc.cur();
     let mut w = String::new();
     let _ = writeln!(w, "<!DOCTYPE html>");
     let _ = writeln!(w, "<html lang=\"en\">");
@@ -119,11 +119,11 @@ mod tests {
     #[test]
     fn html_export() {
         let mut doc = Document::new(CollectionType::Book);
-        let id = doc.collection.next_entry_id();
+        let id = doc.cur_mut().next_entry_id();
         let mut e = Entry::new(id);
         e.set_field("title", "A <Book>", false);
         e.set_field("author", "Doe, John", false);
-        doc.collection.add_entry(e);
+        doc.cur_mut().add_entry(e);
         let h = export_html(&doc, false).unwrap();
         assert!(h.contains("<b>A &lt;Book&gt;</b>"));
         assert!(h.contains("<h1>Books"));

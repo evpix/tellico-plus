@@ -19,7 +19,7 @@ fn esc(s: &str) -> String {
 #[allow(dead_code)]
 /// Generate the ONIX XML text (the tellico2onix.xsl output structure).
 pub fn onix_text(doc: &Document, sent_date: &str) -> Result<String, String> {
-    let coll = &doc.collection;
+    let coll = &doc.cur();
     if coll.coll_type != CollectionType::Book && coll.coll_type != CollectionType::Bibtex {
         return Err("ONIX export only works for book collections and bibliographies.".into());
     }
@@ -122,8 +122,8 @@ pub fn export_onix(doc: &Document, path: &std::path::Path, include_images: bool)
         .map_err(|e| e.to_string())?;
     let mut n_images = 0;
     if include_images {
-        let img_field = crate::print::cover_field(&doc.collection);
-        for e in &doc.collection.entries {
+        let img_field = crate::print::cover_field(&doc.cur());
+        for e in &doc.cur().entries {
             let eb = e.borrow();
             let cover_id = img_field
                 .as_ref()
@@ -159,14 +159,14 @@ mod tests {
     #[test]
     fn onix_structure() {
         let mut doc = Document::new(CollectionType::Book);
-        let id = doc.collection.next_entry_id();
+        let id = doc.cur_mut().next_entry_id();
         let mut e = Entry::new(id);
         e.set_field("title", "A Book", false);
         e.set_field("author", "Doe, John; Smith, Jane", false);
         e.set_field("isbn", "1-55558-088-2", false);
         e.set_field("publisher", "Digital Press", false);
         e.set_field("comments", "Nice book", false);
-        doc.collection.add_entry(e);
+        doc.cur_mut().add_entry(e);
         let xml = onix_text(&doc, "202612111200").unwrap();
         assert!(xml.contains("<ONIXMessage>"));
         assert!(xml.contains("<ProductForm>BA</ProductForm>"));
@@ -187,10 +187,10 @@ mod tests {
     #[test]
     fn zip_written() {
         let mut doc = Document::new(CollectionType::Book);
-        let id = doc.collection.next_entry_id();
+        let id = doc.cur_mut().next_entry_id();
         let mut e = Entry::new(id);
         e.set_field("title", "B", false);
-        doc.collection.add_entry(e);
+        doc.cur_mut().add_entry(e);
         let tmp = std::env::temp_dir().join("tellico-onix-test.zip");
         let n = export_onix(&doc, &tmp, false).unwrap();
         assert_eq!(n, 0); // no images

@@ -12,12 +12,40 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Не сохранять", "Do Not Save"),
         ("Отмена", "Cancel"),
         ("Структура полей обновлена.", "The field structure has been updated."),
+        ("Создан файл с коллекцией «{}».", "A file with the collection \"{}\" has been created."),
+        ("Коллекция «{}» удалена. Связи с ней убраны.", "The collection \"{}\" has been deleted. Its links are gone."),
+        (
+            "Файл преобразован в формат Tellico+ (*.tp): {}",
+            "The file has been converted into the Tellico+ format (*.tp): {}",
+        ),
         // ---- link picker ----
         ("Добавить связь", "Add Link"),
         ("Выберите запись для связи:", "Choose an entry to link:"),
         ("Поиск:", "Search:"),
         ("Название записи…", "Entry title…"),
         // ---- File menu ----
+        ("Создать файл…", "Create File…"),
+        ("Создать файл", "Create File"),
+        // ---- Collection menu / multi-collection (этап 34) ----
+        ("Создать коллекцию…", "Create Collection…"),
+        ("Создать коллекцию", "Create Collection"),
+        ("Удалить коллекцию…", "Delete Collection…"),
+        ("Удалить коллекцию", "Delete Collection"),
+        ("Имя коллекции:", "Collection name:"),
+        ("Коллекция:", "Collection:"),
+        ("Удалить", "Delete"),
+        (
+            "Удалить коллекцию «{}» вместе с её записями ({})?",
+            "Delete the collection \"{}\" with its entries ({})?",
+        ),
+        (
+            "Все связи записей с этой коллекцией будут удалены.",
+            "All entry links to this collection will be removed.",
+        ),
+        (
+            "Это последняя коллекция в файле — удалить нельзя.",
+            "This is the last collection in the file — it cannot be deleted.",
+        ),
         ("Новая коллекция…", "New Collection…"),
         ("Открыть…", "Open…"),
         ("Сохранить как…", "Save As…"),

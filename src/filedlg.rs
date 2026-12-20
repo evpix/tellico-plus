@@ -124,12 +124,30 @@ fn run(request: &FileDialogRequest) -> Option<PathBuf> {
     let dlg = rfd::FileDialog::new();
     match request {
         FileDialogRequest::OpenCollection => dlg
+            .add_filter("Tellico+ files", &["tp"])
             .add_filter("Tellico files", &["tc", "xml"])
             .pick_file(),
         FileDialogRequest::SaveCollectionAs { file_name } => {
-            let mut d = dlg.add_filter("Tellico files", &["tc", "xml"]);
+            // the new .tp format first (этап 34); the legacy Tellico
+            // formats stay available for an explicit choice — then
+            // ONLY the active collection is written
+            let mut d = dlg
+                .add_filter("Tellico+ files", &["tp"])
+                .add_filter("Tellico files", &["tc", "xml"]);
             if let Some(name) = file_name {
-                d = d.set_file_name(name);
+                // an imported .tc/.xml saves as a .tp sibling — offer
+                // the converted name by default
+                let n = if name.to_lowercase().ends_with(".tc")
+                    || name.to_lowercase().ends_with(".xml")
+                {
+                    format!(
+                        "{}.tp",
+                        name.trim_end_matches(".tc").trim_end_matches(".xml")
+                    )
+                } else {
+                    name.clone()
+                };
+                d = d.set_file_name(n);
             }
             d.save_file()
         }

@@ -9,7 +9,6 @@ use super::entry::{Entry, EntryId};
 use super::field::Field;
 use super::field_format;
 use super::filter::Filter;
-use super::links::LinkGroup;
 use super::loan::Borrower;
 
 pub type CollId = i64;
@@ -105,11 +104,6 @@ pub struct Collection {
     /// next entry id
     pub next_id: EntryId,
     pub entries: Vec<Rc<RefCell<Entry>>>,
-    /// невидимые группы связей (этап 32): отдельные от записей
-    /// сущности; записи-участники хранят в поле связей ссылку «gN»
-    pub link_groups: Vec<LinkGroup>,
-    /// next link-group id
-    pub next_link_group_id: i64,
     pub bibtex_preamble: String,
     pub macros: Vec<(String, String)>,
     pub borrowers: Vec<Borrower>,
@@ -126,8 +120,6 @@ impl Collection {
             fields: Vec::new(),
             next_id: 1,
             entries: Vec::new(),
-            link_groups: Vec::new(),
-            next_link_group_id: 1,
             bibtex_preamble: String::new(),
             macros: Vec::new(),
             borrowers: Vec::new(),
@@ -230,10 +222,6 @@ impl Collection {
         c.entry_title = self.entry_title.clone();
         c.fields = self.fields.clone();
         c.next_id = 1;
-        // the invisible link groups are NOT copied: the importer
-        // builds fresh entries (their legacy lists normalize later)
-        c.link_groups = Vec::new();
-        c.next_link_group_id = 1;
         c.bibtex_preamble = self.bibtex_preamble.clone();
         c.macros = self.macros.clone();
         c.borrowers = self.borrowers.clone();

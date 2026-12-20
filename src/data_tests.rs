@@ -26,7 +26,7 @@ mod data_tests {
             let n = doc.entry_count();
             assert!(n > 0, "{}: expected entries, got 0", path);
             let xml = crate::xml::write::write_document(&doc).unwrap();
-            let (coll2, images2) = crate::xml::read::read_document(&xml).unwrap();
+            let (coll2, images2, _g, _n) = crate::xml::read::read_document(&xml).unwrap();
             assert_eq!(
                 coll2.entry_count(),
                 n,
@@ -47,13 +47,13 @@ mod data_tests {
     #[test]
     fn bibtex_sample_details() {
         let doc = load("tests/data/bibtex-format11.tc");
-        assert_eq!(doc.collection.coll_type.to_int(), 5);
-        assert_eq!(doc.collection.title, "Bibliography");
-        assert!(!doc.collection.bibtex_preamble.is_empty());
-        assert!(!doc.collection.macros.is_empty());
-        assert!(!doc.collection.borrowers.is_empty());
-        assert!(!doc.collection.filters.is_empty());
-        let e = doc.collection.entries[0].borrow();
+        assert_eq!(doc.cur().coll_type.to_int(), 5);
+        assert_eq!(doc.cur().title, "Bibliography");
+        assert!(!doc.cur().bibtex_preamble.is_empty());
+        assert!(!doc.cur().macros.is_empty());
+        assert!(!doc.cur().borrowers.is_empty());
+        assert!(!doc.cur().filters.is_empty());
+        let e = doc.cur().entries[0].borrow();
         assert_eq!(e.field("title"), "The X Window System, Version 11");
         assert_eq!(e.field("bibtex-key"), "Gettys90");
         assert_eq!(e.field("year"), "1990");
@@ -71,7 +71,7 @@ mod data_tests {
     #[test]
     fn movies_sample_details() {
         let doc = load("tests/data/movies-many.tc");
-        assert_eq!(doc.collection.coll_type.to_int(), 3);
+        assert_eq!(doc.cur().coll_type.to_int(), 3);
         assert!(doc.entry_count() >= 5);
     }
 
@@ -81,9 +81,9 @@ mod data_tests {
         let doc = load("tests/data/coins-format9.tc");
         assert!(doc.entry_count() > 0, "coins: entries == 0");
         assert!(
-            doc.collection.fields.len() > 3,
+            doc.cur().fields.len() > 3,
             "coins: fields == {}",
-            doc.collection.fields.len()
+            doc.cur().fields.len()
         );
     }
 

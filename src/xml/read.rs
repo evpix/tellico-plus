@@ -15,7 +15,7 @@ use crate::data::filter::{Filter, FilterFunction, FilterRule};
 use crate::data::image::{Image, ImageStore};
 use crate::data::loan::{Borrower, Loan};
 
-fn collect_attrs(e: &BytesStart) -> HashMap<String, String> {
+pub(crate) fn collect_attrs(e: &BytesStart) -> HashMap<String, String> {
     let mut m = HashMap::new();
     for a in e.attributes().flatten() {
         let k = String::from_utf8_lossy(a.key.as_ref()).to_string();
@@ -25,14 +25,23 @@ fn collect_attrs(e: &BytesStart) -> HashMap<String, String> {
     m
 }
 
+/// pub(crate) alias used by the `.tp` reader (tp.rs).
+pub(crate) fn collect_attrs_pub(e: &BytesStart) -> HashMap<String, String> {
+    collect_attrs(e)
+}
+
 fn maybe_int(s: &str) -> i64 {
     s.trim().parse().unwrap_or(0)
 }
 
 /// Parser state (kept across events).
-struct State {
-    coll: Option<Collection>,
-    images: ImageStore,
+pub(crate) struct State {
+    pub(crate) coll: Option<Collection>,
+    pub(crate) images: ImageStore,
+    /// the invisible link groups (этап 32) live at the FILE level
+    /// (этап 34: a group may span collections)
+    pub(crate) link_groups: Vec<crate::data::links::LinkGroup>,
+    pub(crate) next_link_group_id: i64,
     stack: Vec<String>,
     text: String,
     cur_field: Option<Field>,
@@ -54,10 +63,12 @@ struct State {
 }
 
 impl State {
-    fn new() -> State {
+    pub(crate) fn new() -> State {
         State {
             coll: None,
             images: ImageStore::new(),
+            link_groups: Vec::new(),
+            next_link_group_id: 1,
             stack: Vec::new(),
             text: String::new(),
             cur_field: None,
@@ -78,7 +89,7 @@ impl State {
     }
 
     /// Handle an element start (also used for empty/self-closing elements).
-    fn start(&mut self, name: &str, attrs: &HashMap<String, String>) {
+    pub(crate) fn start(&mut self, name: &str, attrs: &HashMap<String, String>) {
         self.text.clear();
         match name {
             "collection" => {
@@ -213,7 +224,7 @@ impl State {
     }
 
     /// Handle an element end.
-    fn end(&mut self, name: &str) {
+    pub(crate) fn end(&mut self, name: &str) {
         self.stack.pop();
         match name {
             // the invisible link group's member list: space-separated
@@ -226,16 +237,14 @@ impl State {
                         .filter_map(|p| p.parse::<i64>().ok())
                         .filter(|id| *id > 0)
                         .collect();
-                    if let Some(c) = self.coll.as_mut() {
-                        if members.len() >= 2 {
-                            c.link_groups.push(crate::data::links::LinkGroup {
-                                id: gid,
-                                field,
-                                members,
-                            });
-                            if gid >= c.next_link_group_id {
-                                c.next_link_group_id = gid + 1;
-                            }
+                    if members.len() >= 2 {
+                        self.link_groups.push(crate::data::links::LinkGroup {
+                            id: gid,
+                            field,
+                            members,
+                        });
+                        if gid >= self.next_link_group_id {
+                            self.next_link_group_id = gid + 1;
                         }
                     }
                 }
@@ -403,7 +412,7 @@ impl State {
     }
 
     /// Handle text content.
-    fn text(&mut self, t: &str) {
+    pub(crate) fn text(&mut self, t: &str) {
         self.text.push_str(t);
         // <image> data is base64 text directly inside the element
         if let Some(imga) = self.img_attrs.clone() {
@@ -422,7 +431,9 @@ impl State {
 }
 
 /// Read a full tellico XML document, returning the collection and images.
-pub fn read_document(xml: &str) -> Result<(Collection, ImageStore), String> {
+pub fn read_document(
+    xml: &str,
+) -> Result<(Collection, ImageStore, Vec<crate::data::links::LinkGroup>, i64), String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut st = State::new();
@@ -467,13 +478,34 @@ pub fn read_document(xml: &str) -> Result<(Collection, ImageStore), String> {
     if st.coll.is_none() {
         return Err("no <collection> element found".to_string());
     }
-    let mut coll = st.coll.unwrap();
+    let coll = match st.coll.take() {
+        Some(c) => c,
+        None => return Err("no <collection> element found".to_string()),
+    };
     // a file from before этап 32 holds bare id lists in the entries
     // (записи ссылались друг на друга) — convert them into invisible
     // link groups; a file saved with <linkGroups> is already there
-    crate::data::links::normalize(&mut coll);
-    Ok((coll, st.images))
+    let mut doc = crate::data::document::Document {
+        collections: vec![coll],
+        active: 0,
+        link_groups: std::mem::take(&mut st.link_groups),
+        next_link_group_id: st.next_link_group_id,
+        next_entry_id: 1,
+        images: std::mem::take(&mut st.images),
+        filename: None,
+        dirty: false,
+        imported: false,
+    };
+    crate::data::links::normalize(&mut doc);
+    let coll = doc.collections.remove(0);
+    Ok((
+        coll,
+        doc.images,
+        doc.link_groups,
+        doc.next_link_group_id,
+    ))
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -500,7 +532,7 @@ mod tests {
 
     #[test]
     fn parse_sample() {
-        let (coll, _images) = read_document(SAMPLE).expect("parse");
+        let (coll, _images, _g, _n) = read_document(SAMPLE).expect("parse");
         assert_eq!(coll.coll_type, CollectionType::Book);
         assert_eq!(coll.entry_count(), 1);
         let e = coll.entries[0].borrow();
@@ -537,7 +569,7 @@ mod tests {
   </entry>
  </collection>
 </tellico>"#;
-        let (coll, _) = read_document(xml).expect("parse");
+        let (coll, _images, _g, _n) = read_document(xml).expect("parse");
         assert_eq!(coll.fields.len(), 3);
         assert_eq!(coll.entry_count(), 1);
         let e = coll.entries[0].borrow();
