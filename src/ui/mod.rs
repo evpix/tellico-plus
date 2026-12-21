@@ -11,7 +11,7 @@ use crate::i18n::{t, tf};
 
 use crate::app::{Dialog, TellicoApp};
 use crate::breeze::{ACCENT, BG_PANEL, BG_WINDOW, SELECTION, TEXT, TEXT_DIM};
-use crate::data::collection::CollectionType;
+use crate::data::collection::{Collection, CollectionType};
 use crate::data::field::FieldType;
 
 impl TellicoApp {
@@ -732,6 +732,12 @@ impl TellicoApp {
             self.open_dialog(Dialog::AddCollection);
             ui.close();
         }
+        if ui.button(t("Переименовать коллекцию…")).clicked() {
+            self.rename_coll_pick = self.doc.active;
+            self.rename_coll_name = self.doc.cur().title.clone();
+            self.open_dialog(Dialog::RenameCollection);
+            ui.close();
+        }
         if ui.button(t("Удалить коллекцию…")).clicked() {
             self.open_dialog(Dialog::DeleteCollection);
             ui.close();
@@ -779,6 +785,10 @@ impl TellicoApp {
                 })
                 .collect();
             self.open_dialog(Dialog::Fields);
+            ui.close();
+        }
+        if ui.button(t("Список связей…")).clicked() {
+            self.open_dialog(Dialog::LinkGroups);
             ui.close();
         }
     }
@@ -1553,8 +1563,19 @@ impl TellicoApp {
                 // «Детали» heading, no hint, no placeholder)
                 None => return,
             };
-            let e = match self.doc.cur().entries.iter().find(|e| e.borrow().id == id) {
-                Some(e) => e.clone(),
+            // the entry may live in ANOTHER collection of the file
+            // (current_entry keeps a linked entry shown from a
+            // cross-collection click, этап 35): the file SWITCHES to
+            // its collection and the panel shows the entry itself —
+            // never the «no longer exists» dead end
+            let found = self.doc.find_entry(id);
+            let e = match found {
+                Some((ci, e)) => {
+                    if ci != self.doc.active {
+                        self.switch_collection(ci);
+                    }
+                    e
+                }
                 None => {
                     ui.label(t("Запись больше не существует."));
                     return;
@@ -1580,7 +1601,11 @@ impl TellicoApp {
                     }
                 }
             }
-            for f in &self.doc.cur().fields {
+            // a snapshot of the field list: a link-row click may
+            // SWITCH the collection mid-loop (open_link_target) — the
+            // loop keeps iterating THIS collection's fields
+            let fields: Vec<_> = self.doc.cur().fields.clone();
+            for f in &fields {
                 let fb = f.borrow();
                 if fb.field_type == FieldType::Image || fb.name == "cdate" || fb.name == "mdate" {
                     continue;
@@ -1624,10 +1649,10 @@ impl TellicoApp {
                         if resp.clicked() {
                             // the clicked linked entry becomes the
                             // selection — in the details panel AND in
-                            // the main collection list
-                            self.current_entry = Some(lid);
-                            self.selected.clear();
-                            self.selected.insert(lid);
+                            // the main list; a cross-collection member
+                            // switches the file to ITS collection
+                            // (этап 35)
+                            self.open_link_target(lid);
                         }
                     }
                     continue;
@@ -1730,12 +1755,8 @@ impl TellicoApp {
                     // window (a dirty one asks about unsaved changes)
                     self.open_dialog(Dialog::EditEntry(id));
                 }
-                if ui.button(t("Выдать…")).clicked() {
-                    self.open_dialog(Dialog::LendEntry(id));
-                }
-                if ui.button(t("Вернуть")).clicked() {
-                    self.return_entry(id);
-                }
+                // «Выдать»/«Вернуть» удалены по запросу (этап 35) —
+                // только изменение записи остаётся в панели Детали
             });
         });
     }
@@ -1940,16 +1961,17 @@ impl TellicoApp {
         self.edit_buf = if id == 0 {
             Vec::new()
         } else {
-            let e = self
-                .doc
-                .cur()
-                .entries
-                .iter()
-                .find(|e| e.borrow().id == id);
+            // the entry may live in ANY collection of the file —
+            // opened from a cross-collection link row (этап 35)
+            let (ci, e) = match self.doc.find_entry(id) {
+                Some((ci, e)) => (ci, e),
+                None => return,
+            };
+            let e = Some(e);
             match e {
                 Some(e) => self
                     .doc
-                    .cur()
+                    .collections[ci]
                     .fields
                     .iter()
                     .map(|f| {
@@ -2000,6 +2022,8 @@ impl TellicoApp {
             Dialog::NewCollection => self.dialog_new_collection(ctx),
             Dialog::AddCollection => self.dialog_add_collection(ctx),
             Dialog::DeleteCollection => self.dialog_delete_collection(ctx),
+            Dialog::RenameCollection => self.dialog_rename_collection(ctx),
+            Dialog::LinkGroups => self.dialog_link_groups(ctx),
             Dialog::About => self.dialog_about(ctx),
             Dialog::ConfirmClose => self.dialog_confirm_close(ctx),
             Dialog::ConfirmDelete => self.dialog_confirm_delete(ctx),
@@ -2037,6 +2061,7 @@ impl TellicoApp {
     fn dialog_create_collection(&mut self, ctx: &egui::Context, in_file: bool) {
         let mut open = true;
         let mut create: Option<CollectionType> = None;
+        let mut create_empty = false;
         let title = if in_file {
             t("Создать коллекцию")
         } else {
@@ -2056,6 +2081,13 @@ impl TellicoApp {
                 ui.separator();
                 ui.label(t("Выберите тип коллекции:"));
                 ui.spacing();
+                // a fully EMPTY collection (этап 35): no fields at all,
+                // not bound to any collection type
+                if ui.button(t("Пустая коллекция")).clicked() {
+                    create = Some(CollectionType::Base);
+                    create_empty = true;
+                }
+                ui.add_space(6.0);
                 for ty in [
                     CollectionType::Book,
                     CollectionType::Video,
@@ -2096,13 +2128,34 @@ impl TellicoApp {
         if let Some(ty) = create {
             let name = {
                 let n = self.new_coll_name.trim().to_string();
-                if n.is_empty() {
+                if create_empty {
+                    // the empty collection is named «Пустая коллекция»
+                    // unless the user typed a custom name
+                    if n.is_empty() || n == CollectionType::Book.title() {
+                        t("Пустая коллекция").to_string()
+                    } else {
+                        n
+                    }
+                } else if n.is_empty() {
                     ty.title().to_string()
                 } else {
                     n
                 }
             };
-            if in_file {
+            if create_empty {
+                // completely empty: NO default fields, no type binding
+                if in_file {
+                    self.push_undo("Create collection");
+                    let mut c = Collection::new(CollectionType::Base);
+                    c.title = name.clone();
+                    self.doc.add_collection(c);
+                    self.switch_collection(self.doc.collections.len() - 1);
+                    self.status =
+                        crate::i18n::tf("Создана коллекция «{}».", &[&name]);
+                } else {
+                    self.new_file_empty(&name);
+                }
+            } else if in_file {
                 self.create_collection_in_file(ty, &name);
             } else {
                 self.new_file(ty, &name);
@@ -2116,28 +2169,111 @@ impl TellicoApp {
         }
     }
 
-    /// «Удалить коллекцию»: confirm removing the ACTIVE collection
-    /// from the file. All link entries between it and the remaining
-    /// collections are removed with it.
+    /// «Переименовать коллекцию» (этап 35): pick a collection (a
+    /// dropdown when the file holds more than one — with a single
+    /// collection there is nothing to pick), type the new name,
+    /// Отмена / Сохранить at the bottom.
+    fn dialog_rename_collection(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut do_save = false;
+        let mut do_cancel = false;
+        let count = self.doc.collections.len();
+        egui::Window::new(t("Переименовать коллекцию"))
+            .default_pos(self.dialog_pos())
+            .open(&mut open)
+            .show(ctx, |ui| {
+                // the FIRST field: which collection to rename; with
+                // fewer than two collections there is no dropdown
+                if count > 1 {
+                    ui.horizontal(|ui| {
+                        ui.label(t("Коллекция:"));
+                        let mut pick = self.rename_coll_pick.min(count - 1);
+                        egui::ComboBox::from_id_salt("rename-coll-pick")
+                            .selected_text(self.doc.collections[pick].title.clone())
+                            .show_ui(ui, |ui| {
+                                for (i, c) in self.doc.collections.iter().enumerate() {
+                                    ui.selectable_value(&mut pick, i, c.title.clone());
+                                }
+                            });
+                        if pick != self.rename_coll_pick {
+                            self.rename_coll_pick = pick;
+                            self.rename_coll_name =
+                                self.doc.collections[pick].title.clone();
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+                ui.label(t("Новое имя:"));
+                ui.text_edit_singleline(&mut self.rename_coll_name);
+                ui.separator();
+                // Отмена first, then Сохранить (as requested)
+                ui.horizontal(|ui| {
+                    if ui.button(t("Отмена")).clicked() {
+                        do_cancel = true;
+                    }
+                    if ui.button(t("Сохранить")).clicked() {
+                        do_save = true;
+                    }
+                });
+            });
+        if !open || do_cancel {
+            self.close_dialog_now(&Dialog::RenameCollection);
+        }
+        if do_save {
+            let idx = self.rename_coll_pick.min(count.saturating_sub(1));
+            let name = self.rename_coll_name.trim().to_string();
+            if !name.is_empty() {
+                self.rename_collection(idx, &name);
+            }
+            self.close_dialog_now(&Dialog::RenameCollection);
+        }
+    }
+
+    /// «Удалить коллекцию» (этап 35): a SEPARATE WINDOW with the LIST
+    /// of the file's collections — pick one and delete; the remaining
+    /// collections and their counts update right in the list.
     fn dialog_delete_collection(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_delete = false;
         let mut do_cancel = false;
-        let name = self.doc.cur().title.clone();
-        let count = self.doc.cur().entry_count();
-        let last = self.doc.collections.len() <= 1;
+        let count = self.doc.collections.len();
+        let picked = self.delete_coll_pick;
         egui::Window::new(t("Удалить коллекцию"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(tf(
-                    "Удалить коллекцию «{}» вместе с её записями ({})?",
-                    &[&name, &count],
-                ));
-                ui.label(t(
-                    "Все связи записей с этой коллекцией будут удалены.",
-                ));
-                if last {
+                ui.label(t("Выберите коллекцию для удаления:"));
+                ui.separator();
+                let mut sel: Option<usize> = None;
+                for (i, c) in self.doc.collections.iter().enumerate() {
+                    let hits = self
+                        .doc
+                        .link_groups
+                        .iter()
+                        .any(|g| {
+                            g.members.iter().any(|m| {
+                                self.doc.collection_of(*m) == Some(i)
+                            })
+                        });
+                    let line = format!(
+                        "{} — {} ({}), связей: {}",
+                        c.coll_type.title(),
+                        c.title,
+                        c.entry_count(),
+                        if hits { t("есть") } else { t("нет") }
+                    );
+                    if ui
+                        .selectable_label(picked == Some(i), &line)
+                        .clicked()
+                    {
+                        sel = Some(i);
+                    }
+                }
+                if let Some(i) = sel {
+                    self.delete_coll_pick = Some(i);
+                }
+                ui.separator();
+                if count <= 1 {
                     ui.label(
                         egui::RichText::new(t(
                             "Это последняя коллекция в файле — удалить нельзя.",
@@ -2145,10 +2281,10 @@ impl TellicoApp {
                         .color(crate::breeze::WARNING),
                     );
                 }
-                ui.separator();
+                let can = count > 1 && picked.is_some();
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(!last, egui::Button::new(t("Удалить")))
+                        .add_enabled(can, egui::Button::new(t("Удалить")))
                         .clicked()
                     {
                         do_delete = true;
@@ -2158,15 +2294,285 @@ impl TellicoApp {
                     }
                 });
             });
-        if do_cancel {
-            open = false;
-        }
-        if !open {
+        if !open || do_cancel {
             self.close_dialog_now(&Dialog::DeleteCollection);
+            self.delete_coll_pick = None;
         }
         if do_delete {
-            self.remove_collection_at(self.doc.active);
-            self.close_dialog_now(&Dialog::DeleteCollection);
+            if let Some(idx) = self.delete_coll_pick {
+                self.remove_collection_at(idx);
+            }
+            // the window STAYS open — the list shows the remaining
+            // collections; another one can be picked and deleted
+            self.delete_coll_pick = None;
+        }
+    }
+
+    /// «Список связей» (этап 35): every link group of the file with
+    /// its member entries. Clicking a GROUP shows its FIRST member in
+    /// the view panel; the 🔗-button right of each entry name opens
+    /// the child link-graph window.
+    fn dialog_link_groups(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut open_group: Option<i64> = None;
+        let mut open_graph: Option<i64> = None;
+        egui::Window::new(t("Список связей"))
+            .default_pos(self.dialog_pos())
+            .default_size(egui::vec2(420.0, 420.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if self.doc.link_groups.is_empty() {
+                    ui.label(
+                        egui::RichText::new(t("Нет групп связей."))
+                            .italics()
+                            .color(TEXT_DIM),
+                    );
+                }
+                // an OWNED snapshot: the loop body mutates self (the
+                // emoji cache, open_link_target) — a live borrow of
+                // doc.link_groups would conflict
+                let groups: Vec<crate::data::links::LinkGroup> =
+                    self.doc.link_groups.clone();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        for g in &groups {
+                            let sel = self.link_groups_sel == Some(g.id);
+                            // the group row: id + field + member count
+                            let line = format!(
+                                "#{} · {} — {}",
+                                g.id,
+                                g.field,
+                                g.members.len()
+                            );
+                            if ui
+                                .selectable_label(
+                                    sel,
+                                    egui::RichText::new(&line).strong().color(TEXT),
+                                )
+                                .clicked()
+                            {
+                                open_group = Some(g.id);
+                            }
+                            // the member entries, one per line; the
+                            // 🔗 button at the END of each name opens
+                            // the link-graph child window
+                            for m in &g.members {
+                                ui.horizontal(|ui| {
+                                    let label = format!(
+                                        "  {}",
+                                        self.link_member_title(
+                                            *m,
+                                            self.doc.active
+                                        )
+                                    );
+                                    if ui
+                                        .selectable_label(false, &label)
+                                        .clicked()
+                                    {
+                                        // a member click shows THAT entry
+                                        open_group = Some(-(*m));
+                                    }
+                                    // the graph button: the emoji is
+                                    // rasterized from the system emoji
+                                    // font — egui's own fonts carry no
+                                    // emoji glyph
+                                    let graph_clicked = match self
+                                        .emoji_cache
+                                        .texture(ui.ctx(), '🔗', 14.0)
+                                    {
+                                        Some((tex, size)) => ui
+                                            .add(
+                                                egui::Button::image(
+                                                    egui::Image::new(
+                                                        egui::load::SizedTexture::new(
+                                                            tex.id(),
+                                                            size,
+                                                        ),
+                                                    ),
+                                                ),
+                                            )
+                                            .on_hover_text(t("Граф связей"))
+                                            .clicked(),
+                                        None => ui
+                                            .button("⛓")
+                                            .on_hover_text(t("Граф связей"))
+                                            .clicked(),
+                                    };
+                                    if graph_clicked {
+                                        open_graph = Some(*m);
+                                    }
+                                });
+                            }
+                            ui.separator();
+                        }
+                    });
+            });
+        if !open {
+            self.close_dialog_now(&Dialog::LinkGroups);
+            self.link_graph_entry = None;
+        }
+        if let Some(gid) = open_group {
+            // the group click shows its FIRST member in the view
+            // panel (switching the collection when needed)
+            if let Some(g) = self.doc.link_groups.iter().find(|g| g.id == gid) {
+                if let Some(first) = g.members.first() {
+                    self.link_groups_sel = Some(gid);
+                    self.open_link_target(*first);
+                }
+            }
+        }
+        if let Some(m) = open_group {
+            if m < 0 {
+                self.open_link_target(-m);
+            }
+        }
+        if let Some(e) = open_graph {
+            self.link_graph_entry = Some(e);
+        }
+        // the child link-graph window (a separate egui window, drawn
+        // after the list)
+        if let Some(eid) = self.link_graph_entry {
+            self.dialog_link_graph(ctx, eid);
+        }
+    }
+
+    /// The child link-graph window (этап 35): a visual map of the
+    /// links between entries — the chosen entry in the center, the
+    /// members of its groups on a circle, every group joined pairwise
+    /// with its own color. The window freely resizes in both
+    /// dimensions; the default size is 70% of the program window.
+    fn dialog_link_graph(&mut self, ctx: &egui::Context, eid: i64) {
+        let mut open = true;
+        // the program window size for the 70% default of the graph
+        // window; the egui 0.38 ViewportInfo exposes inner_rect
+        let screen = ctx
+            .input(|i| i.viewport().inner_rect)
+            .unwrap_or_else(|| {
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 700.0))
+            });
+        let def = egui::vec2(screen.width() * 0.7, screen.height() * 0.7);
+        let title = self
+            .doc
+            .find_entry(eid)
+            .map(|(_, e)| e.borrow().field("title"))
+            .unwrap_or_default();
+        egui::Window::new(tf("Граф связей — {}", &[&title]))
+            .default_pos(egui::pos2(
+                screen.width() * 0.15,
+                screen.height() * 0.15,
+            ))
+            .default_size(def)
+            .min_size(egui::vec2(320.0, 240.0))
+            .resizable(true)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                // the groups the entry belongs to
+                let groups: Vec<crate::data::links::LinkGroup> = self
+                    .doc
+                    .link_groups
+                    .iter()
+                    .filter(|g| g.members.contains(&eid))
+                    .cloned()
+                    .collect();
+                if groups.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            egui::RichText::new(t("У записи нет связей."))
+                                .italics()
+                                .color(TEXT_DIM),
+                        );
+                    });
+                    return;
+                }
+                // unique member nodes (the entry included)
+                let mut nodes: Vec<i64> = vec![eid];
+                for g in &groups {
+                    for m in &g.members {
+                        if !nodes.contains(m) {
+                            nodes.push(*m);
+                        }
+                    }
+                }
+                let n = nodes.len();
+                let size = ui.available_size();
+                let (rect, _) =
+                    ui.allocate_exact_size(size, egui::Sense::hover());
+                let center = rect.center();
+                let rx = (rect.width() * 0.36).max(60.0);
+                let ry = (rect.height() * 0.34).max(60.0);
+                let pt = |i: usize| -> egui::Pos2 {
+                    if i == 0 {
+                        center
+                    } else {
+                        let a = (i - 1) as f32
+                            / (n as f32 - 1.0)
+                            * std::f32::consts::TAU;
+                        egui::pos2(
+                            center.x + rx * a.cos(),
+                            center.y + ry * a.sin(),
+                        )
+                    }
+                };
+                // edges: every group joins its members pairwise, one
+                // color per group
+                let palette = [
+                    egui::Color32::from_rgb(61, 174, 233),
+                    egui::Color32::from_rgb(246, 185, 61),
+                    egui::Color32::from_rgb(67, 181, 116),
+                    egui::Color32::from_rgb(218, 90, 90),
+                    egui::Color32::from_rgb(177, 106, 222),
+                    egui::Color32::from_rgb(130, 200, 190),
+                ];
+                for (gi, g) in groups.iter().enumerate() {
+                    let col = palette[gi % palette.len()];
+                    for a in &g.members {
+                        for b in &g.members {
+                            if *a < *b {
+                                let ia = nodes.iter().position(|x| *x == *a);
+                                let ib = nodes.iter().position(|x| *x == *b);
+                                if let (Some(ia), Some(ib)) = (ia, ib) {
+                                    ui.painter().line_segment(
+                                        [pt(ia), pt(ib)],
+                                        egui::Stroke::new(2.0, col),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                // nodes with labels
+                for (i, node) in nodes.iter().enumerate() {
+                    let pos = pt(i);
+                    let is_center = *node == eid;
+                    let r = if is_center { 10.0 } else { 7.0 };
+                    ui.painter().circle_filled(
+                        pos,
+                        r,
+                        if is_center { ACCENT } else { TEXT_DIM },
+                    );
+                    let name = self.link_member_title(*node, self.doc.active);
+                    let galley = ui.painter().layout_no_wrap(
+                        name,
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        TEXT,
+                    );
+                    let anchor = if pos.x > center.x {
+                        egui::Align2::LEFT_TOP
+                    } else {
+                        egui::Align2::RIGHT_TOP
+                    };
+                    let text_pos = if pos.x > center.x {
+                        egui::pos2(pos.x + r + 4.0, pos.y - galley.size().y / 2.0)
+                    } else {
+                        egui::pos2(pos.x - r - 4.0, pos.y - galley.size().y / 2.0)
+                    };
+                    let _ = anchor;
+                    ui.painter().galley(text_pos, galley, TEXT);
+                }
+            });
+        if !open {
+            self.link_graph_entry = None;
         }
     }
 
@@ -2397,8 +2803,9 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
     fn dialog_print(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_pdf = false;
-        egui::Window::new(t("Печать"))
+        egui::Window::new(t("Предпросмотр печати (PDF)"))
             .default_pos(self.dialog_pos())
+            .default_size(egui::vec2(520.0, 640.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(t("Печать коллекции в виде отчёта PDF:"));
@@ -2411,6 +2818,78 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 &mut self.print_headers,
                                 t("Печатать заголовки полей"),
                             );
+                ui.separator();
+                // the live PREVIEW (этап 35): the very same lines the
+                // PDF pages are built from, laid out on A4 pages
+                let report = crate::print::PrintReport::from_document(
+                    &self.doc,
+                    self.print_grouped,
+                );
+                let lines = report.preview_lines();
+                let pw = 595.0f64;
+                let ph = 842.0f64;
+                let scale = (ui.available_width() as f64 / pw).min(1.0) as f32;
+                let show_w = pw as f32 * scale;
+                let show_h = ph as f32 * scale;
+                // paginate by the same size math as the PDF writer
+                let mut pages: Vec<Vec<(String, bool, f64)>> = vec![Vec::new()];
+                let mut used = 0.0f64;
+                for (text, bold, size) in &lines {
+                    let lh = size + 2.0;
+                    let need = lh + if *bold { 6.0 } else { 2.5 };
+                    if used + need > ph - 2.0 * 56.0 {
+                        pages.push(Vec::new());
+                        used = 0.0;
+                    }
+                    used += need;
+                    pages
+                        .last_mut()
+                        .unwrap()
+                        .push((text.clone(), *bold, *size));
+                }
+                let n_pages = pages.len();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (pi, page) in pages.iter().enumerate() {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(show_w, show_h),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, 1.0, egui::Color32::WHITE);
+                        ui.painter().rect_stroke(
+                            rect,
+                            1.0,
+                            egui::Stroke::new(1.0, egui::Color32::GRAY),
+                            egui::StrokeKind::Middle,
+                        );
+                        let mut y = rect.top() + 56.0 * scale;
+                        for (text, _bold, size) in page {
+                            let pts = (*size as f32 * scale).max(6.0);
+                            let galley = ui.painter().layout_no_wrap(
+                                text.clone(),
+                                egui::FontId::proportional(pts),
+                                egui::Color32::BLACK,
+                            );
+                            ui.painter().galley(
+                                egui::pos2(rect.left() + 56.0 * scale, y),
+                                galley,
+                                egui::Color32::BLACK,
+                            );
+                            y += (size + 2.0) as f32 * scale
+                                + if *_bold { 6.0 } else { 2.5 } * scale;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}/{}",
+                                pi + 1,
+                                n_pages
+                            ))
+                            .small()
+                            .color(TEXT_DIM),
+                        );
+                        ui.add_space(6.0);
+                    }
+                });
                 ui.separator();
                 if ui.button(t("Сохранить как PDF…")).clicked() {
                     do_pdf = true;
@@ -2436,6 +2915,11 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 } else {
                     t("Изменение записи")
                 })
+            // a STABLE id: egui keys a window by its title by default
+            // — the first save renames «Новая запись» into «Изменение
+            // записи» and the window would reset its position (the
+            // «jump to the center/cascade on first save» bug, этап 35)
+            .id(egui::Id::unique("entry-editor-window"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
@@ -2892,14 +3376,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 // collection list — the clicked entry is
                                 // the one selected in the table too
                                 if let Some(lid) = view_id {
-                                    self.current_entry = Some(lid);
-                                    self.selected.clear();
-                                    self.selected.insert(lid);
+                                    // a cross-collection member switches
+                                    // the file to its collection (этап 35)
+                                    self.open_link_target(lid);
                                 }
                                 // double-click opens the linked entry editor
                                 // (through the window manager, so a dirty
                                 // current editor asks about unsaved changes)
                                 if let Some(lid) = open_id {
+                                    self.open_link_target(lid);
                                     self.open_dialog(Dialog::EditEntry(lid));
                                 }
                             }
@@ -2979,10 +3464,16 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // EntryEditor): switch an add-mode editor to the created
             // entry, re-read the buffer from the stored values so the
             // link list shows the shared canonical order, and reset
-            // the dirty state (the save button disables)
-            self.close_dialog_now(&Dialog::EditEntry(id));
+            // the dirty state (the save button disables). The window
+            // is NOT closed+reopened — a reopen would hand it a fresh
+            // cascade slot and make it JUMP (этап 35); only the
+            // window-manager entry is retargeted in place
+            self.dialog_z.retain(|d| !matches!(d, Dialog::EditEntry(_)));
+            self.dialog_z.push(Dialog::EditEntry(new_id));
+            if matches!(self.dialog, Dialog::EditEntry(_)) {
+                self.dialog = Dialog::EditEntry(new_id);
+            }
             self.begin_edit(new_id);
-            self.open_dialog(Dialog::EditEntry(new_id));
             self.status = crate::i18n::tf(
                 "Обновлена запись {}.",
                 &[&self.entry_label(new_id)],

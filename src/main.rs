@@ -250,6 +250,52 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
+        "crosspanel" => {
+            // ЭТАП 35: the details panel of a book with a
+            // CROSS-COLLECTION link — clicking the comic row must
+            // switch the file to its collection and show it
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+                ("author".into(), "Автор Двоев".into()),
+            ]);
+            let mut c = crate::data::collection::Collection::new(
+                crate::data::collection::CollectionType::ComicBook,
+            );
+            crate::collections::add_default_fields(&mut c);
+            c.title = "Комиксы".into();
+            app.doc.add_collection(c);
+            app.doc.active = 0;
+            let cid = app.doc.alloc_entry_id();
+            let mut e = crate::data::entry::Entry::new(cid);
+            e.set_field("title", "Ран", true);
+            app.doc.collections[1].add_entry(e);
+            app.update_entry(1, &[("related".into(), format!("1; 2; {}", cid))]);
+            // the details panel shows «Книга одна» with its links
+            app.current_entry = Some(1);
+            app.selected.clear();
+            app.selected.insert(1);
+        }
+        "graphwin" => {
+            // ЭТАП 35: the link-graph child window, opened directly
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            for title in ["Книга одна", "Книга две", "Книга три"] {
+                app.add_entry(&[("title".into(), title.into())]);
+            }
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
+            app.open_dialog(crate::app::Dialog::LinkGroups);
+            app.link_graph_entry = Some(2);
+        }
         "linkedit" => {
             // a collection with a Link field: the editor's link list
             // spans the full width, grows with the row count and shows

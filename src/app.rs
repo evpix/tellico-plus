@@ -50,8 +50,12 @@ pub enum Dialog {
     Settings,
     /// create a collection INSIDE the current file (этап 34)
     AddCollection,
-    /// remove the active collection from the file (этап 34)
+    /// remove a collection from the file (этап 35: from a LIST)
     DeleteCollection,
+    /// rename an existing collection (этап 35)
+    RenameCollection,
+    /// the link-groups list window (этап 35)
+    LinkGroups,
 }
 
 /// Undo history entry: a snapshot of the whole file data.
@@ -177,6 +181,18 @@ pub struct TellicoApp {
     /// live search query of the "Добавить связь" entry picker
     /// the typed NAME of a collection being created (этап 34)
     pub new_coll_name: String,
+    /// the collection picked in the rename dialog (этап 35)
+    pub rename_coll_pick: usize,
+    /// the typed new name of the collection being renamed (этап 35)
+    pub rename_coll_name: String,
+    /// the collection picked in the delete-collection list (этап 35)
+    pub delete_coll_pick: Option<usize>,
+    /// the entry whose link-graph child window is open (этап 35)
+    pub link_graph_entry: Option<crate::data::entry::EntryId>,
+    /// the link group selected in the «Список связей» window (этап 35)
+    pub link_groups_sel: Option<i64>,
+    /// the chart report was built by «Построить диаграмму» (этап 35)
+    pub report_rendered: bool,
     pub link_pick_query: String,
     /// the collection whose entries the link picker lists (этап 34;
     /// None = the active collection)
@@ -278,6 +294,12 @@ impl TellicoApp {
             link_sel_row: None,
             link_pick_open: false,
             new_coll_name: String::new(),
+            rename_coll_pick: 0,
+            rename_coll_name: String::new(),
+            delete_coll_pick: None,
+            link_graph_entry: None,
+            link_groups_sel: None,
+            report_rendered: false,
             link_pick_query: String::new(),
             link_pick_coll: None,
             link_field_add_id: None,
@@ -398,7 +420,7 @@ impl TellicoApp {
     /// Snapshot for undo — the WHOLE file data (every collection,
     /// the link groups, the counters, the active index), because a
     /// link group may span collections (этап 34).
-    fn push_undo(&mut self, label: &str) {
+    pub(crate) fn push_undo(&mut self, label: &str) {
         let snap = self.snapshot_doc();
         self.undo.push(UndoItem {
             label: label.to_string(),
@@ -518,6 +540,34 @@ impl TellicoApp {
         self.status = crate::i18n::tf("Создан файл с коллекцией «{}».", &[&name]);
     }
 
+    /// «Создать файл» with a completely EMPTY collection (этап 35):
+    /// no fields at all, not bound to any collection type — the user
+    /// builds the fields through «Поля коллекции».
+    pub fn new_file_empty(&mut self, name: &str) {
+        self.doc = Document {
+            collections: Vec::new(),
+            active: 0,
+            link_groups: Vec::new(),
+            next_link_group_id: 1,
+            next_entry_id: 1,
+            images: crate::data::image::ImageStore::new(),
+            filename: None,
+            dirty: false,
+            imported: false,
+        };
+        let mut c = Collection::new(CollectionType::Base);
+        c.title = name.to_string();
+        self.doc.collections.push(c);
+        self.doc.next_entry_id = 1;
+        self.selected.clear();
+        self.current_entry = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.pick_default_group_field();
+        self.cover_textures.clear();
+        self.status = crate::i18n::tf("Создан файл с коллекцией «{}».", &[&name]);
+    }
+
     /// «Создать коллекцию» (menu Коллекция): add a NEW collection to
     /// the CURRENT file and switch to it. Undoable like every data
     /// change.
@@ -549,6 +599,45 @@ impl TellicoApp {
             "Коллекция «{}» удалена. Связи с ней убраны.",
             &[&name],
         );
+    }
+
+    /// «Переименовать коллекцию»: change a collection's NAME. The
+    /// name is what the collections are listed and switched by.
+    pub fn rename_collection(&mut self, idx: usize, name: &str) {
+        if idx >= self.doc.collections.len() {
+            return;
+        }
+        let old = self.doc.collections[idx].title.clone();
+        let name = name.trim();
+        if name.is_empty() || name == old {
+            return;
+        }
+        self.push_undo("Rename collection");
+        self.doc.collections[idx].title = name.to_string();
+        self.doc.dirty = true;
+        self.status = crate::i18n::tf(
+            "Коллекция «{}» переименована в «{}».",
+            &[&old, &name],
+        );
+    }
+
+    /// Open a linked entry for VIEWING (a click on a link row, этап
+    /// 35): when the entry lives in ANOTHER collection the file
+    /// SWITCHES to it first, then the entry shows in the details
+    /// panel and is selected in the table — the entry always exists
+    /// somewhere in the file.
+    pub fn open_link_target(&mut self, id: crate::data::entry::EntryId) {
+        if self.doc.find_entry(id).is_none() {
+            return;
+        }
+        if let Some(ci) = self.doc.collection_of(id) {
+            if ci != self.doc.active {
+                self.switch_collection(ci);
+            }
+        }
+        self.current_entry = Some(id);
+        self.selected.clear();
+        self.selected.insert(id);
     }
 
     /// Switch the shown collection (the dropdown next to the view
@@ -640,6 +729,15 @@ impl TellicoApp {
 
     /// Write the collection to `path` and update the recent list.
     pub fn save_to_path(&mut self, p: &std::path::Path) {
+        // этап 35: the first save appends the .tp extension of the
+        // Tellico+ format when the user did not type any extension
+        let owned;
+        let p = if p.extension().is_none() {
+            owned = crate::filedlg::with_default_extension(p, "Tellico+");
+            owned.as_path()
+        } else {
+            p
+        };
         self.doc.imported = false;
         match self.doc.save(p) {
             Ok(()) => {
@@ -711,6 +809,9 @@ impl TellicoApp {
                 self.close_dialog_now(&Dialog::Import);
             }
             R::SavePdf => {
+                // этап 35: the .pdf extension appends automatically
+                // when the user did not type one
+                let p = &crate::filedlg::with_default_extension(p, "PDF");
                 match crate::print::export_pdf(&self.doc, p, self.print_grouped, self.print_headers)
                 {
                     Ok(n) => self.status =

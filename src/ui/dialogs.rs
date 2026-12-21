@@ -8,6 +8,7 @@ use eframe::egui;
 use crate::i18n::{t, tf};
 use crate::app::{Dialog, TellicoApp};
 use crate::charts::{compute, ReportType};
+use crate::ui::TEXT;
 
 impl TellicoApp {
     // ---------- Filter dialog (filterdialog.cpp) ----------
@@ -150,47 +151,123 @@ impl TellicoApp {
                     do_render = true;
                 }
                 ui.separator();
-                // bar chart drawn with egui
-                let bars = compute(&self.doc, self.report_kind, &self.report_field);
-                if bars.is_empty() {
-                    ui.label(t("Нет данных для этого отчёта."));
-                } else {
-                    let max: i64 = bars.iter().map(|b| b.value).max().unwrap_or(1).max(1);
-                    ui.heading(self.report_kind.title());
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for bar in &bars {
-                            ui.horizontal(|ui| {
-                                let frac = bar.value as f32 / max as f32;
-                                let bar_color = egui::Color32::from_rgb(54, 105, 170);
-                                let (rect, resp) =
-                                    ui.allocate_exact_size(egui::vec2(220.0, 14.0), egui::Sense::hover());
-                                let full = rect.width();
-                                ui.painter().rect_filled(
-                                    rect,
-                                    3.0,
-                                    egui::Color32::from_gray(60),
-                                );
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_size(
-                                        rect.min,
-                                        egui::vec2(full * frac, rect.height()),
-                                    ),
-                                    3.0,
-                                    bar_color,
-                                );
-                                let _ = resp;
-                                ui.label(format!("{} ({})", bar.label, bar.value));
-                            });
+                // the chart renders AFTER «Построить диаграмму» is
+                // pressed (этап 35 — the button actually builds it),
+                // a real COLUMN chart like the original Tellico chart
+                // report: axes, value gridlines, bars with labels
+                if self.report_rendered {
+                    let bars =
+                        compute(&self.doc, self.report_kind, &self.report_field);
+                    if bars.is_empty() {
+                        ui.label(t("Нет данных для этого отчёта."));
+                    } else {
+                        let max: i64 =
+                            bars.iter().map(|b| b.value).max().unwrap_or(1).max(1);
+                        ui.heading(t(self.report_kind.title()));
+                        let n = bars.len();
+                        let plot_h = 180.0f32;
+                        let plot_w = ui.available_width().min(480.0);
+                        let (rect, _) = ui
+                            .allocate_exact_size(egui::vec2(plot_w, plot_h), egui::Sense::hover());
+                        let pad_l = 40.0f32;
+                        let pad_b = 16.0f32;
+                        let pad_t = 8.0f32;
+                        let inner = egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + pad_l, rect.top() + pad_t),
+                            egui::pos2(rect.right(), rect.bottom() - pad_b),
+                        );
+                        let bar_color = egui::Color32::from_rgb(61, 174, 233);
+                        let axis = egui::Color32::from_gray(130);
+                        // value gridlines (4 steps, like the Qt chart)
+                        for step in 0..=4 {
+                            let v = max as f32 * step as f32 / 4.0;
+                            let y = inner.bottom()
+                                - (v / max as f32) * inner.height();
+                            ui.painter().line_segment(
+                                [egui::pos2(inner.left(), y), egui::pos2(inner.right(), y)],
+                                egui::Stroke::new(
+                                    if step == 0 { 1.5 } else { 0.5 },
+                                    axis,
+                                ),
+                            );
+                            let galley = ui.painter().layout_no_wrap(
+                                format!("{}", v as i64),
+                                egui::FontId::proportional(9.0),
+                                egui::Color32::from_gray(150),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    inner.left() - galley.size().x - 4.0,
+                                    y - galley.size().y / 2.0,
+                                ),
+                                galley,
+                                egui::Color32::from_gray(150),
+                            );
                         }
-                    });
-                    let total: i64 = bars.iter().map(|b| b.value).sum();
-                    ui.label(egui::RichText::new(format!("Total: {}", total)).italics());
+                        // the columns
+                        let col_w = inner.width() / n as f32;
+                        for (i, bar) in bars.iter().enumerate() {
+                            let h = bar.value as f32 / max as f32
+                                * inner.height();
+                            let x0 = inner.left() + i as f32 * col_w + col_w * 0.15;
+                            let bw = col_w * 0.7;
+                            let r = egui::Rect::from_min_max(
+                                egui::pos2(x0, inner.bottom() - h),
+                                egui::pos2(x0 + bw, inner.bottom()),
+                            );
+                            ui.painter().rect_filled(r, 2.0, bar_color);
+                            // the count on top of the column
+                            let galley = ui.painter().layout_no_wrap(
+                                format!("{}", bar.value),
+                                egui::FontId::proportional(9.5),
+                                TEXT,
+                            );
+                            ui.painter().galley(
+                                egui::pos2(
+                                    x0 + bw / 2.0 - galley.size().x / 2.0,
+                                    inner.bottom() - h - galley.size().y - 2.0,
+                                ),
+                                galley,
+                                TEXT,
+                            );
+                            // the label below, wrapped by the column
+                            // width (a long group name fits)
+                            let galley = ui.painter().layout(
+                                bar.label.clone(),
+                                egui::FontId::proportional(9.0),
+                                egui::Color32::from_gray(170),
+                                bw.max(28.0),
+                            );
+                            ui.painter().galley(
+                                egui::pos2(x0 + bw / 2.0 - galley.size().x / 2.0, inner.bottom() + 2.0),
+                                galley,
+                                egui::Color32::from_gray(170),
+                            );
+                        }
+                        let total: i64 = bars.iter().map(|b| b.value).sum();
+                        ui.label(
+                            egui::RichText::new(
+                                tf("Всего записей: {}", &[&total]),
+                            )
+                            .italics(),
+                        );
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new(t(
+                            "Нажмите «Построить диаграмму», чтобы построить отчёт.",
+                        ))
+                        .italics()
+                        .color(egui::Color32::from_gray(150)),
+                    );
                 }
             });
         if !open {
             self.close_dialog_now(&Dialog::Report);
+            self.report_rendered = false;
         }
         if do_render {
+            self.report_rendered = true;
             self.status = format!("Chart rendered: {}", self.report_kind.title());
         }
     }

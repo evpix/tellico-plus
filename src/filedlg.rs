@@ -45,6 +45,10 @@ pub fn with_default_extension(p: &std::path::Path, format: &str) -> std::path::P
         "XML" => Some("xml"),
         "Bibtex" => Some("bib"),
         "Bibtexml" => Some("xml"),
+        // этап 35: the PDF export and the first save of a Tellico+
+        // file append their extension when the user did not type one
+        "PDF" => Some("pdf"),
+        "Tellico+" => Some("tp"),
         _ => None,
     };
     let mut path = p.to_path_buf();
