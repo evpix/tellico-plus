@@ -51,6 +51,12 @@ pub fn apply(ctx: &egui::Context) {
         stroke: egui::Stroke::new(1.0, egui::Color32::WHITE),
     };
     v.hyperlink_color = ACCENT;
+    // этап 37: a UNIFORM 4px padding around every interface element
+    // — above, below, left and right — so the main window looks
+    // evenly spaced
+    style.spacing.item_spacing = egui::vec2(4.0, 4.0);
+    style.spacing.button_padding = egui::vec2(4.0, 4.0);
+    style.spacing.menu_margin = egui::Margin::same(4);
     // Breeze-ish rounding
     v.window_corner_radius = egui::CornerRadius::same(6);
     v.menu_corner_radius = egui::CornerRadius::same(6);

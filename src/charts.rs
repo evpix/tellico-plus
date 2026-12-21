@@ -245,10 +245,17 @@ impl Canvas {
 /// The candidate system fonts for the saved chart (DejaVu Sans first
 /// — the full Cyrillic set; the same list as the PDF writer).
 fn chart_font() -> Option<Vec<u8>> {
+    // the DejaVu Sans face is EMBEDDED in the binary (этап 37): the
+    // saved chart image no longer depends on the system font paths
+    // («не найден системный шрифт для подписей» on systems without
+    // them)
+    let reg: &[u8] = include_bytes!("../fonts/DejaVuSans.ttf");
+    if FontRef::from_index(reg, 0).is_some() {
+        return Some(reg.to_vec());
+    }
     for p in [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
     ] {
         if let Ok(d) = std::fs::read(p) {
             return Some(d);

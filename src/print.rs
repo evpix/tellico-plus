@@ -234,9 +234,21 @@ impl TtfFont {
     }
 }
 
-/// Load the regular and bold faces of the print font from the system
-/// (DejaVu Sans first — it carries the full Cyrillic).
+/// Load the regular and bold faces of the print font. The DejaVu
+/// Sans pair is EMBEDDED in the binary (этап 37): a system without
+/// those exact font paths used to fall into the WinAnsi fallback and
+/// produced PDF pages with no visible record text — the embedded
+/// font makes the export work everywhere and keeps the Cyrillic.
 pub fn load_print_fonts() -> Option<(TtfFont, TtfFont)> {
+    let reg: &[u8] = include_bytes!("../fonts/DejaVuSans.ttf");
+    let bold: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
+    let r = TtfFont::parse(reg.to_vec(), "PrintFont");
+    let b = TtfFont::parse(bold.to_vec(), "PrintFont-Bold");
+    if let (Some(r), Some(b)) = (r, b) {
+        return Some((r, b));
+    }
+    // a paranoid fallback: the system paths, should the embedded
+    // data ever fail to parse
     let candidates = [
         (
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -245,10 +257,6 @@ pub fn load_print_fonts() -> Option<(TtfFont, TtfFont)> {
         (
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        ),
-        (
-            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
         ),
     ];
     for (reg, bold) in candidates {

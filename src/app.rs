@@ -1312,6 +1312,23 @@ impl TellicoApp {
         }
     }
 
+    /// The member title with the collection name in parentheses for
+    /// EVERY member — the «Список связей» window shows the home
+    /// collection of all its rows (этап 37).
+    pub fn link_member_title_braced(&self, id: EntryId) -> String {
+        match self.doc.find_entry(id) {
+            None => crate::i18n::tf("(запись {} не найдена)", &[&id]),
+            Some((ci, e)) => {
+                let title = e.borrow().field("title");
+                if self.doc.collections.len() > 1 {
+                    format!("{} ({})", title, self.doc.collections[ci].title)
+                } else {
+                    title
+                }
+            }
+        }
+    }
+
     pub fn visible_entries(&self) -> Vec<Rc<RefCell<Entry>>> {
         let q = self.filter_text.trim().to_lowercase();
         if q.is_empty() {

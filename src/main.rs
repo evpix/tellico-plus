@@ -310,6 +310,20 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.add_entry(&[("note".into(), "Позвонить в сервис".into())]);
             app.add_entry(&[("note".into(), "Прочитать статью".into())]);
         }
+        "newfield" => {
+            // ЭТАП 37: the new-field child dialog with the type
+            // pre-picked as Link — the NAME input must prefill «Связи»
+            app.open_dialog(crate::app::Dialog::Fields);
+            app.open_dialog(crate::app::Dialog::AddField);
+            app.new_field_name = Some((
+                String::new(),
+                "New Field".into(),
+                100,
+                "General".into(),
+                String::new(),
+                String::new(),
+            ));
+        }
         "linkedit" => {
             // a collection with a Link field: the editor's link list
             // spans the full width, grows with the row count and shows

@@ -27,6 +27,10 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Создать файл…", "Create File…"),
         ("Создать файл", "Create File"),
         // ---- Collection menu / multi-collection (этап 34) ----
+        ("Запись", "Entry"),
+        ("Коллекция:", "Collection:"),
+        ("Имя связи…", "Link name…"),
+        ("Связи", "Links"),
         ("Связи", "Links"),
         ("Имя связи:", "Link name:"),
         ("для окна списка связей", "for the link list window"),

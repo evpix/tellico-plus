@@ -90,6 +90,8 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("tb-fields", "tb-fields.png"),
     icon!("tb-reports", "tb-reports.png"),
     icon!("tb-links", "tb-links.png"),
+    icon!("ui-sparkle", "ui-sparkle.png"),
+    icon!("ui-person", "ui-person.png"),
     icon!("tb-filter", "tb-filter.png"),
     icon!("tb-group", "tb-group.png"),
     icon!("tb-view-list", "tb-view-list.png"),
