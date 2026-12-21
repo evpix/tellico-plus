@@ -29,6 +29,8 @@ pub enum FileDialogRequest {
     ImportDirectory { format: String },
     /// Print dialog → Save as PDF.
     SavePdf,
+    /// Report dialog → save the built chart as an image (этап 36).
+    SaveChart { format: String },
     /// Pick a cover/any image for the entry editor field `field`.
     PickImage { field: String },
 }
@@ -49,6 +51,10 @@ pub fn with_default_extension(p: &std::path::Path, format: &str) -> std::path::P
         // file append their extension when the user did not type one
         "PDF" => Some("pdf"),
         "Tellico+" => Some("tp"),
+        // этап 36: the saved chart image formats
+        "PNG" => Some("png"),
+        "JPEG" => Some("jpg"),
+        "BMP" => Some("bmp"),
         _ => None,
     };
     let mut path = p.to_path_buf();
@@ -180,6 +186,16 @@ fn run(request: &FileDialogRequest) -> Option<PathBuf> {
             .set_title(crate::i18n::t("Каталог импорта"))
             .pick_folder(),
         FileDialogRequest::SavePdf => dlg.add_filter("PDF", &["pdf"]).save_file(),
+        FileDialogRequest::SaveChart { format } => {
+            // the image formats of the saved chart (этап 36); the
+            // extension list matches with_default_extension
+            let ext = match format.as_str() {
+                "JPEG" => "jpg",
+                "BMP" => "bmp",
+                _ => "png",
+            };
+            dlg.add_filter(format, &[ext]).save_file()
+        }
         FileDialogRequest::PickImage { field: _ } => dlg
             .add_filter("Images", &["png", "jpg", "jpeg", "gif", "bmp"])
             .pick_file(),

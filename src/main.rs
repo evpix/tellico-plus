@@ -294,7 +294,21 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
             app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
             app.open_dialog(crate::app::Dialog::LinkGroups);
-            app.link_graph_entry = Some(2);
+            if let Some(g) = app.doc.link_groups.first() {
+                app.link_graph_group = Some(g.id);
+            }
+        }
+        "firstfield" => {
+            // ЭТАП 36: a formerly EMPTY collection (the real
+            // «Пустая коллекция» path — NO default fields at all)
+            // with a custom first field — the table column must list
+            // ITS values
+            app.new_file_empty("Заметки");
+            let f = crate::data::field::Field::new("note", "Заметка");
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[("note".into(), "Купить хлеб".into())]);
+            app.add_entry(&[("note".into(), "Позвонить в сервис".into())]);
+            app.add_entry(&[("note".into(), "Прочитать статью".into())]);
         }
         "linkedit" => {
             // a collection with a Link field: the editor's link list

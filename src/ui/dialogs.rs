@@ -261,6 +261,32 @@ impl TellicoApp {
                         .color(egui::Color32::from_gray(150)),
                     );
                 }
+                ui.separator();
+                // save the BUILT chart as an image — the format is
+                // picked right here (этап 36)
+                ui.horizontal(|ui| {
+                    ui.label(t("Формат:"));
+                    egui::ComboBox::from_id_salt("chart-img-format")
+                        .selected_text(&self.report_img_format)
+                        .show_ui(ui, |ui| {
+                            for f in ["PNG", "JPEG", "BMP"] {
+                                ui.selectable_value(
+                                    &mut self.report_img_format,
+                                    f.to_string(),
+                                    f,
+                                );
+                            }
+                        });
+                    if self.report_rendered
+                        && ui.button(t("Сохранить диаграмму…")).clicked()
+                    {
+                        self.request_file_dialog(
+                            crate::filedlg::FileDialogRequest::SaveChart {
+                                format: self.report_img_format.clone(),
+                            },
+                        );
+                    }
+                });
             });
         if !open {
             self.close_dialog_now(&Dialog::Report);

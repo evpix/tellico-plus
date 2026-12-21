@@ -56,7 +56,7 @@ pub(crate) struct State {
     /// id attribute of a link field element (authoritative, C++ 69ccad2)
     link_attr_id: String,
     /// the invisible link group being read (этап 32): (id, field)
-    cur_group: Option<(i64, String)>,
+    cur_group: Option<(i64, String, String)>,
     date_year: String,
     date_month: String,
     date_day: String,
@@ -204,7 +204,9 @@ impl State {
                         .unwrap_or(0);
                     let field = attrs.get("field").cloned().unwrap_or_default();
                     if gid > 0 && !field.is_empty() {
-                        self.cur_group = Some((gid, field));
+                        // an optional custom display name (этап 36)
+                        let label = attrs.get("label").cloned().unwrap_or_default();
+                        self.cur_group = Some((gid, field, label));
                     }
                 }
             }
@@ -230,7 +232,7 @@ impl State {
             // the invisible link group's member list: space-separated
             // entry ids (этап 32)
             "group" => {
-                if let Some((gid, field)) = self.cur_group.take() {
+                if let Some((gid, field, label)) = self.cur_group.take() {
                     let members: Vec<i64> = self
                         .text
                         .split_whitespace()
@@ -242,6 +244,7 @@ impl State {
                             id: gid,
                             field,
                             members,
+                            label,
                         });
                         if gid >= self.next_link_group_id {
                             self.next_link_group_id = gid + 1;

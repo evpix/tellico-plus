@@ -187,12 +187,22 @@ pub struct TellicoApp {
     pub rename_coll_name: String,
     /// the collection picked in the delete-collection list (этап 35)
     pub delete_coll_pick: Option<usize>,
-    /// the entry whose link-graph child window is open (этап 35)
-    pub link_graph_entry: Option<crate::data::entry::EntryId>,
     /// the link group selected in the «Список связей» window (этап 35)
     pub link_groups_sel: Option<i64>,
+    /// the link-GROUP whose graph child window is open (этап 36 —
+    /// the graph belongs to the group, not a single entry)
+    pub link_graph_group: Option<i64>,
+    /// the link-graph zoom factor (этап 36)
+    pub link_graph_zoom: f32,
+    /// the link-graph pan offset (этап 36)
+    pub link_graph_pan: egui::Vec2,
+    /// per-LINK-FIELD custom display names typed in the entry editor
+    /// («своё имя связи», этап 36): (field name, typed label)
+    pub edit_link_labels: Vec<(String, String)>,
     /// the chart report was built by «Построить диаграмму» (этап 35)
     pub report_rendered: bool,
+    /// the image format of the saved chart (этап 36)
+    pub report_img_format: String,
     pub link_pick_query: String,
     /// the collection whose entries the link picker lists (этап 34;
     /// None = the active collection)
@@ -297,9 +307,13 @@ impl TellicoApp {
             rename_coll_pick: 0,
             rename_coll_name: String::new(),
             delete_coll_pick: None,
-            link_graph_entry: None,
             link_groups_sel: None,
+            link_graph_group: None,
+            link_graph_zoom: 1.0,
+            link_graph_pan: egui::Vec2::ZERO,
+            edit_link_labels: Vec::new(),
             report_rendered: false,
+            report_img_format: "PNG".into(),
             link_pick_query: String::new(),
             link_pick_coll: None,
             link_field_add_id: None,
@@ -808,6 +822,32 @@ impl TellicoApp {
                 self.import_current_format(p);
                 self.close_dialog_now(&Dialog::Import);
             }
+            R::SaveChart { format } => {
+                // этап 36: save the CURRENTLY built chart as an
+                // image; the extension appends automatically
+                let path = crate::filedlg::with_default_extension(p, format);
+                match crate::charts::render_chart_image(
+                    &self.doc,
+                    self.report_kind,
+                    &self.report_field,
+                    format,
+                ) {
+                    Ok(bytes) => match std::fs::write(&path, bytes) {
+                        Ok(()) => self.status = crate::i18n::tf(
+                            "Диаграмма сохранена в {}.",
+                            &[&path.display().to_string()],
+                        ),
+                        Err(e) => self.status = crate::i18n::tf(
+                            "Не удалось сохранить диаграмму: {}",
+                            &[&e.to_string()],
+                        ),
+                    },
+                    Err(e) => self.status = crate::i18n::tf(
+                        "Не удалось сохранить диаграмму: {}",
+                        &[&e],
+                    ),
+                }
+            }
             R::SavePdf => {
                 // этап 35: the .pdf extension appends automatically
                 // when the user did not type one
@@ -872,6 +912,8 @@ impl TellicoApp {
         self.doc.cur_mut().add_entry(e);
         // add back-references on the entries the new entry links to
         self.sync_links_(id, Some(link_pairs));
+        // the typed custom link names join the new groups (этап 36)
+        self.apply_link_labels(id);
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.cur_mut(), id);
         // a freshly added entry is NOT auto-selected: the details
@@ -907,9 +949,21 @@ impl TellicoApp {
         }
         // keep entry links symmetric (LinkSync, C++ 69ccad2)
         self.sync_links(id);
+        // the custom display names of the link groups («своё имя
+        // связи», этап 36) — applied after the groups exist
+        self.apply_link_labels(id);
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.cur_mut(), id);
         self.status = crate::i18n::tf("Обновлена запись {}.", &[&self.entry_label(id)]);
+    }
+
+    /// Store the typed custom display names of the entry's link
+    /// groups (этап 36). Called after sync_links so the groups exist.
+    fn apply_link_labels(&mut self, id: EntryId) {
+        let labels = self.edit_link_labels.clone();
+        for (field, label) in &labels {
+            crate::data::links::set_group_label(&mut self.doc, id, field, label);
+        }
     }
 
     /// Port of the C++ LinkSync::apply (commit 69ccad2): after an entry

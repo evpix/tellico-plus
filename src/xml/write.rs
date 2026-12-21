@@ -463,6 +463,7 @@ mod tests {
         }
         // a group of three (a real save path: the first link)
         doc.link_groups.push(crate::data::links::LinkGroup {
+            label: String::new(),
             id: 7,
             field: "related".to_string(),
             members: vec![1, 2, 3],

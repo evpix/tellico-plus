@@ -71,11 +71,19 @@ pub fn write_tp(doc: &Document) -> Result<String, String> {
                 .map(|m| m.to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
+            // the custom display name round-trips through the
+            // optional label attribute (этап 36)
+            let label_attr = if g.label.is_empty() {
+                String::new()
+            } else {
+                format!(r#" label="{}""#, attr(&g.label))
+            };
             let _ = writeln!(
                 w,
-                r#"  <group id="{}" field="{}">{}</group>"#,
+                r#"  <group id="{}" field="{}"{}>{}</group>"#,
                 g.id,
                 attr(&g.field),
+                label_attr,
                 members
             );
         }
@@ -259,6 +267,7 @@ mod tests {
             id: 5,
             field: "related".to_string(),
             members: vec![2, c, 1],
+            label: String::new(),
         });
         doc.next_link_group_id = 6;
         doc.find_entry(1).unwrap().1.borrow_mut().set_field("related", "g5", true);

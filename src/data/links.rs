@@ -29,6 +29,9 @@ pub struct LinkGroup {
     pub id: i64,
     pub field: String,
     pub members: Vec<EntryId>,
+    /// a CUSTOM display name of the link typed in the entry editor
+    /// (этап 36); empty = show the field's own title
+    pub label: String,
 }
 
 /// The link fields of a collection.
@@ -171,8 +174,32 @@ fn new_group(doc: &mut Document, field: &str, members: Vec<EntryId>) -> i64 {
         id,
         field: field.to_string(),
         members,
+        label: String::new(),
     });
     id
+}
+
+/// The custom display name of the link group the entry belongs to
+/// through `field` (этап 36).
+pub fn group_label(doc: &Document, id: EntryId, field: &str) -> String {
+    doc.link_groups
+        .iter()
+        .find(|g| g.field == field && g.members.contains(&id))
+        .map(|g| g.label.clone())
+        .unwrap_or_default()
+}
+
+/// Set the custom display name of the entry's link group through
+/// `field`; an empty string clears it back to the field's own title
+/// (этап 36).
+pub fn set_group_label(doc: &mut Document, id: EntryId, field: &str, label: &str) {
+    if let Some(g) = doc
+        .link_groups
+        .iter_mut()
+        .find(|g| g.field == field && g.members.contains(&id))
+    {
+        g.label = label.trim().to_string();
+    }
 }
 
 /// Dissolve a group completely: every member loses the reference

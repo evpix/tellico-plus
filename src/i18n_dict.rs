@@ -27,6 +27,22 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Создать файл…", "Create File…"),
         ("Создать файл", "Create File"),
         // ---- Collection menu / multi-collection (этап 34) ----
+        ("Связи", "Links"),
+        ("Имя связи:", "Link name:"),
+        ("для окна списка связей", "for the link list window"),
+        ("Масштаб:", "Zoom:"),
+        ("Сброс", "Reset"),
+        (
+            "колесо мыши — масштаб, перетаскивание — сдвиг",
+            "mouse wheel — zoom, drag — pan",
+        ),
+        ("Формат:", "Format:"),
+        ("Сохранить диаграмму…", "Save chart…"),
+        ("Диаграмма сохранена в {}.", "The chart has been saved to {}."),
+        (
+            "Не удалось сохранить диаграмму: {}",
+            "Could not save the chart: {}",
+        ),
         ("Переименовать коллекцию…", "Rename Collection…"),
         ("Переименовать коллекцию", "Rename Collection"),
         ("Новое имя:", "New name:"),
