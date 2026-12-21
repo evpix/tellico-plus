@@ -27,14 +27,23 @@ The data model and file formats are ported from the original C++/Qt/KDE code:
 
 - create a collection from 13 standard templates
 - add / edit / delete entries, all field types (text, paragraph, choice,
-  yes/no, number, URL, date, rating, image)
-- group entries by any groupable field
+  multi-choice, yes/no, number, URL, table, image, date, rating)
+- custom fields per collection («Поля» dialog)
+- group entries by any groupable field (toolbar combo)
 - live text filter (search across all fields)
-- sorting by title / other columns
+- sorting by any column, configurable columns, table and icon (cover) views
+- entry links: link groups between collections, custom link names,
+  the «Список связей» window and a clickable link graph
 - lending: borrow/return with due dates and a borrowers view
 - undo/redo for entry operations
 - open/save `.tc` and `.xml`, recent files menu
 - CSV export and import
+- print preview with a selectable grouping and PDF export
+  (embedded DejaVu fonts — Cyrillic works everywhere)
+- report charts (histogram by any field), save as image
+- color emoji in field values, rendered from the system emoji font
+  (fontconfig + swash — the same way GTK and Qt load emoji)
+- Russian/English interface, Breeze Dark theme
 - keyboard shortcuts (Ctrl-O/S/N/A/Z/Y/Q, Del)
 
 ## Building

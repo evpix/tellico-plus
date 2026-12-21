@@ -250,6 +250,21 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
+        "emojifield" => {
+            // ЭТАП 38: field VALUES with emoji — the details panel
+            // must render them as COLOR glyphs from the system
+            // emoji font (no PNG icons)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[
+                ("title".into(), "\u{1F525} Книга огня".into()),
+                ("author".into(), "\u{1F60E} Автор Крутой".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Просто книга".into()),
+                ("author".into(), "Автор Простой".into()),
+            ]);
+            app.current_entry = Some(app.doc.cur().entries[0].borrow().id);
+        }
         "crosspanel" => {
             // ЭТАП 35: the details panel of a book with a
             // CROSS-COLLECTION link — clicking the comic row must
@@ -266,6 +281,16 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "Книга две".into()),
                 ("author".into(), "Автор Двоев".into()),
             ]);
+            // ЭТАП 38: fillers below the linked entries — enough
+            // rows to SEE the table scroll to a clicked link record
+            for n in 3..=40 {
+                let t = format!("Заполнение {}", n);
+                let a = format!("Автор {}", n);
+                app.add_entry(&[
+                    ("title".into(), t),
+                    ("author".into(), a),
+                ]);
+            }
             let mut c = crate::data::collection::Collection::new(
                 crate::data::collection::CollectionType::ComicBook,
             );

@@ -220,7 +220,13 @@ pub struct TellicoApp {
     /// view mode: false = table, true = icon grid (entryiconview)
     pub view_icons: bool,
     /// print options from the print dialog
-    pub print_grouped: bool,
+    /// The chosen print GROUPING field (этап 38): None = no
+    /// grouping. The print dialog combo sets it; the preview and the
+    /// saved PDF both use it, and the choice stays for the session.
+    pub print_group_field: Option<String>,
+    /// The record the entries table should SCROLL to (этап 38) —
+    /// set by a link click; consumed by draw_entries.
+    pub scroll_to_entry: Option<crate::data::entry::EntryId>,
     pub print_headers: bool,
     /// sort column and direction
     pub sort_col: String,
@@ -322,7 +328,8 @@ impl TellicoApp {
 
             new_field_name: None,
             view_icons: false,
-            print_grouped: true,
+            print_group_field: None,
+            scroll_to_entry: None,
             print_headers: true,
             sort_col: "title".into(),
             sort_asc: true,
@@ -652,6 +659,9 @@ impl TellicoApp {
         self.current_entry = Some(id);
         self.selected.clear();
         self.selected.insert(id);
+        // the entries table scrolls to that record too (этап 38) —
+        // centered when possible, clamped at the list end
+        self.scroll_to_entry = Some(id);
     }
 
     /// Switch the shown collection (the dropdown next to the view
@@ -852,7 +862,12 @@ impl TellicoApp {
                 // этап 35: the .pdf extension appends automatically
                 // when the user did not type one
                 let p = &crate::filedlg::with_default_extension(p, "PDF");
-                match crate::print::export_pdf(&self.doc, p, self.print_grouped, self.print_headers)
+                match crate::print::export_pdf(
+                    &self.doc,
+                    p,
+                    self.print_group_field.as_deref(),
+                    self.print_headers,
+                )
                 {
                     Ok(n) => self.status =
                         crate::i18n::tf("Напечатано {} страниц в {}.", &[&n, &p.display()]),

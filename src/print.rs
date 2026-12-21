@@ -352,10 +352,14 @@ pub struct PrintReport {
 }
 
 impl PrintReport {
-    pub fn from_document(doc: &Document, grouped: bool) -> PrintReport {
+    /// `group_field` — the field to group the entries by (None =
+    /// no grouping, one flat list). The print dialog PICKS the
+    /// field now (этап 38); the old «first groupable field» default
+    /// is gone.
+    pub fn from_document(doc: &Document, group_field: Option<&str>) -> PrintReport {
         let coll = &doc.cur();
         let mut report = PrintReport {
-            title: coll.title.clone(),
+            title: Self::strip_emoji(&coll.title),
             total: coll.entry_count(),
             groups: Vec::new(),
         };
@@ -364,14 +368,16 @@ impl PrintReport {
                 .iter()
                 .map(|e| {
                     let eb = e.borrow();
-                    let title = eb.field("title");
+                    // emoji never reach the page (этап 38): they
+                    // printed as empty squares in the PDF
+                    let title = Self::strip_emoji(&eb.field("title"));
                     // a meta line: author/director + year
                     let mut meta = String::new();
                     for f in ["author", "artist", "director"] {
                         if let Some(fld) = coll.field_by_name(f) {
                             let v = eb.formatted_field(&fld.borrow());
                             if !v.is_empty() {
-                                meta = v;
+                                meta = Self::strip_emoji(&v);
                                 break;
                             }
                         }
@@ -392,24 +398,44 @@ impl PrintReport {
                 })
                 .collect::<Vec<_>>()
         };
-        if grouped {
-            let group_field = coll
-                .fields
-                .iter()
-                .find(|f| f.borrow().allows_grouped())
-                .map(|f| f.borrow().name.clone())
-                .unwrap_or_default();
-            if !group_field.is_empty() {
-                for (gname, entries) in coll.group_by_field(&group_field) {
-                    report
-                        .groups
-                        .push((gname.clone(), make_pairs(&entries)));
+        if let Some(gf) = group_field {
+            if !gf.is_empty() && coll.field_by_name(gf).is_some() {
+                for (gname, entries) in coll.group_by_field(gf) {
+                    report.groups.push((
+                        Self::strip_emoji(&gname),
+                        make_pairs(&entries),
+                    ));
                 }
                 return report;
             }
         }
         report.groups.push(("All".into(), make_pairs(&coll.entries)));
         report
+    }
+
+    /// Remove every EMOJI glyph from the text (этап 38): the PDF
+    /// core-font fallback has no emoji faces, so an emoji in a title
+    /// printed as an empty square. Both the preview and the saved
+    /// PDF use this — the emoji never reach the page.
+    pub fn strip_emoji(text: &str) -> String {
+        text.chars()
+            .filter(|c| !Self::is_emoji_char(*c))
+            .collect()
+    }
+
+    /// True for the emoji blocks (symbols, faces, people, food,
+    /// activity, objects, flags), the variation selectors and the
+    /// modifiers that travel with an emoji.
+    fn is_emoji_char(c: char) -> bool {
+        let u = c as u32;
+        matches!(u,
+            0x1F000..=0x1FAFF      // emoji blocks (incl. skin tones,
+                                   // regional flags, keycaps)
+            | 0x2600..=0x27BF      // misc symbols + dingbats
+            | 0x2B00..=0x2BFF      // arrows/stars
+            | 0xFE00..=0xFE0F      // variation selectors
+            | 0x200D               // zero-width joiner
+        )
     }
 
     /// The report lines for the egui PREVIEW — the same model the
@@ -687,10 +713,10 @@ impl PrintReport {
 pub fn export_pdf(
     doc: &Document,
     path: &std::path::Path,
-    grouped: bool,
+    group_field: Option<&str>,
     include_headers: bool,
 ) -> Result<usize, String> {
-    let report = PrintReport::from_document(doc, grouped);
+    let report = PrintReport::from_document(doc, group_field);
     let bytes = report.to_pdf(include_headers);
     let n = pages_count(&report, include_headers);
     std::fs::write(path, bytes)
@@ -737,7 +763,7 @@ mod tests {
     #[test]
     fn pdf_bytes_valid() {
         let doc = doc_with_books();
-        let bytes = PrintReport::from_document(&doc, false).to_pdf(true);
+        let bytes = PrintReport::from_document(&doc, None).to_pdf(true);
         assert!(bytes.starts_with(b"%PDF-1.4"));
         assert!(bytes.ends_with(b"%%EOF\n"));
         let s = String::from_utf8_lossy(&bytes);
@@ -749,7 +775,7 @@ mod tests {
     fn pdf_file_written() {
         let doc = doc_with_books();
         let tmp = std::env::temp_dir().join("tellico-print-test.pdf");
-        let n = export_pdf(&doc, &tmp, false, true).unwrap();
+        let n = export_pdf(&doc, &tmp, None, true).unwrap();
         assert!(n >= 1);
         let data = std::fs::read(&tmp).unwrap();
         assert!(data.len() > 500);
@@ -767,13 +793,24 @@ mod tests {
     /// ids (readable Cyrillic), not as "?" — the font embeds when a
     /// system DejaVu/Liberation face exists.
     #[test]
+    fn strip_emoji_removes_faces() {
+        let s = PrintReport::strip_emoji("Книга 🔥 одна \u{2764} zwei");
+        assert_eq!(s, "Книга  одна  zwei");
+        // a plain Cyrillic/latin line is untouched
+        assert_eq!(
+            PrintReport::strip_emoji("Книга одна"),
+            "Книга одна"
+        );
+    }
+
+    #[test]
     fn embedded_font_keeps_cyrillic() {
         if let Some((reg, _bold)) = load_print_fonts() {
             assert!(reg.glyph('К') != 0, "К has a glyph");
             assert!(reg.glyph('я') != 0, "я has a glyph");
             assert!(reg.glyph('A') != 0);
             let doc = doc_with_books();
-            let mut report = PrintReport::from_document(&doc, false);
+            let mut report = PrintReport::from_document(&doc, None);
             report.title = "Книга одна".into();
             let bytes = report.to_pdf(true);
             let s = String::from_utf8_lossy(&bytes);
@@ -803,7 +840,7 @@ mod tests {
             e.set_field("year", "1982", false);
             doc.cur_mut().add_entry(e);
         }
-        let report = PrintReport::from_document(&doc, false);
+        let report = PrintReport::from_document(&doc, None);
         let _ = std::fs::write("/tmp/tellico-visual.pdf", report.to_pdf(true));
     }
 

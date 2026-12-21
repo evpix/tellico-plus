@@ -16,10 +16,45 @@ use crate::data::field::FieldType;
 
 impl TellicoApp {
     /// A button with a 16px icon and a text label (toolbar/dialog style).
-    /// Draw a COLORED emoji inline, rasterized from the system emoji
-    /// font (fontconfig + swash CBDT/COLR — exactly how GTK and Qt load
-    /// emoji). egui's own font rasterizer is monochrome only, so color
-    /// emoji are drawn as textures from the EmojiCache.
+    /// Render a text line with INLINE COLOR EMOJI (этап 38) — the
+    /// GTK/Qt way: the emoji glyphs are rasterized from the SYSTEM
+    /// emoji font (fontconfig locates it, the swash crate renders
+    /// the CBDT/COLR color tables — see emoji.rs) and drawn as color
+    /// textures between the text runs. No PNG icons involved.
+    fn emoji_rich(&mut self, ui: &mut egui::Ui, text: &str) {
+        let h = ui.text_style_height(&egui::TextStyle::Body);
+        ui.horizontal_wrapped(|ui| {
+            let mut buf = String::new();
+            for c in text.chars() {
+                let u = c as u32;
+                let emoji = (0x1F000..=0x1FAFF).contains(&u)
+                    || (0x2600..=0x27BF).contains(&u)
+                    || (0x2B00..=0x2BFF).contains(&u);
+                if emoji {
+                    if !buf.is_empty() {
+                        ui.label(egui::RichText::new(buf.clone()).color(TEXT));
+                        buf.clear();
+                    }
+                    if let Some((tex, size)) =
+                        self.emoji_cache.texture(ui.ctx(), c, h)
+                    {
+                        ui.add(egui::Image::new(
+                            egui::load::SizedTexture::new(tex.id(), size),
+                        ));
+                    }
+                } else if u != 0xFE0F && u != 0x200D {
+                    // variation selector / ZWJ travel with the emoji
+                    buf.push(c);
+                }
+            }
+            if !buf.is_empty() {
+                ui.label(egui::RichText::new(buf).color(TEXT));
+            }
+        });
+    }
+
+    /// A small INLINE icon from the icon cache (этап 37): draws a
+    /// PNG icon file next to a label.
     fn ui_icon(&mut self, ui: &mut egui::Ui, name: &str, h: f32) {
         if let Some((tex, size)) = self.icon_cache.texture_sized(ui.ctx(), name, h) {
             ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), size)));
@@ -624,11 +659,11 @@ impl TellicoApp {
     }
 
     fn menu_file(&mut self, ui: &mut egui::Ui) {
-        if ui.button(t("Создать файл…")).clicked() {
+        if ui.button(t("Создать файл")).clicked() {
             self.open_dialog(Dialog::NewCollection);
             ui.close();
         }
-        if ui.button(t("Открыть…")).clicked() {
+        if ui.button(t("Открыть")).clicked() {
             self.request_file_dialog(crate::filedlg::FileDialogRequest::OpenCollection);
             ui.close();
         }
@@ -645,16 +680,16 @@ impl TellicoApp {
             self.save_file(false);
             ui.close();
         }
-        if ui.button(t("Сохранить как…")).clicked() {
+        if ui.button(t("Сохранить как")).clicked() {
             self.save_file(true);
             ui.close();
         }
         ui.separator();
-        if ui.button(t("Импорт…")).clicked() {
+        if ui.button(t("Импорт")).clicked() {
             self.open_dialog(Dialog::Import);
             ui.close();
         }
-        if ui.button(t("Экспорт…")).clicked() {
+        if ui.button(t("Экспорт")).clicked() {
             if self.doc.entry_count() == 0 {
                 self.status = t("Нечего экспортировать — коллекция пуста.").into();
             } else {
@@ -663,7 +698,7 @@ impl TellicoApp {
             ui.close();
         }
         ui.separator();
-        if ui.button(t("Печать…")).clicked() {
+        if ui.button(t("Печать")).clicked() {
             self.open_dialog(Dialog::Print);
             ui.close();
         }
@@ -692,13 +727,13 @@ impl TellicoApp {
             ui.close();
         }
         ui.separator();
-        if ui.button(t("Удалить выделенные…")).clicked() {
+        if ui.button(t("Удалить выделенные")).clicked() {
             if !self.selected.is_empty() {
                 self.open_dialog(Dialog::ConfirmDelete);
             }
             ui.close();
         }
-        if ui.button(t("Объединить выделенные…")).clicked() {
+        if ui.button(t("Объединить выделенные")).clicked() {
             if self.selected.len() >= 2 {
                 self.open_dialog(Dialog::Merge);
             } else {
@@ -721,20 +756,20 @@ impl TellicoApp {
             ui.close();
         }
         ui.separator();
-        if ui.button(t("Предпросмотр печати (PDF)…")).clicked() {
+        if ui.button(t("Предпросмотр печати (PDF)")).clicked() {
             self.open_dialog(Dialog::Print);
             ui.close();
         }
     }
 
     fn menu_collection(&mut self, ui: &mut egui::Ui) {
-        if ui.button(t("Новая запись…")).clicked() {
+        if ui.button(t("Новая запись")).clicked() {
             // through open_dialog: the single editor window is
             // replaced and a dirty editor asks about unsaved changes
             self.open_dialog(Dialog::EditEntry(0));
             ui.close();
         }
-        if ui.button(t("Изменить запись…")).clicked() {
+        if ui.button(t("Изменить запись")).clicked() {
             if let Some(id) = self.current_entry {
                 self.open_dialog(Dialog::EditEntry(id));
             }
@@ -743,22 +778,22 @@ impl TellicoApp {
         // the collections section starts here (этап 34): a divider
         // sets the entry actions apart from the collection actions
         ui.separator();
-        if ui.button(t("Создать коллекцию…")).clicked() {
+        if ui.button(t("Создать коллекцию")).clicked() {
             self.open_dialog(Dialog::AddCollection);
             ui.close();
         }
-        if ui.button(t("Переименовать коллекцию…")).clicked() {
+        if ui.button(t("Переименовать коллекцию")).clicked() {
             self.rename_coll_pick = self.doc.active;
             self.rename_coll_name = self.doc.cur().title.clone();
             self.open_dialog(Dialog::RenameCollection);
             ui.close();
         }
-        if ui.button(t("Удалить коллекцию…")).clicked() {
+        if ui.button(t("Удалить коллекцию")).clicked() {
             self.open_dialog(Dialog::DeleteCollection);
             ui.close();
         }
         ui.separator();
-        if ui.button(t("Фильтр…")).clicked() {
+        if ui.button(t("Фильтр")).clicked() {
             if self.filter_rules.is_empty() {
                 self.filter_rules
                     .push((String::new(), "contains".into(), String::new()));
@@ -766,7 +801,7 @@ impl TellicoApp {
             self.open_dialog(Dialog::Filter);
             ui.close();
         }
-        if ui.button(t("Отчёт-диаграмма…")).clicked() {
+        if ui.button(t("Отчёт-диаграмма")).clicked() {
             if self.report_field.is_empty() {
                 self.report_field = self
                     .doc
@@ -781,7 +816,7 @@ impl TellicoApp {
             ui.close();
         }
         ui.separator();
-        if ui.button(t("Поля…")).clicked() {
+        if ui.button(t("Поля")).clicked() {
             self.field_editor = self
                 .doc
                 .cur()
@@ -802,7 +837,7 @@ impl TellicoApp {
             self.open_dialog(Dialog::Fields);
             ui.close();
         }
-        if ui.button(t("Список связей…")).clicked() {
+        if ui.button(t("Список связей")).clicked() {
             self.open_dialog(Dialog::LinkGroups);
             ui.close();
         }
@@ -823,9 +858,9 @@ impl TellicoApp {
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
-        // the SAME small gap above and below the button row (the
-        // panel frame adds 1px on each side on top of this)
-        ui.add_space(2.0);
+        // этап 38: no extra spacer anymore — the row sits flush in
+        // the 1px panel frame; a stray add_space made a strange
+        // extra gap under the buttons
         // deferred actions, applied after all borrows end
         let mut act_new_coll = false;
         let mut act_open = false;
@@ -1311,15 +1346,12 @@ impl TellicoApp {
             ui.separator();
             // «Коллекция:» + the given name (этап 37; the «Collection —
             // имя» type prefix was dropped in этапе 36)
-            ui.label(
-                egui::RichText::new(t("Коллекция:"))
-                    .color(TEXT_DIM)
-                    .small(),
-            );
+            // этап 38: the SAME body size as the main-window
+            // buttons — was .small() and looked tiny next to them
+            ui.label(egui::RichText::new(t("Коллекция:")).color(TEXT_DIM));
             ui.label(
                 egui::RichText::new(self.doc.cur().title.as_str().to_string())
-                    .color(TEXT)
-                    .small(),
+                    .color(TEXT),
             );
         });
         ui.separator();
@@ -1399,6 +1431,16 @@ impl TellicoApp {
             .column(Column::exact(title_w));
         for w in &extra_w {
             table = table.column(Column::exact(*w));
+        }
+        // этап 38: a link click (the link list, the graph, the
+        // details panel) SCROLLS the table to the clicked record —
+        // centered when possible; egui clamps at the end of the
+        // list, so a record near the bottom scrolls to the end and
+        // stops (no infinite centering)
+        if let Some(sid) = self.scroll_to_entry.take() {
+            if let Some(ri) = list.iter().position(|e| e.borrow().id == sid) {
+                table = table.scroll_to_row(ri, Some(egui::Align::Center));
+            }
         }
         table
             .drag_to_scroll(egui::scroll_area::DragScroll::Never)
@@ -1775,20 +1817,34 @@ impl TellicoApp {
                             // carries no display formatting
                             let raw = e.borrow().field(&fb.name);
                             let shown = if raw.is_empty() { value.clone() } else { raw };
-                            let resp = ui.add(
-                                egui::Label::new(egui::RichText::new(&shown))
-                                    .selectable(true)
-                                    .wrap(),
-                            );
-                            if resp.secondary_clicked() {
-                                if let Some(pos) =
-                                    ui.input(|i| i.pointer.latest_pos())
-                                {
-                                    self.copy_menu = Some((
-                                        fb.name.clone(),
-                                        shown.clone(),
-                                        pos,
-                                    ));
+                            // этап 38: a value WITH emoji renders the
+                            // emoji as COLOR glyphs from the system
+                            // font (GTK/Qt style, no PNG icons); plain
+                            // values keep the selectable label
+                            let has_emoji = shown.chars().any(|c| {
+                                let u = c as u32;
+                                (0x1F000..=0x1FAFF).contains(&u)
+                                    || (0x2600..=0x27BF).contains(&u)
+                                    || (0x2B00..=0x2BFF).contains(&u)
+                            });
+                            if has_emoji {
+                                self.emoji_rich(ui, &shown);
+                            } else {
+                                let resp = ui.add(
+                                    egui::Label::new(egui::RichText::new(&shown))
+                                        .selectable(true)
+                                        .wrap(),
+                                );
+                                if resp.secondary_clicked() {
+                                    if let Some(pos) =
+                                        ui.input(|i| i.pointer.latest_pos())
+                                    {
+                                        self.copy_menu = Some((
+                                            fb.name.clone(),
+                                            shown.clone(),
+                                            pos,
+                                        ));
+                                    }
                                 }
                             }
                         }
@@ -1799,19 +1855,16 @@ impl TellicoApp {
                 let eb = e.borrow();
                 (eb.cdate.clone(), eb.mdate.clone())
             };
+            // этап 38: body size like the main-window buttons
             if let Some(c) = cdate {
-                ui.label(egui::RichText::new(tf("Создано: {}", &[&c])).color(TEXT_DIM).small());
+                ui.label(egui::RichText::new(tf("Создано: {}", &[&c])).color(TEXT_DIM));
             }
             if let Some(m) = mdate {
-                ui.label(
-                    egui::RichText::new(tf("Изменено: {}", &[&m]))
-                        .color(TEXT_DIM)
-                        .small(),
-                );
+                ui.label(egui::RichText::new(tf("Изменено: {}", &[&m])).color(TEXT_DIM));
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button(t("Изменить…")).clicked() {
+                if ui.button(t("Изменить")).clicked() {
                     // through open_dialog: replaces the single editor
                     // window (a dirty one asks about unsaved changes)
                     self.open_dialog(Dialog::EditEntry(id));
@@ -2622,42 +2675,40 @@ if graph_clicked {
                 let zoom = self.link_graph_zoom;
                 let pan = self.link_graph_pan;
                 let center = rect.center() + pan;
-                let rx = (rect.width() * 0.36).max(60.0) * zoom;
-                let ry = (rect.height() * 0.34).max(60.0) * zoom;
                 let n = group.members.len();
-                // the panel POSITIONS: the anchor (members[0]) in the
-                // CENTER, the rest on the ellipse IN THE GROUP ORDER
-                let pt = |i: usize| -> egui::Pos2 {
-                    if i == 0 {
-                        center
-                    } else {
-                        let a = (i - 1) as f32
-                            / (n as f32 - 1.0)
-                            * std::f32::consts::TAU
-                            - std::f32::consts::FRAC_PI_2;
-                        egui::pos2(
-                            center.x + rx * a.cos(),
-                            center.y + ry * a.sin(),
-                        )
-                    }
-                };
-                // ---- the PANEL geometry first (a click is tested
-                // against it), then the drawing — everything CLIPPED
-                // to the canvas so a big zoom never escapes the
-                // window (этап 37)
+                // этап 38: the members sit ONE AFTER ANOTHER in a
+                // horizontal CHAIN (the group order), connected by a
+                // straight line running through them; the ACTIVE
+                // record (the one displayed after a click) carries
+                // the blue outline
                 let painter = ui.painter().with_clip_rect(rect);
                 let font = egui::FontId::proportional((12.0 * zoom.clamp(0.7, 2.0)).max(9.0));
-                let mut panels: Vec<(i64, egui::Rect, std::sync::Arc<egui::Galley>)> =
+                // the galleys + sizes first, then the chain positions
+                let mut galleys: Vec<(i64, egui::Vec2, std::sync::Arc<egui::Galley>)> =
                     Vec::new();
                 for (i, m) in group.members.iter().enumerate() {
                     let galley =
                         painter.layout_no_wrap(titles[i].clone(), font.clone(), TEXT);
                     let w = galley.size().x + 16.0;
                     let h = galley.size().y + 10.0;
-                    let c = pt(i);
-                    let r = egui::Rect::from_center_size(c, egui::vec2(w, h));
-                    panels.push((*m, r, galley));
+                    galleys.push((*m, egui::vec2(w, h), galley));
                 }
+                let gap = 40.0 * zoom;
+                let total_w: f32 =
+                    galleys.iter().map(|(_, sz, _)| sz.x).sum::<f32>() + gap * (n as f32 - 1.0).max(0.0);
+                let mut x = center.x - total_w / 2.0;
+                let y = center.y;
+                let mut panels: Vec<(i64, egui::Rect, std::sync::Arc<egui::Galley>)> =
+                    Vec::new();
+                for (m, sz, galley) in galleys {
+                    let c = egui::pos2(x + sz.x / 2.0, y);
+                    panels.push((m, egui::Rect::from_center_size(c, sz), galley));
+                    x += sz.x + gap;
+                }
+                // the ACTIVE member (the displayed record) gets the
+                // blue outline; the anchor is the fallback
+                let active = self.current_entry.filter(|a| group.members.contains(a));
+                let active = active.unwrap_or(group.members[0]);
                 // a CLICK on a panel switches the displayed record
                 // (the details panel + its collection, этап 37)
                 if resp.clicked() {
@@ -2671,38 +2722,31 @@ if graph_clicked {
                         }
                     }
                 }
-                // the EDGES: spokes from the anchor + the ring of
-                // consecutive members (the group order)
-                let spoke = egui::Color32::from_rgb(61, 174, 233);
-                let ring = egui::Color32::from_rgb(246, 185, 61);
-                for i in 1..n {
+                // the EDGE (этап 38): ONE straight line running
+                // through the consecutive members — the chain link
+                let line = egui::Color32::from_rgb(61, 174, 233);
+                for w in panels.windows(2) {
                     painter.line_segment(
-                        [pt(0), pt(i)],
-                        egui::Stroke::new(2.0, spoke),
-                    );
-                }
-                for i in 1..n {
-                    let j = if i + 1 < n { i + 1 } else { 1 };
-                    painter.line_segment(
-                        [pt(i), pt(j)],
-                        egui::Stroke::new(1.5, ring),
+                        [w[0].1.center(), w[1].1.center()],
+                        egui::Stroke::new(2.0, line),
                     );
                 }
                 // the member PANELS: a rounded rect with the entry
-                // name inside; the anchor highlighted (этап 37)
-                for (i, (id, r, galley)) in panels.iter().enumerate() {
-                    let anchor = i == 0;
+                // name inside; the ACTIVE record highlighted with the
+                // blue outline (этап 38)
+                for (id, r, galley) in panels.iter() {
+                    let on = *id == active;
                     painter.rect_filled(
                         *r,
                         egui::CornerRadius::same(4),
-                        if anchor { crate::breeze::BG_FIELD } else { BG_PANEL },
+                        if on { crate::breeze::BG_FIELD } else { BG_PANEL },
                     );
                     painter.rect_stroke(
                         *r,
                         egui::CornerRadius::same(4),
                         egui::Stroke::new(
-                            if anchor { 2.0 } else { 1.0 },
-                            if anchor { ACCENT } else { TEXT_DIM },
+                            if on { 2.0 } else { 1.0 },
+                            if on { ACCENT } else { TEXT_DIM },
                         ),
                         egui::StrokeKind::Middle,
                     );
@@ -2717,7 +2761,6 @@ if graph_clicked {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                     }
-                    let _ = id;
                 }
             });
         if let Some(id) = open_member {
@@ -2964,10 +3007,45 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             .show(ctx, |ui| {
                 ui.label(t("Печать коллекции в виде отчёта PDF:"));
                 ui.separator();
-                ui.checkbox(
-                                &mut self.print_grouped,
-                                t("Группировать по первому группируемому полю"),
-                            );
+                // этап 38: the grouping is a COMBO — the field picked
+                // here drives the preview AND the saved PDF, and the
+                // choice stays for the session
+                ui.horizontal(|ui| {
+                    ui.label(t("Группировка:"));
+                    let groupable: Vec<(String, String)> = self
+                        .doc
+                        .cur()
+                        .fields
+                        .iter()
+                        .filter(|f| f.borrow().allows_grouped())
+                        .map(|f| {
+                            let fb = f.borrow();
+                            (fb.name.clone(), field_title_ru(&fb.name, &fb.title))
+                        })
+                        .collect();
+                    let cur = self.print_group_field.clone();
+                    let selected = if let Some(c) = &cur {
+                        groupable
+                            .iter()
+                            .find(|(n, _)| n == c)
+                            .map(|(_, t)| t.clone())
+                            .unwrap_or_else(|| t("Без группировки").to_string())
+                    } else {
+                        t("Без группировки").to_string()
+                    };
+                    egui::ComboBox::from_id_salt("print-group-field")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            let mut pick = cur.clone();
+                            ui.selectable_value(&mut pick, None, t("Без группировки"));
+                            for (n, t2) in &groupable {
+                                ui.selectable_value(&mut pick, Some(n.clone()), t2);
+                            }
+                            if pick != cur {
+                                self.print_group_field = pick;
+                            }
+                        });
+                });
                 ui.checkbox(
                                 &mut self.print_headers,
                                 t("Печатать заголовки полей"),
@@ -2981,7 +3059,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // height and hide the buttons off-screen, этап 36)
                 let report = crate::print::PrintReport::from_document(
                     &self.doc,
-                    self.print_grouped,
+                    self.print_group_field.as_deref(),
                 );
                 let lines = report.preview_lines();
                 let pw = 595.0f64;
@@ -3058,7 +3136,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     if ui.button(t("Отмена")).clicked() {
                         self.close_dialog_now(&Dialog::Print);
                     }
-                    if ui.button(t("Сохранить как PDF…")).clicked() {
+                    if ui.button(t("Сохранить как PDF")).clicked() {
                         do_pdf = true;
                     }
                 });
@@ -3139,7 +3217,13 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             }
                         };
                         let label = field_title_ru(&fb.name, &fb.title);
-                        ui.label(egui::RichText::new(label).strong());
+                        // этап 38: the LINK field draws its label and
+                        // the custom-name input on ONE row — the input
+                        // sits right of the label, BEFORE (above) the
+                        // links list
+                        if fb.field_type != FieldType::Link {
+                            ui.label(egui::RichText::new(label.clone()).strong());
+                        }
                         match fb.field_type {
                             FieldType::Para => {
                                 ui.add(
@@ -3283,7 +3367,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
                                             .desired_width(f32::INFINITY),
                                     );
-                                if ui.button(t("Выбрать изображение…")).clicked() {
+                                if ui.button(t("Выбрать изображение")).clicked() {
                                     self.request_file_dialog(
                                         crate::filedlg::FileDialogRequest::PickImage {
                                             field: fb.name.clone(),
@@ -3369,21 +3453,39 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 let mut do_down: Option<usize> = None;
                                 let mut open_id: Option<i64> = None;
                                 let mut view_id: Option<i64> = None;
-                                // «своё имя связи» (этап 37): the links
-                                // LIST left, the custom-name input RIGHT
-                                // of it — ONLY the input, with its hint
-                                // INSIDE the field; the buttons run
-                                // UNDER the list in one full-width row
+                                // «своё имя связи» (этап 38): the
+                                // custom-name input sits RIGHT of the
+                                // main link-field LABEL — BEFORE (above)
+                                // the links list, which takes the full
+                                // form width below; the buttons run
+                                // under the list in one full-width row
                                 ui.horizontal(|ui| {
-                                    let name_col_w = 170.0;
-                                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                                        // the list keeps the rest of the
-                                        // form width (the input column
-                                        // takes its share on the right)
-                                        ui.set_min_width(
-                                            (ui.available_width() - name_col_w - 4.0)
-                                                .max(160.0),
-                                        );
+                                    ui.label(
+                                        egui::RichText::new(format!("{}:", label))
+                                            .strong(),
+                                    );
+                                    let lslot = self
+                                        .edit_link_labels
+                                        .iter()
+                                        .position(|(n, _)| *n == fb.name);
+                                    let lslot = match lslot {
+                                        Some(i) => i,
+                                        None => {
+                                            self.edit_link_labels
+                                                .push((fb.name.clone(), String::new()));
+                                            self.edit_link_labels.len() - 1
+                                        }
+                                    };
+                                    ui.add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.edit_link_labels[lslot].1,
+                                        )
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text(t("Имя связи…")),
+                                    );
+                                });
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    {
                                         // the height grows with the number of
                                         // links — NO inner scrollbar: every
                                         // row is visible; the editor form
@@ -3433,33 +3535,7 @@ ui.vertical(|ui| {
                                                 });
                                             }
                                         });
-                                                                    });
-                                // the custom display name of the link
-                                // group, RIGHT of the link field (этап
-                                // 37): ONLY the input, the hint sits
-                                // INSIDE the field itself
-                                ui.vertical(|ui| {
-                                    ui.set_min_width(name_col_w);
-                                    let lslot = self
-                                        .edit_link_labels
-                                        .iter()
-                                        .position(|(n, _)| *n == fb.name);
-                                    let lslot = match lslot {
-                                        Some(i) => i,
-                                        None => {
-                                            self.edit_link_labels
-                                                .push((fb.name.clone(), String::new()));
-                                            self.edit_link_labels.len() - 1
-                                        }
-                                    };
-                                    ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.edit_link_labels[lslot].1,
-                                        )
-                                        .desired_width(f32::INFINITY)
-                                        .hint_text(t("Имя связи…")),
-                                    );
-                                });
+                                    }
                                 });
                                 // the buttons run UNDER the links list in
                                 // ONE full-width row, like the C++
@@ -3469,7 +3545,7 @@ ui.vertical(|ui| {
                                     // C++ LinkFieldWidget toolbar
                                     ui.horizontal(|ui| {
                                         if self
-                                            .icon_button(ui, "tb-add-entry", &t("Добавить связь…"), true)
+                                            .icon_button(ui, "tb-add-entry", &t("Добавить связь"), true)
                                         {
                                             do_add_link = true;
                                         }
@@ -3800,7 +3876,7 @@ ui.vertical(|ui| {
                         // one compact button row above the list (like
                         // the C++ CollectionFieldsDialog toolbar)
                         ui.horizontal(|ui| {
-                            if ui.button(t("Создать…")).clicked() {
+                            if ui.button(t("Создать")).clicked() {
                                 do_add = true;
                             }
                             if ui
