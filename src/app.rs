@@ -114,6 +114,8 @@ pub struct TellicoApp {
     pub file_dialog: Option<crate::filedlg::PendingFileDialog>,
     /// the egui context of the last frame (for background threads)
     pub last_ctx: Option<eframe::egui::Context>,
+    /// the screen rect of the last frame — centers the dialogs
+    pub last_screen_rect: egui::Rect,
     /// the row anchor of the last plain click (for Shift ranges)
     pub selection_anchor: Option<usize>,
     /// keyboard modifiers of the current frame (read in select_entry)
@@ -295,6 +297,10 @@ impl TellicoApp {
             emoji_cache: crate::emoji::EmojiCache::new(),
             file_dialog: None,
             last_ctx: None,
+            last_screen_rect: egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1100.0, 700.0),
+            ),
             selection_anchor: None,
             modifiers_now: egui::Modifiers::default(),
             fields_dlg_pos: None,
@@ -913,7 +919,15 @@ impl TellicoApp {
                 self.export_current_format(&path);
                 self.close_dialog_now(&Dialog::Export);
             }
-            R::ImportFile { .. } | R::ImportDirectory { .. } => {
+            // ImportFile picks SEVERAL files at once: every picked
+            // file imports in turn; ImportDirectory stays single
+            R::ImportFile { .. } => {
+                for p in paths {
+                    self.import_current_format(p);
+                }
+                self.close_dialog_now(&Dialog::Import);
+            }
+            R::ImportDirectory { .. } => {
                 self.import_current_format(p);
                 self.close_dialog_now(&Dialog::Import);
             }

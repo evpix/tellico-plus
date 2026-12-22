@@ -107,16 +107,15 @@ impl TellicoApp {
         enabled && btn.clicked()
     }
 
-    /// Position for the next dialog window: cascade so several open
-    /// dialogs are visible side by side ("новые окна отображаются
-    /// вместе с другими, не скрывая их") — each window steps right and
-    /// down from the previous one. A monotonically increasing slot
-    /// counter hands out positions in the order dialogs are created;
-    /// it wraps after 7 so long sessions drift back to the origin.
+    /// Position for the next dialog window: the CENTER of the screen
+    /// (both width and height) — every window that opens lands in the
+    /// middle of the main window.
     pub fn dialog_pos(&mut self) -> egui::Pos2 {
-        self.dialog_slot = (self.dialog_slot + 1) % 7;
-        let k = self.dialog_slot as f32;
-        egui::Pos2::new(30.0 + 110.0 * k, 70.0 + 70.0 * k)
+        let screen = self.last_screen_rect;
+        egui::Pos2::new(
+            screen.left() + screen.width() * 0.5,
+            screen.top() + screen.height() * 0.5,
+        )
     }
 
     /// Draw the whole main window (Breeze Dark, like screenshot 1).
@@ -127,6 +126,8 @@ impl TellicoApp {
         // remember the context for background file-dialog threads and
         // apply a finished background file dialog before drawing
         self.last_ctx = Some(ctx.clone());
+        // the screen rect of this frame (centers the dialogs)
+        self.last_screen_rect = ctx.input(|i| i.content_rect());
         self.poll_file_dialog();
         // current keyboard modifiers (select_entry reads them)
         self.modifiers_now = ui.input(|i| i.modifiers);
@@ -448,7 +449,8 @@ impl TellicoApp {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("unsaved-warning"))
-            .fixed_pos(egui::Pos2::new(300.0, 300.0))
+            .fixed_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
@@ -558,7 +560,8 @@ impl TellicoApp {
             // place landed outside. The bottom dock below fixed the
             // old growth bug
             .id(egui::Id::unique("link-picker-v3"))
-            .fixed_pos(egui::pos2(640.0, 60.0))
+            .fixed_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .default_size(egui::vec2(380.0, 420.0))
             .min_size(egui::vec2(300.0, 220.0))
             .open(&mut self.link_pick_open)
@@ -1144,17 +1147,25 @@ impl TellicoApp {
         // remember the measured group widths — the next frame's wrap
         // planning uses the real sizes instead of the estimates
         self.toolbar_gw = measured;
-        // a clearly visible HORIZONTAL separator under the buttons
-        // (Создать файл, Открыть, Сохранить, …) — the whole toolbar
-        // width, the same mid-gray as the vertical toolbar separators
+        // a HORIZONTAL separator under the buttons (Создать файл,
+        // Открыть, Сохранить, …): the SAME color as the panel rule
+        // ABOVE the buttons (the style's noninteractive stroke) and
+        // the SAME x extent — the toolbar's inner margins, so it
+        // lines up with the top rule instead of hugging the window
         {
-            let w = ui.available_width();
+            // max_rect: the FULL panel width — available_width() would
+            // return only the remainder of the last wrapped row
+            let w = ui.max_rect().width() - 12.0;
+            let x0 = 6.0; // the toolbar panel's inner left margin
             let y = ui.cursor().top() + 1.5;
-            ui.painter().hline(
-                0.0..=w,
-                y,
-                egui::Stroke::new(1.0, egui::Color32::from_rgb(96, 100, 108)),
-            );
+            let col = ui
+                .style()
+                .visuals
+                .widgets
+                .noninteractive
+                .bg_stroke
+                .color;
+            ui.painter().hline(x0..=x0 + w, y, egui::Stroke::new(1.0, col));
             // the line itself occupies one row of the layout so the
             // following content never overlaps it
             ui.add_space(3.0);
@@ -1760,6 +1771,9 @@ impl TellicoApp {
         frame.show(ui, |ui| {
             ui.heading(egui::RichText::new(t("Детали")).strong());
             ui.separator();
+            // the whole entry content (cover + fields + dates) scrolls
+            // when it does not fit; the «Изменить» button below the
+            // ScrollArea stays FIXED at the panel's bottom-left
             let id = match self.current_entry {
                 Some(id) => id,
                 // nothing selected — the panel stays EMPTY (just the
@@ -1784,6 +1798,10 @@ impl TellicoApp {
                     return;
                 }
             };
+            // the scrollable content area of the panel
+            egui::ScrollArea::vertical()
+                .auto_shrink([false; 2])
+                .show(ui, |ui| {
             // cover image if the collection has an image field
             let img_field = self
                 .doc
@@ -1960,15 +1978,18 @@ impl TellicoApp {
             if let Some(m) = mdate {
                 ui.label(egui::RichText::new(tf("Изменено: {}", &[&m])).color(pal().text_dim));
             }
+            }); // end of the scrollable area
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button(t("Изменить")).clicked() {
-                    // through open_dialog: replaces the single editor
-                    // window (a dirty one asks about unsaved changes)
-                    self.open_dialog(Dialog::EditEntry(id));
-                }
-                // «Выдать»/«Вернуть» удалены по запросу (
-                // только изменение записи остаётся в панели Детали
+            // «Изменить» docks at the BOTTOM-LEFT of the panel, always
+            // visible — the fields above scroll when they do not fit
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button(t("Изменить")).clicked() {
+                        // through open_dialog: replaces the single editor
+                        // window (a dirty one asks about unsaved changes)
+                        self.open_dialog(Dialog::EditEntry(id));
+                    }
+                });
             });
         });
     }
@@ -2300,6 +2321,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("create-collection"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 // the NAME the collection is stored by (
@@ -2415,6 +2437,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("rename-collection"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 // the FIRST field: which collection to rename; with
@@ -2479,6 +2502,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("delete-collection"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(t("Выберите коллекцию для удаления:"));
@@ -2562,6 +2586,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("link-groups"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .default_size(egui::vec2(420.0, 420.0))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -2736,9 +2761,10 @@ if graph_clicked {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("link-graph"))
             .default_pos(egui::pos2(
-                screen.width() * 0.15,
-                screen.height() * 0.15,
+                screen.width() * 0.5,
+                screen.height() * 0.5,
             ))
+            .pivot(egui::Align2::CENTER_CENTER)
             .default_size(def)
             .min_size(egui::vec2(360.0, 280.0))
             .resizable(true)
@@ -3106,6 +3132,7 @@ if graph_clicked {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("about"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 if let Some(logo) = self.logo() {
@@ -3213,6 +3240,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("delete-entries"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(tf("Удалить {} выбранных записей?", &[&n]));
@@ -3244,6 +3272,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("lend-entry"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 let e = self
@@ -3282,6 +3311,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("borrowers"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .default_width(420.0)
             .show(ctx, |ui| {
@@ -3347,6 +3377,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("print-preview"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .default_size(egui::vec2(520.0, 640.0))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -3508,6 +3539,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // «jump to the center/cascade on first save» bug,
             .id(egui::Id::unique("entry-editor-window"))
             .default_pos(self.dialog_pos())
+            .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .default_width(460.0)
             .default_height(640.0)
@@ -3840,6 +3872,9 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 // stretching the whole editor window
                                 let full_w = ui.available_width();
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    // the FULL width like the Имя связи
+                                    // input above — and never WIDER
+                                    ui.set_min_width(full_w);
                                     ui.set_max_width(full_w);
                                     {
                                         // the height grows with the number of
@@ -4127,7 +4162,7 @@ ui.vertical(|ui| {
         // CollectionFieldsDialog. Two columns: left "Текущие поля"
         // list with Создать/Удалить/↑/↓; right "Свойства поля",
         // "Параметры значения", "Характеристики поля" of the selected
-        // field. Bottom: По умолчанию | OK / Отмена / Применить /
+        // field. Bottom: OK / Отмена / Применить /
         // Справка.
         let mut open = true;
         let mut do_add = false;
@@ -4136,7 +4171,6 @@ ui.vertical(|ui| {
         let mut do_down: Option<usize> = None;
         let mut do_apply = false;
         let mut do_ok = false;
-        let mut do_defaults = false;
 
         // selected field in the left list (first by default). The
         // auto-managed cdate/mdate are NOT part of the editable
@@ -4188,9 +4222,6 @@ ui.vertical(|ui| {
                     .show(ui, |ui| {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if ui.button(t("По умолчанию")).clicked() {
-                                do_defaults = true;
-                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -4555,18 +4586,6 @@ ui.vertical(|ui| {
         if do_add {
             self.open_dialog(Dialog::AddField);
         }
-        if do_defaults {
-            // restore this collection type's default fields — a
-            // PREVIEW: the change is not saved as the new field set
-            // (no dirty flag); «Отмена» / closing without saving puts
-            // the previous fields back from the copy taken at open
-            let ct = self.doc.cur().coll_type;
-            let mut fresh = crate::data::collection::Collection::new(ct);
-            crate::collections::add_default_fields(&mut fresh);
-            self.doc.cur_mut().fields = fresh.fields;
-            self.field_sel = None;
-            self.status = t("Поля восстановлены к значениям по умолчанию.").into();
-        }
         if do_apply || do_ok {
             self.doc.dirty = true;
             self.status = t("Структура полей обновлена.").into();
@@ -4635,7 +4654,8 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 egui::Grid::new("add-field").striped(true).show(ui, |ui| {
                     // ONE «Название» field (the displayed title); the
                     // internal field name is generated from it
-                    ui.label(t("Название:"));
+                    ui.label(t("Название:"))
+                        .on_hover_text(t("Отображаемое название поля в записи"));
                     ui.vertical(|ui| {
                         ui.text_edit_singleline(&mut title);
                         let derived = crate::collections::slug_from_title(
@@ -4649,7 +4669,8 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         );
                     });
                     ui.end_row();
-                    ui.label(t("Тип:"));
+                    ui.label(t("Тип:"))
+                        .on_hover_text(t("Тип данных поля: текст, выбор, число, дата, рейтинг, связи…"));
                     let types: [(&str, i64); 11] = [
                         ("Простой текст", 1),
                         ("Большой текст", 2),
@@ -4665,13 +4686,14 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                     ];
                     let cur = types.iter().position(|(_, v)| *v == ftype).unwrap_or(0);
                     let mut sel = cur;
-                    egui::ComboBox::from_id_salt("new-field-type")
+                    let _r = egui::ComboBox::from_id_salt("new-field-type")
                         .selected_text(t(types[sel.min(types.len() - 1)].0))
                         .show_ui(ui, |ui| {
                             for (i, (tn, _)) in types.iter().enumerate() {
                                 ui.selectable_value(&mut sel, i, &t(*tn));
                             }
                         });
+                    _r.response.on_hover_text(t("Выберите, какие значения будет хранить поле"));
                     ftype = types[sel].1;
 
                     // field name («Связи») — the standard text, the
@@ -4683,19 +4705,26 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         }
                     }
                     ui.end_row();
-                    ui.label(t("Категория:"));
+                    ui.label(t("Категория:"))
+                        .on_hover_text(t("Вкладка/группа, под которой поле появится в редакторе записи"));
                     ui.text_edit_singleline(&mut category);
                     ui.end_row();
-                    ui.label(t("Допустимые значения (выбор/рейтинг):"));
+                    ui.label(t("Допустимые значения (выбор/рейтинг):"))
+                        .on_hover_text(t("Варианты через точку с запятой — для полей Выбор и Рейтинг"));
                     ui.text_edit_singleline(&mut allowed);
                     ui.end_row();
-                    ui.label(t("Значение по умолчанию:"));
+                    ui.label(t("Значение по умолчанию:"))
+                        .on_hover_text(t("Значение, подставляемое в новые записи"));
                     ui.text_edit_singleline(&mut default_v);
                     ui.end_row();
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(t("Добавить поле")).clicked() {
+                    if ui
+                        .button(t("Добавить поле"))
+                        .on_hover_text(t("Создать поле с введёнными параметрами"))
+                        .clicked()
+                    {
                         do_create = true;
                     }
                     if ui.button(t("Отмена")).clicked() {

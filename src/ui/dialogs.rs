@@ -18,6 +18,7 @@ impl TellicoApp {
         let mut do_apply = false;
         egui::Window::new("Edit Filter")
             .default_pos(self.dialog_pos())
+                .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
@@ -98,6 +99,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("chart-report"))
             .default_pos(self.dialog_pos())
+                .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
@@ -313,6 +315,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("export-dialog"))
             .default_pos(self.dialog_pos())
+                .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 let mut formats = vec!["CSV", "HTML", "Text", "XML"];
@@ -371,6 +374,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("import-dialog"))
             .default_pos(self.dialog_pos())
+                .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ctx, |ui| {
                 // only Tellico and CSV stay in the import formats (the
@@ -418,6 +422,7 @@ impl TellicoApp {
         let mut do_merge = false;
         egui::Window::new("Merge Entries")
             .default_pos(self.dialog_pos())
+                .pivot(egui::Align2::CENTER_CENTER)
             .show(ctx, |ui| {
                 ui.label(tf("Объединить {} выбранных записей в первую?", &[&self.selected.len()]));
                 ui.label(t("Пустые поля заполняются из остальных; многозначные поля объединяются; конфликтующие значения берутся из первой записи."));
@@ -453,6 +458,7 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("settings-dialog"))
             .default_pos(self.dialog_pos())
+                .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {
@@ -515,20 +521,41 @@ impl TellicoApp {
                 // panels/windows, and the entry fields — live sliders,
                 // saved into the config on Сохранить
                 ui.heading(t("Размер текста"));
+                // no sliders: a numeric drag field per size — drag the
+                // number left/right (or click and type) to change it
                 let mut btn = crate::textsize::button();
                 let mut pnl = crate::textsize::panel();
                 let mut fld = crate::textsize::field();
+                let speed = 0.05;
                 egui::Grid::new("text-sizes")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        ui.label(t("Кнопки:"));
-                        ui.add(egui::Slider::new(&mut btn, 9.0..=24.0).suffix(" pt"));
+                        ui.label(t("Кнопки:"))
+                            .on_hover_text(t("Размер текста кнопок — тяните число влево/вправо"));
+                        ui.add(
+                            egui::DragValue::new(&mut btn)
+                                .speed(speed)
+                                .range(9.0..=24.0)
+                                .suffix(" pt"),
+                        );
                         ui.end_row();
-                        ui.label(t("Панели и окна:"));
-                        ui.add(egui::Slider::new(&mut pnl, 9.0..=24.0).suffix(" pt"));
+                        ui.label(t("Панели и окна:"))
+                            .on_hover_text(t("Размер текста панелей и окон — тяните число влево/вправо"));
+                        ui.add(
+                            egui::DragValue::new(&mut pnl)
+                                .speed(speed)
+                                .range(9.0..=24.0)
+                                .suffix(" pt"),
+                        );
                         ui.end_row();
-                        ui.label(t("Поля записей:"));
-                        ui.add(egui::Slider::new(&mut fld, 9.0..=24.0).suffix(" pt"));
+                        ui.label(t("Поля записей:"))
+                            .on_hover_text(t("Размер текста полей записи — тяните число влево/вправо"));
+                        ui.add(
+                            egui::DragValue::new(&mut fld)
+                                .speed(speed)
+                                .range(9.0..=24.0)
+                                .suffix(" pt"),
+                        );
                         ui.end_row();
                     });
                 if (btn, pnl, fld)
@@ -551,6 +578,27 @@ impl TellicoApp {
                     if ui.checkbox(&mut checked, t(label)).changed() {
                         let v = if checked { "1".to_string() } else { "0".to_string() };
                         crate::config::set(key, &v);
+                    }
+                }
+                ui.separator();
+                // the settings file lives in ~/.config/tellico-plus —
+                // shown with a hint; when it exists, it can be DELETED
+                // (every setting returns to its default)
+                ui.label(
+                    egui::RichText::new(tf(
+                        "Файл настроек: {}",
+                        &[&crate::config::config_file_path().display().to_string()],
+                    ))
+                    .small()
+                    .color(pal().text_dim),
+                );
+                if crate::config::config_file_exists() {
+                    if ui.button(t("Удалить настройки")).clicked() {
+                        crate::config::delete_config();
+                        // the runtime sizes/language follow the resets
+                        crate::textsize::set_all(15.0, 15.0, 15.0);
+                        crate::textsize::save_to_config();
+                        self.status = t("Настройки удалены и восстановлены по умолчанию.").into();
                     }
                 }
                 ui.separator();

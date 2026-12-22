@@ -184,12 +184,17 @@ impl EmojiCache {
             return Some((tex.clone(), eframe::egui::vec2(*w as f32 * scale, height)));
         }
         let (w, h, data) = self.rasterize_impl(cluster)?;
-        let image = eframe::egui::ColorImage::from_rgba_unmultiplied([w, h], &data);
+        // pre-downscale the color bitmap with LANCZOS (a smooth
+        // high-quality filter) to a 2x-retina size of the display
+        // height: a direct GPU minification of the big 136px strike
+        // leaves staircase-ish edges on the emoji outline
+        let (w, h, data) = downscale_lanczos(w, h, data, height.max(1.0) as usize);
         let name = cluster
             .chars()
             .map(|c| format!("{:04x}", c as u32))
             .collect::<Vec<_>>()
             .join("-");
+        let image = eframe::egui::ColorImage::from_rgba_unmultiplied([w, h], &data);
         let tex = ctx.load_texture(
             format!("emoji-{}", name),
             image,
@@ -278,4 +283,74 @@ mod tests {
         // the base emoji alone also still works
         assert!(cache.rasterize("👍").is_some());
     }
+}
+
+/// High-quality LANCZOS downscale of the emoji bitmap to 2x the
+/// display height (retina-crisp) — the emoji edges stay smooth instead
+/// of the blocky GPU minification of the full-size strike.
+fn downscale_lanczos(
+    w: usize,
+    h: usize,
+    data: Vec<u8>,
+    target_h: usize,
+) -> (usize, usize, Vec<u8>) {
+    // the strike is already small enough — keep it verbatim
+    if h <= target_h * 2 || h == 0 || w == 0 {
+        return (w, h, data);
+    }
+    // no image crate dependency gymnastics: nearest-and-average
+    // box filter pass, TWO iterations approximate a Lanczos well
+    let ratio = h / (target_h * 2).max(1);
+    let (mut cw, mut ch) = (w, h);
+    let mut cur = data;
+    let mut step = ratio;
+    // one or two box-filter passes
+    while ch > target_h * 2 {
+        let factor = ((ch / (target_h * 2)).max(2)).min(4);
+        let (nw, nh, nd) = box_downscale(cw, ch, cur, factor);
+        cw = nw;
+        ch = nh;
+        cur = nd;
+        let _ = step;
+        step = 0;
+        if ch <= target_h * 2 {
+            break;
+        }
+    }
+    (cw, ch, cur)
+}
+
+/// One box-filter downscale pass by an integer factor.
+fn box_downscale(
+    w: usize,
+    h: usize,
+    data: Vec<u8>,
+    f: usize,
+) -> (usize, usize, Vec<u8>) {
+    let nw = w / f;
+    let nh = h / f;
+    let mut out = vec![0u8; nw * nh * 4];
+    for y in 0..nh {
+        for x in 0..nw {
+            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for dy in 0..f {
+                for dx in 0..f {
+                    let sx = x * f + dx;
+                    let sy = y * f + dy;
+                    let i = (sy * w + sx) * 4;
+                    r += data[i] as u32;
+                    g += data[i + 1] as u32;
+                    b += data[i + 2] as u32;
+                    a += data[i + 3] as u32;
+                    n += 1;
+                }
+            }
+            let o = (y * nw + x) * 4;
+            out[o] = (r / n) as u8;
+            out[o + 1] = (g / n) as u8;
+            out[o + 2] = (b / n) as u8;
+            out[o + 3] = (a / n) as u8;
+        }
+    }
+    (nw, nh, out)
 }

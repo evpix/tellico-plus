@@ -145,6 +145,18 @@ fn run(request: &FileDialogRequest) -> Option<Vec<PathBuf>> {
             .pick_files();
         return picked.map(|v| v.into_iter().filter(|p| !p.is_dir()).collect());
     }
+    if let FileDialogRequest::ImportFile { format } = request {
+        // a MULTI-file pick: several files can be selected and
+        // imported at once (each one imports in turn)
+        let (name, exts) = import_filter(&format);
+        let d = dlg.set_title(crate::i18n::t("Файл импорта"));
+        let picked = if exts.is_empty() {
+            d.pick_files()
+        } else {
+            d.add_filter(name, &exts).pick_files()
+        };
+        return picked.map(|v| v.into_iter().filter(|p| !p.is_dir()).collect());
+    }
     let single = match request {
         // unreachable (handled above) — but the match must stay total
         FileDialogRequest::OpenCollection => None,
@@ -185,13 +197,9 @@ fn run(request: &FileDialogRequest) -> Option<Vec<PathBuf>> {
             d.save_file()
         }
         FileDialogRequest::ImportFile { format } => {
-            let (name, exts) = import_filter(format);
-            let d = dlg.set_title(crate::i18n::t("Файл импорта"));
-            if exts.is_empty() {
-                d.pick_file()
-            } else {
-                d.add_filter(name, &exts).pick_file()
-            }
+            // unreachable (handled above) — the match must stay total
+            let _ = format;
+            None
         }
         FileDialogRequest::ImportDirectory { format: _ } => dlg
             .set_title(crate::i18n::t("Каталог импорта"))

@@ -156,11 +156,11 @@ def ic_filter(d, s):
 
 
 def ic_group(d, s):
-    # three sorted rows with an arrow
-    R(d, (0.08, 0.16, 0.60, 0.34), FG, None, 0.06)
-    R(d, (0.08, 0.42, 0.60, 0.60), FG, None, 0.06)
-    R(d, (0.08, 0.68, 0.60, 0.86), FG, None, 0.06)
-    P(d, [(0.72, 0.22), (0.86, 0.50), (0.72, 0.78)], ACCENT, 0.05)
+    # three sorted rows + a right-pointing triangle
+    for y in (0.14, 0.40, 0.66):
+        R(d, (0.08, y, 0.60, y + 0.20), FG, None, 0.06)
+    d.polygon([(0.70 * S * SS, 0.28 * S * SS), (0.92 * S * SS, 0.50 * S * SS),
+               (0.70 * S * SS, 0.72 * S * SS)], fill=ACCENT)
 
 
 def ic_view_list(d, s):
@@ -179,25 +179,45 @@ def ic_view_icons(d, s):
 
 
 def ic_undo(d, s):
-    # a curved arrow left
-    P(d, [(0.80, 0.30), (0.52, 0.30), (0.30, 0.50), (0.30, 0.78)], ACCENT, 0.05)
-    P(d, [(0.16, 0.62), (0.30, 0.86), (0.44, 0.62)], ACCENT, 0.05)
+    # a curved arrow sweeping LEFT with a full triangular arrowhead
+    d.arc([0.24 * S * SS, 0.24 * S * SS, 0.80 * S * SS, 0.80 * S * SS],
+          60, 270, fill=ACCENT, width=int(0.06 * S * SS))
+    # the arrowhead at the arc's left end, pointing down-left
+    d.polygon(
+        [
+            (0.52 * S * SS, 0.80 * S * SS),
+            (0.30 * S * SS, 0.60 * S * SS),
+            (0.62 * S * SS, 0.62 * S * SS),
+        ],
+        fill=ACCENT,
+    )
 
 
 def ic_redo(d, s):
-    # a curved arrow right (mirror of undo)
-    P(d, [(0.20, 0.30), (0.48, 0.30), (0.70, 0.50), (0.70, 0.78)], ACCENT, 0.05)
-    P(d, [(0.56, 0.62), (0.70, 0.86), (0.84, 0.62)], ACCENT, 0.05)
+    # a curved arrow sweeping RIGHT with a full triangular arrowhead
+    d.arc([0.20 * S * SS, 0.24 * S * SS, 0.76 * S * SS, 0.80 * S * SS],
+          -90, 120, fill=ACCENT, width=int(0.06 * S * SS))
+    # the arrowhead at the arc's right end, pointing down-right
+    d.polygon(
+        [
+            (0.48 * S * SS, 0.80 * S * SS),
+            (0.70 * S * SS, 0.60 * S * SS),
+            (0.38 * S * SS, 0.62 * S * SS),
+        ],
+        fill=ACCENT,
+    )
 
 
 def ic_delete(d, s):
-    # a trash bin
-    R(d, (0.24, 0.26, 0.76, 0.90), FG)
-    L(d, (0.16, 0.26), (0.84, 0.26), FG, 0.06)
-    L(d, (0.38, 0.14), (0.62, 0.14), FG, 0.06)
-    L(d, (0.40, 0.40), (0.40, 0.80), GRAY, 0.035)
-    L(d, (0.52, 0.40), (0.52, 0.80), GRAY, 0.035)
-    L(d, (0.64, 0.40), (0.64, 0.80), GRAY, 0.035)
+    # a trash bin: can + lid + handle, ribs inside
+    R(d, (0.26, 0.30, 0.74, 0.90), FG, 0.055, 0.08)
+    d.polygon([(0.22 * S * SS, 0.24 * S * SS), (0.78 * S * SS, 0.24 * S * SS),
+               (0.78 * S * SS, 0.30 * S * SS), (0.22 * S * SS, 0.30 * S * SS)],
+              fill=FG)
+    R(d, (0.40, 0.14, 0.60, 0.25), FG, 0.045, 0.03)
+    L(d, (0.40, 0.40), (0.40, 0.82), GRAY, 0.035)
+    L(d, (0.52, 0.40), (0.52, 0.82), GRAY, 0.035)
+    L(d, (0.64, 0.40), (0.64, 0.82), GRAY, 0.035)
 
 
 def ic_check(d, s):
@@ -214,13 +234,16 @@ def ic_close(d, s):
 
 
 def ic_help(d, s):
-    # a question mark
-    C(d, (0.5, 0.5), 0.40, FG, 0.05)
-    # the "?" curve: approximated by arcs
-    d.arc([0.32 * S * SS, 0.22 * S * SS, 0.68 * S * SS, 0.58 * S * SS], 180, 360,
-          fill=FG, width=int(0.06 * S * SS))
-    L(d, (0.5, 0.58), (0.5, 0.68), FG, 0.06)
-    CD(d, (0.5, 0.82), 0.05, FG)
+    # a question mark: the hook drawn as THREE strokes meeting exactly
+    w = int(0.09 * S * SS)
+    # left arm down to mid, top arc to right arm, right arm down
+    L(d, (0.32, 0.34), (0.32, 0.48), FG, 0.09)
+    d.arc([0.32 * S * SS, 0.16 * S * SS, 0.68 * S * SS, 0.52 * S * SS],
+          180, 360, fill=FG, width=w)
+    L(d, (0.68, 0.34), (0.68, 0.44), FG, 0.09)
+    L(d, (0.68, 0.44), (0.5, 0.62), FG, 0.09)
+    L(d, (0.5, 0.62), (0.5, 0.70), FG, 0.09)
+    CD(d, (0.5, 0.86), 0.06, FG)
 
 
 def ic_configure(d, s):
@@ -236,9 +259,15 @@ def ic_configure(d, s):
 
 
 def ic_find(d, s):
-    # a magnifier
-    C(d, (0.44, 0.42), 0.26, FG, 0.06)
-    L(d, (0.62, 0.60), (0.84, 0.84), FG, 0.09)
+    # a magnifier: lens + thick diagonal handle STARTING at the ring
+    C(d, (0.42, 0.40), 0.26, FG, 0.07)
+    # the handle starts exactly on the ring's edge (45° point)
+    r = 0.26 + 0.035
+    import math
+    x0 = 0.42 + r * math.cos(math.pi / 4)
+    y0 = 0.40 + r * math.sin(math.pi / 4)
+    d.line([(x0 * S * SS, y0 * S * SS), (0.88 * S * SS, 0.86 * S * SS)],
+           fill=FG, width=int(0.12 * S * SS))
 
 
 def ic_up(d, s):
@@ -250,18 +279,28 @@ def ic_down(d, s):
 
 
 def ic_updown(d, s):
-    # both arrows
-    P(d, [(0.34, 0.14), (0.54, 0.34), (0.14, 0.34)], FG, 0.05)
-    L(d, (0.34, 0.30), (0.34, 0.86), FG, 0.045)
-    P(d, [(0.66, 0.86), (0.46, 0.66), (0.86, 0.66)], FG, 0.05)
-    L(d, (0.66, 0.14), (0.66, 0.70), FG, 0.045)
+    # two full arrowheads + shafts: up at left, down at right
+    d.polygon([(0.34 * S * SS, 0.10 * S * SS), (0.52 * S * SS, 0.32 * S * SS),
+               (0.16 * S * SS, 0.32 * S * SS)], fill=FG)
+    L(d, (0.34, 0.30), (0.34, 0.90), FG, 0.075)
+    d.polygon([(0.66 * S * SS, 0.90 * S * SS), (0.84 * S * SS, 0.68 * S * SS),
+               (0.48 * S * SS, 0.68 * S * SS)], fill=FG)
+    L(d, (0.66, 0.10), (0.66, 0.70), FG, 0.075)
 
 
 def ic_defaults(d, s):
-    # a "reset" circular arrow
-    d.arc([0.16 * S * SS, 0.16 * S * SS, 0.84 * S * SS, 0.84 * S * SS], 30, 320,
-          fill=FG, width=int(0.065 * S * SS))
-    P(d, [(0.62, 0.10), (0.84, 0.26), (0.72, 0.48)], ACCENT, 0.06)
+    # a reset: an almost-full circle with a triangular arrowhead
+    d.arc([0.18 * S * SS, 0.18 * S * SS, 0.82 * S * SS, 0.82 * S * SS],
+          -60, 230, fill=FG, width=int(0.07 * S * SS))
+    # the arrowhead where the arc STARTS (upper right), pointing right
+    d.polygon(
+        [
+            (0.82 * S * SS, 0.34 * S * SS),
+            (0.98 * S * SS, 0.42 * S * SS),
+            (0.82 * S * SS, 0.52 * S * SS),
+        ],
+        fill=FG,
+    )
 
 
 def ic_graph_grid(d, s):
@@ -295,10 +334,11 @@ def ic_person_open(d, s):
 # on/off halves (left colored / right gray) come from the caller's
 # clipping — the ICON is the star shape itself.
 def star_points(cx, cy, r):
+    # the star's point UP (screen y grows downward: start at -90°)
     import math
     pts = []
     for k in range(10):
-        a = math.pi / 2 + k * math.pi / 5
+        a = -math.pi / 2 + k * math.pi / 5
         rr = r if k % 2 == 0 else r * 0.42
         pts.append((cx + rr * math.cos(a), cy + rr * math.sin(a)))
     return pts

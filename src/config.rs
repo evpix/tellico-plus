@@ -101,6 +101,25 @@ pub fn push_recent_file(path: &std::path::Path) {
     set("recent_files", &joined);
 }
 
+/// Does the settings file exist?
+pub fn config_file_exists() -> bool {
+    config_path().exists()
+}
+
+/// The settings file path (shown in the Settings dialog).
+pub fn config_file_path() -> std::path::PathBuf {
+    config_path()
+}
+
+/// Delete the settings file and reset every setting to its default —
+/// the «Удалить настройки» action. The directory itself stays (it may
+/// hold other files); the next `set` recreates the file.
+pub fn delete_config() {
+    let _ = std::fs::remove_file(config_path());
+    let mut s = store().lock().unwrap();
+    *s = defaults();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
