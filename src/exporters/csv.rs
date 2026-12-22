@@ -38,7 +38,7 @@ pub fn export_csv(doc: &Document, path: &std::path::Path) -> Result<usize, Strin
             .map(|f| {
                 let fb = f.borrow();
                 // a link field holds the «gN» group reference —
-                // export the resolved member list instead (этап 32)
+                // export the resolved member list instead (
                 if fb.field_type == crate::data::field::FieldType::Link {
                     crate::data::links::export_value(&doc, e.borrow().id, &fb.name)
                 } else {

@@ -29,7 +29,7 @@ pub enum FileDialogRequest {
     ImportDirectory { format: String },
     /// Print dialog → Save as PDF.
     SavePdf,
-    /// Report dialog → save the built chart as an image (этап 36).
+    /// Report dialog → save the built chart as an image (
     SaveChart { format: String },
     /// Pick a cover/any image for the entry editor field `field`.
     PickImage { field: String },
@@ -47,11 +47,11 @@ pub fn with_default_extension(p: &std::path::Path, format: &str) -> std::path::P
         "XML" => Some("xml"),
         "Bibtex" => Some("bib"),
         "Bibtexml" => Some("xml"),
-        // этап 35: the PDF export and the first save of a Tellico+
+
         // file append their extension when the user did not type one
         "PDF" => Some("pdf"),
         "Tellico+" => Some("tp"),
-        // этап 36: the saved chart image formats
+
         "PNG" => Some("png"),
         "JPEG" => Some("jpg"),
         "BMP" => Some("bmp"),
@@ -70,11 +70,14 @@ pub fn with_default_extension(p: &std::path::Path, format: &str) -> std::path::P
 }
 
 /// Outcome of a background dialog: `Pending` while the thread runs,
-/// `Done(None)` when the user cancelled.
+/// `Done(None)` when the user cancelled. The payload is a LIST: the
+/// Open dialog picks several files at once (each imported as its own
+/// collection); every other dialog puts its single path in a
+/// one-element list.
 #[derive(Debug)]
 pub enum FileDialogOutcome {
     Pending,
-    Done(Option<PathBuf>),
+    Done(Option<Vec<PathBuf>>),
 }
 
 /// A dialog that runs on a background thread.
@@ -86,7 +89,7 @@ pub struct PendingFileDialog {
 impl PendingFileDialog {
     /// Non-blocking poll: `None` while the dialog is still open,
     /// `Some(None)` when it finished with a cancel.
-    pub fn poll(&self) -> Option<Option<PathBuf>> {
+    pub fn poll(&self) -> Option<Option<Vec<PathBuf>>> {
         match self.result.lock() {
             Ok(guard) => match &*guard {
                 FileDialogOutcome::Pending => None,
@@ -130,15 +133,23 @@ pub fn spawn(ctx: &eframe::egui::Context, request: FileDialogRequest) -> Pending
 }
 
 /// The blocking rfd call — runs on the background thread only.
-fn run(request: &FileDialogRequest) -> Option<PathBuf> {
+fn run(request: &FileDialogRequest) -> Option<Vec<PathBuf>> {
     let dlg = rfd::FileDialog::new();
-    match request {
-        FileDialogRequest::OpenCollection => dlg
+    if let FileDialogRequest::OpenCollection = request {
+        // a MULTI-file pick: several .tc/.xml/.tp files selected at
+        // once are imported into the program as separate collections
+        // (each keeps its own name); a single file behaves as before
+        let picked = dlg
             .add_filter("Tellico+ files", &["tp"])
             .add_filter("Tellico files", &["tc", "xml"])
-            .pick_file(),
+            .pick_files();
+        return picked.map(|v| v.into_iter().filter(|p| !p.is_dir()).collect());
+    }
+    let single = match request {
+        // unreachable (handled above) — but the match must stay total
+        FileDialogRequest::OpenCollection => None,
         FileDialogRequest::SaveCollectionAs { file_name } => {
-            // the new .tp format first (этап 34); the legacy Tellico
+            // the new.tp format first (
             // formats stay available for an explicit choice — then
             // ONLY the active collection is written
             let mut d = dlg
@@ -187,7 +198,7 @@ fn run(request: &FileDialogRequest) -> Option<PathBuf> {
             .pick_folder(),
         FileDialogRequest::SavePdf => dlg.add_filter("PDF", &["pdf"]).save_file(),
         FileDialogRequest::SaveChart { format } => {
-            // the image formats of the saved chart (этап 36); the
+            // the image formats of the saved chart (
             // extension list matches with_default_extension
             let ext = match format.as_str() {
                 "JPEG" => "jpg",
@@ -199,7 +210,10 @@ fn run(request: &FileDialogRequest) -> Option<PathBuf> {
         FileDialogRequest::PickImage { field: _ } => dlg
             .add_filter("Images", &["png", "jpg", "jpeg", "gif", "bmp"])
             .pick_file(),
-    }
+    };
+    // the single-path dialogs wrap their result into a one-element
+    // list (the Open dialog above returns the list directly)
+    single.map(|p| vec![p])
 }
 
 #[cfg(test)]

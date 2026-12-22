@@ -26,11 +26,11 @@ fn load_translation() -> HashMap<char, Vec<String>> {
         use quick_xml::events::Event;
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 if name == "key" {
                     for a in e.attributes().flatten() {
-                        if a.key.as_ref() == b"char" {
-                            let v = String::from_utf8_lossy(&a.value);
+                        if a.key.as_ref() == "char" {
+                            let v = a.value.to_string();
                             cur_char = v.chars().next();
                         }
                     }
@@ -41,11 +41,11 @@ fn load_translation() -> HashMap<char, Vec<String>> {
             }
             Ok(Event::Text(t)) => {
                 if in_string {
-                    text.push_str(&t.xml_content().unwrap_or_default().into_owned());
+                    text.push_str(t.as_ref());
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 if name == "string" {
                     in_string = false;
                     if let Some(c) = cur_char {

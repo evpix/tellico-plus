@@ -3,7 +3,7 @@
 //! QWebEngineView::printToPdf. A minimal PDF 1.4 writer that renders
 //! the print-report structure: collection title, grouped entries.
 //!
-//! Этап 35: the text is written through an EMBEDDED TrueType font
+//!
 //! (DejaVu Sans, full Cyrillic) as a CIDFontType2 with Identity-H —
 //! the old WinAnsi core-font path turned every Russian title into
 //! "?????". When no system font is found the writer falls back to
@@ -235,7 +235,7 @@ impl TtfFont {
 }
 
 /// Load the regular and bold faces of the print font. The DejaVu
-/// Sans pair is EMBEDDED in the binary (этап 37): a system without
+/// Sans pair is EMBEDDED in the binary (
 /// those exact font paths used to fall into the WinAnsi fallback and
 /// produced PDF pages with no visible record text — the embedded
 /// font makes the export work everywhere and keeps the Cyrillic.
@@ -346,7 +346,7 @@ struct PrintLine {
 /// tellico-printing.xsl): title, total, groups with entries.
 pub struct PrintReport {
     title: String,
-    /// the TITLE of the grouping field (этап 39) — the report header
+    /// the TITLE of the grouping field (
     /// shows «Коллекция (Группировка)» so a saved PDF says what the
     /// list is grouped by
     group_label: Option<String>,
@@ -358,11 +358,11 @@ pub struct PrintReport {
 impl PrintReport {
     /// `group_field` — the field to group the entries by (None =
     /// no grouping, one flat list). The print dialog PICKS the
-    /// field now (этап 38); the old «first groupable field» default
+    /// field now (
     /// is gone.
     pub fn from_document(doc: &Document, group_field: Option<&str>) -> PrintReport {
         let coll = &doc.cur();
-        // этап 39: the grouping field's user-facing title, shown in
+
         // parentheses next to the collection name in the header
         let group_label = match group_field {
             Some(gf) if !gf.is_empty() => coll
@@ -381,7 +381,7 @@ impl PrintReport {
                 .iter()
                 .map(|e| {
                     let eb = e.borrow();
-                    // emoji never reach the page (этап 38): they
+                    // emoji never reach the page (
                     // printed as empty squares in the PDF
                     let title = Self::strip_emoji(&eb.field("title"));
                     // a meta line: author/director + year
@@ -426,7 +426,7 @@ impl PrintReport {
         report
     }
 
-    /// Remove every EMOJI glyph from the text (этап 38): the PDF
+    /// Remove every EMOJI glyph from the text (
     /// core-font fallback has no emoji faces, so an emoji in a title
     /// printed as an empty square. Both the preview and the saved
     /// PDF use this — the emoji never reach the page.
@@ -452,7 +452,7 @@ impl PrintReport {
     }
 
     /// The report lines for the egui PREVIEW — the same model the
-    /// PDF pages are built from (этап 35).
+    /// PDF pages are built from (
     pub fn preview_lines(&self) -> Vec<(String, bool, f64)> {
         self.lines()
             .into_iter()
@@ -462,7 +462,7 @@ impl PrintReport {
 
     fn lines(&self) -> Vec<PrintLine> {
         let mut lines = Vec::new();
-        // этап 39: the collection name carries the grouping in
+
         // parentheses; the former separate "Title" column header is
         // gone (removed from the preview and the saved PDF)
         let title = match &self.group_label {
@@ -800,7 +800,7 @@ mod tests {
         assert_eq!(pdf_escape("日本"), "??"); // not representable
     }
 
-    /// Этап 35: the embedded font path writes RUSSIAN text as glyph
+    ///
     /// ids (readable Cyrillic), not as "?" — the font embeds when a
     /// system DejaVu/Liberation face exists.
     #[test]
@@ -839,7 +839,7 @@ mod tests {
         }
     }
 
-    /// ЭТАП 39: the report header carries the grouping next to the
+    ///
     /// collection name in parentheses, and the "Title" column header
     /// line is gone — the preview and the PDF say what is grouped by.
     #[test]

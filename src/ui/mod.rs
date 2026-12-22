@@ -16,7 +16,7 @@ use crate::data::field::FieldType;
 
 impl TellicoApp {
     /// A button with a 16px icon and a text label (toolbar/dialog style).
-    /// Render a text line with INLINE COLOR EMOJI (этап 38) — the
+    /// Render a text line with INLINE COLOR EMOJI (
     /// GTK/Qt way: the emoji glyphs are rasterized from the SYSTEM
     /// emoji font (fontconfig locates it, the swash crate renders
     /// the CBDT/COLR color tables — see emoji.rs) and drawn as color
@@ -25,7 +25,7 @@ impl TellicoApp {
         let h = ui.text_style_height(&egui::TextStyle::Body);
         ui.horizontal_wrapped(|ui| {
             let mut buf = String::new();
-            // ЭТАП 39: the text is split into GRAPHEME CLUSTERS, not
+
             // chars — "👍🏽" (emoji + skin tone) and ZWJ families stay
             // ONE cluster and render as ONE color glyph (the old
             // per-char walk drew the emoji and a skin-color square)
@@ -63,7 +63,7 @@ impl TellicoApp {
         });
     }
 
-    /// A small INLINE icon from the icon cache (этап 37): draws a
+    /// A small INLINE icon from the icon cache (
     /// PNG icon file next to a label.
     fn ui_icon(&mut self, ui: &mut egui::Ui, name: &str, h: f32) {
         if let Some((tex, size)) = self.icon_cache.texture_sized(ui.ctx(), name, h) {
@@ -71,7 +71,7 @@ impl TellicoApp {
         }
     }
 
-    /// An icon-ONLY button (этап 37) — the former emoji buttons now
+    /// An icon-ONLY button (
     /// use the real icon files (tb-links and friends).
     fn icon_only_button(&mut self, ui: &mut egui::Ui, name: &str, tt: &str) -> bool {
         match self.icon_cache.texture_sized(ui.ctx(), name, 14.0) {
@@ -153,7 +153,7 @@ impl TellicoApp {
             .frame(
                 egui::Frame::new()
                     .fill(ui.style().visuals.panel_fill)
-                    // этап 39: the button ROW response carries a
+
                     // trailing item spacing (invisible padding AFTER
                     // the last button), so a full 4px inner margin
                     // BELOW made the panel ~6px tall after the visible
@@ -203,7 +203,7 @@ impl TellicoApp {
                     self.draw_details(ui);
                 });
         }
-        // этап 39: the central panel gets the same 4px inner margin
+
         // as every other element — the default 8px pushed the entries
         // 8px below the toolbar (the "strange extra gap" report)
         egui::CentralPanel::default()
@@ -367,6 +367,20 @@ impl TellicoApp {
             self.warn_close = Some(d.clone());
         } else {
             self.close_dialog_now(d);
+            // «Отмена» of Поля коллекции: the previous fields return
+            self.restore_fields_on_discard(d);
+        }
+    }
+
+    /// Restore the collection fields from the copy taken when Поля
+    /// коллекции opened — called on every close WITHOUT saving
+    /// («Отмена», «Не сохранять»): the previous fields return, the
+    /// «По умолчанию» restore never persists by itself.
+    fn restore_fields_on_discard(&mut self, d: &Dialog) {
+        if let Dialog::Fields = d {
+            if !self.fields_backup.is_empty() {
+                self.doc.cur_mut().fields = self.fields_backup.clone();
+            }
         }
     }
 
@@ -430,7 +444,7 @@ impl TellicoApp {
         let mut discard_and_close = false;
         let mut cancel = false;
         egui::Window::new(t("Несохранённые изменения"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("unsaved-warning"))
@@ -492,6 +506,8 @@ impl TellicoApp {
             }
             if warn == Dialog::Fields {
                 self.field_sel = None;
+                // «Не сохранять»: the previous fields return
+                self.restore_fields_on_discard(&warn);
             }
             if new_after {
                 self.warn_new_after = false;
@@ -516,7 +532,7 @@ impl TellicoApp {
         }
         let mut close = false;
         let mut pick: Option<i64> = None;
-        // the link ICON (a real file now, этап 37) is loaded before
+        // the link ICON (a real file now,
         // the window closure (the closure holds &mut self through
         // .open(&mut self.link_pick_open))
         let link_icon = self.icon_cache.texture_sized(ctx, "tb-links", 16.0);
@@ -553,7 +569,7 @@ impl TellicoApp {
                     }
                     ui.label(t("Выберите запись для связи:"));
                 });
-                // the collection picker (этап 34): links may CROSS
+                // the collection picker (
                 // collections in one file — with several collections
                 // choose whose entries to list; the picked foreign
                 // entry joins the same link group
@@ -633,7 +649,7 @@ impl TellicoApp {
                         // with a ✅ checkmark
                         let linked = already_linked.contains(&id);
                         // an entry of ANOTHER collection carries its
-                        // collection name in parentheses (этап 34)
+                        // collection name in parentheses (
                         let coll_mark = if list_coll != self.doc.active {
                             format!(" ({})", self.doc.collections[list_coll].title)
                         } else {
@@ -808,7 +824,7 @@ impl TellicoApp {
             }
             ui.close();
         }
-        // the collections section starts here (этап 34): a divider
+        // the collections section starts here (
         // sets the entry actions apart from the collection actions
         ui.separator();
         if ui.button(t("Создать коллекцию")).clicked() {
@@ -891,7 +907,7 @@ impl TellicoApp {
     }
 
     fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
-        // этап 38: no extra spacer anymore — the row sits flush in
+
         // the 1px panel frame; a stray add_space made a strange
         // extra gap under the buttons
         // deferred actions, applied after all borrows end
@@ -923,7 +939,7 @@ impl TellicoApp {
             w
         };
         let avail = ui.available_width();
-        // этап 36: «Отчёты» moved next to «Печать», «Связи» joined
+
         // next to «Поля»
         let l1 = [
             t("Создать файл"),
@@ -988,7 +1004,7 @@ impl TellicoApp {
             // The toolbar stays left-aligned at natural spacing —
             // like the original Tellico.
             ui.horizontal(|ui| {
-                // этап 36: a tight 4px gap between the buttons, the
+
                 // separators and the combo/filter box on the toolbar
                 ui.style_mut().spacing.item_spacing.x = 4.0;
                 for (ri, gi) in row.iter().enumerate() {
@@ -999,7 +1015,7 @@ impl TellicoApp {
                     match gi {
             // Создать файл — a brand-new .tp document (the collections
             // themselves are created inside a file through the
-            // «Коллекция» menu, этап 34)
+            // «Коллекция» menu,
             0 => { if self.tool_clicked(ui, "tb-new-collection", &t("Создать файл")) {
                 act_new_coll = true;
             }
@@ -1013,7 +1029,7 @@ impl TellicoApp {
                 act_save = true;
             }
             Self::toolbar_sep(ui);
-            // Печать + Отчёты right of it (этап 36; the extra
+            // Печать + Отчёты right of it (
             // separator that stood before «Отчёты» in the second
             // group is gone)
             if self.tool_clicked(ui, "tb-print", &t("Печать")) {
@@ -1026,7 +1042,7 @@ impl TellicoApp {
             1 => { if self.tool_clicked(ui, "tb-add-entry", &t("Запись")) {
                 act_add_entry = true;
             }
-            // Поля + Связи right of it (этап 36): the link-list
+            // Поля + Связи right of it (
             // window, same as the «Коллекция» menu item
             if self.tool_clicked(ui, "tb-fields", &t("Поля")) {
                 act_fields = true;
@@ -1081,7 +1097,8 @@ impl TellicoApp {
                 egui::TextEdit::singleline(&mut q)
                     .hint_text(t("Введите текст"))
                     .desired_width(w),
-            );
+            )
+            .on_hover_text(t("Фильтр записей по тексту"));
             let mut do_search = false;
             // Enter commits the draft like the button
             if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1094,6 +1111,7 @@ impl TellicoApp {
             let ftex = if has_draft { pal().text } else { pal().text_dim };
             if ui
                 .button(egui::RichText::new(t("Поиск")).color(ftex))
+                .on_hover_text(t("Фильтр записей по тексту"))
                 .clicked()
             {
                 do_search = true;
@@ -1126,7 +1144,22 @@ impl TellicoApp {
         // remember the measured group widths — the next frame's wrap
         // planning uses the real sizes instead of the estimates
         self.toolbar_gw = measured;
-        // этап 39: no add_space here — this leftover spacer (2px +
+        // a clearly visible HORIZONTAL separator under the buttons
+        // (Создать файл, Открыть, Сохранить, …) — the whole toolbar
+        // width, the same mid-gray as the vertical toolbar separators
+        {
+            let w = ui.available_width();
+            let y = ui.cursor().top() + 1.5;
+            ui.painter().hline(
+                0.0..=w,
+                y,
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(96, 100, 108)),
+            );
+            // the line itself occupies one row of the layout so the
+            // following content never overlaps it
+            ui.add_space(3.0);
+        }
+
         // the 4px item spacing) was the "strange extra gap" UNDER
         // the buttons; the panel's own 4px bottom margin is the only
         // spacing now, mirroring the 4px above
@@ -1194,6 +1227,22 @@ impl TellicoApp {
         self.tool_clicked_enabled(ui, icon, label, true)
     }
 
+
+    /// A localized tooltip sentence for a toolbar button label — the same
+    /// key goes through t(), so the hint follows the interface language.
+    fn tooltip_for_label(&self, label: &str) -> String {
+        let key = match label {
+            "Создать файл" => "Создать новый файл коллекций Tellico+",
+            "Открыть" => "Открыть файл коллекции (.tp, .tc, .xml)",
+            "Сохранить" => "Сохранить текущий файл коллекции",
+            "Печать" => "Предпросмотр печати и сохранение в PDF",
+            "Отчёты" => "Диаграммы-отчёты по полям коллекции",
+            "Запись" => "Добавить новую запись в коллекцию",
+            "Поля" => "Настроить поля коллекции",
+            _ => return String::new(),
+        };
+        t(key)
+    }
     fn tool_clicked_enabled(
         &mut self,
         ui: &mut egui::Ui,
@@ -1203,12 +1252,29 @@ impl TellicoApp {
     ) -> bool {
         let img = self.icon_cache.texture_sized(ui.ctx(), icon, 16.0);
         let txt = egui::RichText::new(label).color(if enabled { pal().text } else { pal().text_dim });
+        // every toolbar button carries a localized tooltip — a fuller
+        // sentence than the short label
+        let tt = self.tooltip_for_label(label);
         let btn = match &img {
-            Some((tex, size)) => ui.add(egui::Button::image_and_text(
-                egui::Image::new(egui::load::SizedTexture::new(tex.id(), *size)),
-                txt,
-            )),
-            None => ui.add(egui::Button::new(txt)),
+            Some((tex, size)) => {
+                let b = ui.add(egui::Button::image_and_text(
+                    egui::Image::new(egui::load::SizedTexture::new(tex.id(), *size)),
+                    txt,
+                ));
+                if !tt.is_empty() {
+                    b.on_hover_text(tt)
+                } else {
+                    b
+                }
+            }
+            None => {
+                let b = ui.add(egui::Button::new(txt));
+                if !tt.is_empty() {
+                    b.on_hover_text(tt)
+                } else {
+                    b
+                }
+            }
         };
         enabled && btn.clicked()
     }
@@ -1266,7 +1332,7 @@ impl TellicoApp {
                 .filter(|f| f.borrow().allows_grouped())
                 .map(|f| f.borrow().title.clone())
                 .collect();
-            egui::ComboBox::from_id_salt("groupfield-header")
+            let _resp = egui::ComboBox::from_id_salt("groupfield-header")
                 .selected_text(if self.group_field.is_empty() {
                     t("Группа").to_string()
                 } else {
@@ -1290,6 +1356,8 @@ impl TellicoApp {
                         }
                     }
                 });
+            // a localized tooltip on the grouping combo
+            _resp.response.on_hover_text(t("Выбор поля группировки записей"));
             ui.separator();
             let _ = groupable;
 
@@ -1359,11 +1427,13 @@ impl TellicoApp {
             if ic.clicked() {
                 self.view_icons = true;
             }
-            // the collection SWITCHER (этап 34): shown only when the
-            // file holds more than one collection — with a single
-            // collection there is nothing to switch
+            // the collection switcher: the «Коллекция:» label BEFORE
+            // the combo; the combo itself carries the selected
+            // collection NAME. With a single collection there is
+            // nothing to switch — only the label and the name show.
+            ui.separator();
+            ui.label(egui::RichText::new(t("Коллекция:")).color(pal().text_dim));
             if self.doc.collections.len() > 1 {
-                ui.separator();
                 let mut pick = self.doc.active;
                 egui::ComboBox::from_id_salt("coll-switch")
                     .selected_text(self.doc.cur().title.clone())
@@ -1372,21 +1442,18 @@ impl TellicoApp {
                         for (i, c) in self.doc.collections.iter().enumerate() {
                             ui.selectable_value(&mut pick, i, c.title.clone());
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(t("Выбор коллекции в файле"));
                 if pick != self.doc.active {
                     self.switch_collection(pick);
                 }
+            } else {
+                ui.label(
+                    egui::RichText::new(self.doc.cur().title.as_str().to_string())
+                        .color(pal().text),
+                );
             }
-            ui.separator();
-            // «Коллекция:» + the given name (этап 37; the «Collection —
-            // имя» type prefix was dropped in этапе 36)
-            // этап 38: the SAME body size as the main-window
-            // buttons — was .small() and looked tiny next to them
-            ui.label(egui::RichText::new(t("Коллекция:")).color(pal().text_dim));
-            ui.label(
-                egui::RichText::new(self.doc.cur().title.as_str().to_string())
-                    .color(pal().text),
-            );
         });
         ui.separator();
         if self.doc.cur().entries.is_empty() {
@@ -1466,7 +1533,7 @@ impl TellicoApp {
         for w in &extra_w {
             table = table.column(Column::exact(*w));
         }
-        // этап 38: a link click (the link list, the graph, the
+
         // details panel) SCROLLS the table to the clicked record —
         // centered when possible; egui clamps at the end of the
         // list, so a record near the bottom scrolls to the end and
@@ -1481,7 +1548,7 @@ impl TellicoApp {
             .min_scrolled_height(row_h)
             .header(20.0, |mut header| {
                 // the FIRST column shows the collection's first FIELD
-                // (этап 36) — a formerly empty collection with any
+                // (
                 // added field lists its values; "title" stays the
                 // fallback when the collection has no fields at all
                 let first_col = self
@@ -1530,7 +1597,7 @@ impl TellicoApp {
                     let id = e.borrow().id;
                     let selected = self.selected.contains(&id);
                     // the first column carries the first field's
-                    // value — whatever that field is named (этап 36)
+                    // value — whatever that field is named (
                     let first_col = self
                         .doc
                         .cur()
@@ -1563,7 +1630,7 @@ impl TellicoApp {
                                 .map(|f| f.borrow().field_type == FieldType::Rating)
                                 .unwrap_or(false);
                             if is_rating {
-                                // этап 39: half-star display — "3.5"
+
                                 // drew a PLAIN TEXT before (the i64
                                 // parse failed); now every rating
                                 // value renders as stars with
@@ -1701,7 +1768,7 @@ impl TellicoApp {
             };
             // the entry may live in ANOTHER collection of the file
             // (current_entry keeps a linked entry shown from a
-            // cross-collection click, этап 35): the file SWITCHES to
+            // cross-collection click,
             // its collection and the panel shows the entry itself —
             // never the «no longer exists» dead end
             let found = self.doc.find_entry(id);
@@ -1758,7 +1825,7 @@ impl TellicoApp {
                     // right of the title (same as in the editor)
                     ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
                     // the group's member list — resolved through the
-                    // invisible link group (этап 32)
+                    // invisible link group (
                     let ids = crate::data::links::member_ids(
                         &self.doc,
                         e.borrow().id,
@@ -1787,7 +1854,7 @@ impl TellicoApp {
                             // selection — in the details panel AND in
                             // the main list; a cross-collection member
                             // switches the file to ITS collection
-                            // (этап 35)
+                            // (
                             self.open_link_target(lid);
                         }
                     }
@@ -1800,7 +1867,7 @@ impl TellicoApp {
                     match fb.field_type {
                         FieldType::Rating => {
                             // colored half-star rating (ratingfieldwidget.cpp);
-                            // этап 39: "3.5" is 3 lit stars + a colored
+
                             // left half + a gray right half — not text
                             match parse_rating(value.as_str()) {
                                 Some(val) => {
@@ -1848,7 +1915,7 @@ impl TellicoApp {
                             // carries no display formatting
                             let raw = e.borrow().field(&fb.name);
                             let shown = if raw.is_empty() { value.clone() } else { raw };
-                            // этап 38: a value WITH emoji renders the
+
                             // emoji as COLOR glyphs from the system
                             // font (GTK/Qt style, no PNG icons); plain
                             // values keep the selectable label
@@ -1886,7 +1953,7 @@ impl TellicoApp {
                 let eb = e.borrow();
                 (eb.cdate.clone(), eb.mdate.clone())
             };
-            // этап 38: body size like the main-window buttons
+
             if let Some(c) = cdate {
                 ui.label(egui::RichText::new(tf("Создано: {}", &[&c])).color(pal().text_dim));
             }
@@ -1900,7 +1967,7 @@ impl TellicoApp {
                     // window (a dirty one asks about unsaved changes)
                     self.open_dialog(Dialog::EditEntry(id));
                 }
-                // «Выдать»/«Вернуть» удалены по запросу (этап 35) —
+                // «Выдать»/«Вернуть» удалены по запросу (
                 // только изменение записи остаётся в панели Детали
             });
         });
@@ -2101,7 +2168,7 @@ impl TellicoApp {
         self.link_field_add_id = None;
         self.link_edit_field = None;
         // the custom display names of the entry's link groups
-        // («своё имя связи», этап 36) — one slot per link field
+        // («своё имя связи»,
         self.edit_link_labels = self
             .doc
             .cur()
@@ -2122,7 +2189,7 @@ impl TellicoApp {
             Vec::new()
         } else {
             // the entry may live in ANY collection of the file —
-            // opened from a cross-collection link row (этап 35)
+            // opened from a cross-collection link row (
             let (ci, e) = match self.doc.find_entry(id) {
                 Some((ci, e)) => (ci, e),
                 None => return,
@@ -2137,7 +2204,7 @@ impl TellicoApp {
                     .map(|f| {
                         let fb = f.borrow();
                         // a Link field holds the «gN» group reference
-                        // (этап 32): the editor buffer needs the
+                        // (
                         // RESOLVED member list of the group
                         if fb.field_type == FieldType::Link {
                             let ids = crate::data::links::member_ids(
@@ -2228,14 +2295,14 @@ impl TellicoApp {
             t("Создать файл")
         };
         egui::Window::new(title)
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("create-collection"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
-                // the NAME the collection is stored by (этап 34); a
+                // the NAME the collection is stored by (
                 // fresh dialog pre-fills the type's title
                 if self.new_coll_name.is_empty() {
                     self.new_coll_name = CollectionType::Book.title().to_string();
@@ -2245,7 +2312,7 @@ impl TellicoApp {
                 ui.separator();
                 ui.label(t("Выберите тип коллекции:"));
                 ui.spacing();
-                // a fully EMPTY collection (этап 35): no fields at all,
+                // a fully EMPTY collection (
                 // not bound to any collection type
                 if ui.button(t("Пустая коллекция")).clicked() {
                     create = Some(CollectionType::Base);
@@ -2333,7 +2400,7 @@ impl TellicoApp {
         }
     }
 
-    /// «Переименовать коллекцию» (этап 35): pick a collection (a
+    /// «Переименовать коллекцию» (
     /// dropdown when the file holds more than one — with a single
     /// collection there is nothing to pick), type the new name,
     /// Отмена / Сохранить at the bottom.
@@ -2343,7 +2410,7 @@ impl TellicoApp {
         let mut do_cancel = false;
         let count = self.doc.collections.len();
         egui::Window::new(t("Переименовать коллекцию"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("rename-collection"))
@@ -2397,7 +2464,7 @@ impl TellicoApp {
         }
     }
 
-    /// «Удалить коллекцию» (этап 35): a SEPARATE WINDOW with the LIST
+    /// «Удалить коллекцию» (
     /// of the file's collections — pick one and delete; the remaining
     /// collections and their counts update right in the list.
     fn dialog_delete_collection(&mut self, ctx: &egui::Context) {
@@ -2407,7 +2474,7 @@ impl TellicoApp {
         let count = self.doc.collections.len();
         let picked = self.delete_coll_pick;
         egui::Window::new(t("Удалить коллекцию"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("delete-collection"))
@@ -2428,7 +2495,7 @@ impl TellicoApp {
                             })
                         });
                     // the given NAME only, and «связи» reads better
-                    // than «связей» (этап 36)
+                    // than «связей» (
                     let line = format!(
                         "{} ({}), связи: {}",
                         c.title,
@@ -2481,7 +2548,7 @@ impl TellicoApp {
         }
     }
 
-    /// «Список связей» (этап 35): every link group of the file with
+    /// «Список связей» (
     /// its member entries. Clicking a GROUP shows its FIRST member in
     /// the view panel; the 🔗-button right of each entry name opens
     /// the child link-graph window.
@@ -2490,7 +2557,7 @@ impl TellicoApp {
         let mut open_group: Option<i64> = None;
         let mut open_graph: Option<i64> = None;
         egui::Window::new(t("Список связей"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("link-groups"))
@@ -2515,14 +2582,14 @@ impl TellicoApp {
                     .show(ui, |ui| {
                         for g in &groups {
                             let sel = self.link_groups_sel == Some(g.id);
-                            // the group's display name (этап 36): the
+                            // the group's display name (
                             // custom label typed in the entry editor,
                             // or the link FIELD's own title when empty
                             let gname = self.group_display_name(g);
                             let line =
                                 format!("#{} · {} — {}", g.id, gname, g.members.len());
                             // the group row + the graph button at the
-                            // END of it (этап 36: the button moved
+                            // END of it (
                             // here from the per-entry rows)
                             ui.horizontal(|ui| {
                                 if ui
@@ -2542,10 +2609,10 @@ if graph_clicked {
                                 }
                             });
                             // the member entries, one per line (no
-                            // per-entry buttons anymore, этап 36); a
+                            // per-entry buttons anymore,
                             // bold «•» leads every name and the home
                             // collection shows in parentheses for
-                            // EVERY member (этап 37)
+                            // EVERY member (
                             for m in &g.members {
                                 let label = format!(
                                     "  • {}",
@@ -2590,7 +2657,7 @@ if graph_clicked {
         }
     }
 
-    /// The display name of a link group (этап 36): the custom label
+    /// The display name of a link group (
     /// typed in the entry editor, or the link field's own title.
     fn group_display_name(&self, g: &crate::data::links::LinkGroup) -> String {
         if !g.label.is_empty() {
@@ -2612,7 +2679,7 @@ if graph_clicked {
         g.field.clone()
     }
 
-    /// The child link-graph window (этап 36): the graph of ONE link
+    /// The child link-graph window (
     /// group — the anchor entry (the group's first member) in the
     /// center, the rest on a circle in the group's ORDER, spokes to
     /// the anchor plus a ring of consecutive members. The view can
@@ -2620,7 +2687,7 @@ if graph_clicked {
     /// buttons; panels with the member names sit above the canvas in
     /// the same order as in the «Список связей» window. The window
     /// freely resizes; the default size is 70% of the program window.
-    /// The child link-graph window (этап 37): the graph of ONE link
+    /// The child link-graph window (
     /// group. Every entry is a PANEL with the entry name — the anchor
     /// (the group's first member) in the center, the rest on an
     /// ellipse in the group's ORDER. CLICKING a panel switches the
@@ -2646,7 +2713,7 @@ if graph_clicked {
             }
         };
         let gname = self.group_display_name(&group);
-        // этап 39: every panel is TWO lines — the entry name, then
+
         // the collection in parentheses on its own line (a file with
         // one collection has no second line)
         let members: Vec<(i64, String, Option<String>)> = group
@@ -2664,7 +2731,7 @@ if graph_clicked {
         let mut persist_free = false;
         let mut reset_free = false;
         egui::Window::new(tf("Граф связей — {}", &[&gname]))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("link-graph"))
@@ -2687,7 +2754,7 @@ if graph_clicked {
                     });
                     return;
                 }
-                // ---- the zoom controls + the display-type combo (этап 39)
+                // ---- the zoom controls + the display-type combo (
                 ui.horizontal(|ui| {
                     ui.label(t("Масштаб:"));
                     if ui.button(t("+")).clicked() {
@@ -2702,7 +2769,7 @@ if graph_clicked {
                     }
                     ui.label(format!("{:.0}%", self.link_graph_zoom * 100.0))
                         .on_hover_text(t("колесо мыши — масштаб, перетаскивание — сдвиг"));
-                    // этап 39: the display type AFTER the zoom, in the
+
                     // SAME row with a padding gap — horizontal / vertical
                     // / free dragging of the panels
                     ui.add_space(4.0);
@@ -2712,7 +2779,7 @@ if graph_clicked {
                         2 => t("Свободно"),
                         _ => t("Горизонтально"),
                     };
-                    egui::ComboBox::from_id_salt("graph-layout")
+                    let _resp = egui::ComboBox::from_id_salt("graph-layout")
                         .selected_text(sel)
                         .show_ui(ui, |ui| {
                             let mut pick = self.link_graph_layout;
@@ -2731,6 +2798,9 @@ if graph_clicked {
                                 );
                             }
                         });
+                    _resp
+                        .response
+                        .on_hover_text(t("Тип отображения графа связей"));
                     // the free mode ONLY: the reset button restores the
                     // STANDARD arrangement — an icon of visibly aligned
                     // panels (tb-graph-grid)
@@ -2748,7 +2818,7 @@ if graph_clicked {
                     ui.allocate_exact_size(size, egui::Sense::click_and_drag());
                 let hovered = resp.hovered();
                 if hovered {
-                    // the wheel ZOOMS the graph view (этап 36): wheel
+                    // the wheel ZOOMS the graph view (
                     // up = in, down = out — a plain wheel has no
                     // other meaning on the canvas
                     let pinch = ui.input(|i| i.zoom_delta());
@@ -2774,7 +2844,7 @@ if graph_clicked {
                 let font =
                     egui::FontId::proportional((12.0 * zoom.clamp(0.7, 2.0)).max(9.0));
                 // the galleys first: line 1 = the name, line 2 = the
-                // collection in parentheses (этап 39); sizes follow
+                // collection in parentheses (
                 let mut galleys: Vec<(
                     i64,
                     egui::Vec2,
@@ -2800,7 +2870,7 @@ if graph_clicked {
                     galleys.push((*id, egui::vec2(w, h), g2, g1));
                 }
                 // ---- the panel CENTERS (screen coords) by layout:
-                // 0 = the horizontal chain (этап 38: one straight
+                // 0 = the horizontal chain (
                 // line through consecutive members), 1 = the vertical
                 // chain, 2 = FREE — the remembered per-panel positions
                 // (defaults = the horizontal chain)
@@ -2937,7 +3007,7 @@ if graph_clicked {
                         }
                     }
                 }
-                // the EDGE (этап 38): ONE straight line running
+                // the EDGE (
                 // through the consecutive members — works in every
                 // layout (the chain order is the group order)
                 let line = egui::Color32::from_rgb(61, 174, 233);
@@ -2949,7 +3019,7 @@ if graph_clicked {
                 }
                 // the member PANELS: a rounded rect, the name on the
                 // first line and the collection "(Коллекция)" on the
-                // second (этап 39); the ACTIVE record carries the
+                // second (
                 // blue outline
                 for ((id, sz, g2, g1), (_, c)) in galleys.iter().zip(&centers) {
                     let r = egui::Rect::from_center_size(*c, *sz);
@@ -2997,7 +3067,7 @@ if graph_clicked {
         if let Some(id) = open_member {
             // clicking a panel DISPLAYS that record (the details
             // panel + its collection), like a row click in «Список
-            // связей» (этап 37)
+            // связей» (
             self.open_link_target(id);
         }
         if reset_free {
@@ -3031,7 +3101,7 @@ if graph_clicked {
     fn dialog_about(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(t("О программе Tellico"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("about"))
@@ -3138,7 +3208,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_del = false;
         egui::Window::new(t("Удаление записей"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("delete-entries"))
@@ -3169,7 +3239,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_lend = false;
         egui::Window::new(t("Выдача записи"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("lend-entry"))
@@ -3207,7 +3277,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
     fn dialog_borrowers(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(t("Должники"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("borrowers"))
@@ -3272,7 +3342,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_pdf = false;
         egui::Window::new(t("Предпросмотр печати (PDF)"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("print-preview"))
@@ -3282,7 +3352,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             .show(ctx, |ui| {
                 ui.label(t("Печать коллекции в виде отчёта PDF:"));
                 ui.separator();
-                // этап 38: the grouping is a COMBO — the field picked
+
                 // here drives the preview AND the saved PDF, and the
                 // choice stays for the session
                 ui.horizontal(|ui| {
@@ -3308,7 +3378,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     } else {
                         t("Без группировки").to_string()
                     };
-                    egui::ComboBox::from_id_salt("print-group-field")
+                    let _resp = egui::ComboBox::from_id_salt("print-group-field")
                         .selected_text(selected)
                         .show_ui(ui, |ui| {
                             let mut pick = cur.clone();
@@ -3320,14 +3390,17 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 self.print_group_field = pick;
                             }
                         });
+                    _resp
+                        .response
+                        .on_hover_text(t("Группировка печатного отчёта"));
                 });
                 ui.separator();
-                // the live PREVIEW (этап 35): the very same lines the
+                // the live PREVIEW (
                 // PDF pages are built from, laid out on A4 pages.
                 // The preview is CAPPED at the remaining height minus
                 // the button row — «Сохранить как PDF» stays visible
                 // (the window used to stretch to the full content
-                // height and hide the buttons off-screen, этап 36)
+                // height and hide the buttons off-screen,
                 let report = crate::print::PrintReport::from_document(
                     &self.doc,
                     self.print_group_field.as_deref(),
@@ -3401,7 +3474,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     }
                 });
                 ui.separator();
-                // этап 37: ONE row — Отмена first, then Сохранить как
+
                 // PDF
                 ui.horizontal(|ui| {
                     if ui.button(t("Отмена")).clicked() {
@@ -3432,7 +3505,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // a STABLE id: egui keys a window by its title by default
             // — the first save renames «Новая запись» into «Изменение
             // записи» and the window would reset its position (the
-            // «jump to the center/cascade on first save» bug, этап 35)
+            // «jump to the center/cascade on first save» bug,
             .id(egui::Id::unique("entry-editor-window"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
@@ -3488,7 +3561,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             }
                         };
                         let label = field_title_ru(&fb.name, &fb.title);
-                        // этап 38: the LINK field draws its label and
+
                         // the custom-name input on ONE row — the input
                         // sits right of the label, BEFORE (above) the
                         // links list
@@ -3499,7 +3572,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             FieldType::Para => {
                                 ui.add(
                                     egui::TextEdit::multiline(&mut self.edit_buf[idx].1)
-                                        .desired_width(f32::INFINITY),
+                                        .desired_width(f32::INFINITY)
+                                        .font(egui::TextStyle::Name("field".into())),
                                 );
                             }
                             FieldType::Choice => {
@@ -3507,7 +3581,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 if allowed.is_empty() {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
-                                            .desired_width(f32::INFINITY),
+                                            .desired_width(f32::INFINITY)
+                                            .font(egui::TextStyle::Name("field".into())),
                                     );
                                 } else if fb.allows_multiple() {
                                     // multi-select choice: dropdown with
@@ -3620,7 +3695,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             FieldType::Number => {
                                 ui.add(
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
-                                            .desired_width(f32::INFINITY),
+                                            .desired_width(f32::INFINITY)
+                                            .font(egui::TextStyle::Name("field".into())),
                                     );
                                 if !self.edit_buf[idx].1.chars().all(|c| c.is_ascii_digit()) {
                                     ui.label(t("(только цифры)"));
@@ -3629,14 +3705,16 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             FieldType::Date => {
                                 ui.add(
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
-                                            .desired_width(f32::INFINITY),
+                                            .desired_width(f32::INFINITY)
+                                            .font(egui::TextStyle::Name("field".into())),
                                     );
                                 ui.label(t("(гггг-мм-дд)"));
                             }
                             FieldType::Image => {
                                 ui.add(
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
-                                            .desired_width(f32::INFINITY),
+                                            .desired_width(f32::INFINITY)
+                                            .font(egui::TextStyle::Name("field".into())),
                                     );
                                 if ui.button(t("Выбрать изображение")).clicked() {
                                     self.request_file_dialog(
@@ -3724,7 +3802,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 let mut do_down: Option<usize> = None;
                                 let mut open_id: Option<i64> = None;
                                 let mut view_id: Option<i64> = None;
-                                // «своё имя связи» (этап 38): the
+                                // «своё имя связи» (
                                 // custom-name input sits RIGHT of the
                                 // main link-field LABEL — BEFORE (above)
                                 // the links list, which takes the full
@@ -3755,7 +3833,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         .hint_text(t("Имя связи…")),
                                     );
                                 });
+                                // the list spans the FULL form width but
+                                // NEVER grows wider than the form: the
+                                // available width caps the group, so a very
+                                // long linked title truncates instead of
+                                // stretching the whole editor window
+                                let full_w = ui.available_width();
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.set_max_width(full_w);
                                     {
                                         // the height grows with the number of
                                         // links — NO inner scrollbar: every
@@ -3766,7 +3851,7 @@ ui.vertical(|ui| {
                                                 // a member from ANOTHER collection
                                                 // carries its collection name in
                                                 // parentheses after the title
-                                                // (этап 34)
+                                                // (
                                                 let title =
                                                     self.link_member_title(*id, self.doc.active);
                                                 // the row's position number in
@@ -3810,7 +3895,7 @@ ui.vertical(|ui| {
                                 });
                                 // the buttons run UNDER the links list in
                                 // ONE full-width row, like the C++
-                                // LinkFieldWidget toolbar (этап 37)
+                                // LinkFieldWidget toolbar (
                                 ui.horizontal(|ui| {
                                     // one horizontal button row, like the
                                     // C++ LinkFieldWidget toolbar
@@ -3932,7 +4017,7 @@ ui.vertical(|ui| {
                                 // the one selected in the table too
                                 if let Some(lid) = view_id {
                                     // a cross-collection member switches
-                                    // the file to its collection (этап 35)
+                                    // the file to its collection (
                                     self.open_link_target(lid);
                                 }
                                 // double-click opens the linked entry editor
@@ -3946,7 +4031,8 @@ ui.vertical(|ui| {
                             _ => {
                                 ui.add(
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
-                                            .desired_width(f32::INFINITY),
+                                            .desired_width(f32::INFINITY)
+                                            .font(egui::TextStyle::Name("field".into())),
                                     );
                             }
                         }
@@ -4021,7 +4107,7 @@ ui.vertical(|ui| {
             // link list shows the shared canonical order, and reset
             // the dirty state (the save button disables). The window
             // is NOT closed+reopened — a reopen would hand it a fresh
-            // cascade slot and make it JUMP (этап 35); only the
+            // cascade slot and make it JUMP (
             // window-manager entry is retargeted in place
             self.dialog_z.retain(|d| !matches!(d, Dialog::EditEntry(_)));
             self.dialog_z.push(Dialog::EditEntry(new_id));
@@ -4086,7 +4172,7 @@ ui.vertical(|ui| {
         let pos = self.dialog_pos();
         self.fields_dlg_pos = Some(pos);
         let window = egui::Window::new(t("Поля коллекции"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("fields-dialog"))
@@ -4470,13 +4556,15 @@ ui.vertical(|ui| {
             self.open_dialog(Dialog::AddField);
         }
         if do_defaults {
-            // restore this collection type's default fields
+            // restore this collection type's default fields — a
+            // PREVIEW: the change is not saved as the new field set
+            // (no dirty flag); «Отмена» / closing without saving puts
+            // the previous fields back from the copy taken at open
             let ct = self.doc.cur().coll_type;
             let mut fresh = crate::data::collection::Collection::new(ct);
             crate::collections::add_default_fields(&mut fresh);
             self.doc.cur_mut().fields = fresh.fields;
             self.field_sel = None;
-            self.doc.dirty = true;
             self.status = t("Поля восстановлены к значениям по умолчанию.").into();
         }
         if do_apply || do_ok {
@@ -4534,7 +4622,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             None => self.dialog_pos(),
         };
         let _win = egui::Window::new(t("Добавить поле"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("add-field"))
@@ -4585,7 +4673,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                             }
                         });
                     ftype = types[sel].1;
-                    // этап 37: picking the LINK type PREFILLS the
+
                     // field name («Связи») — the standard text, the
                     // user can still type anything over it
                     if ftype == 100 && name.is_empty() {
@@ -4845,7 +4933,7 @@ fn parse_rating(v: &str) -> Option<f32> {
     }
 }
 
-/// A READ-ONLY half-star rating display (этап 39): 3.5 draws three
+/// A READ-ONLY half-star rating display (
 /// lit stars, the fourth with a colored LEFT half and a gray right
 /// half, the fifth empty (gray). Used in the entries table and the
 /// «Детали» panel; the interactive editor keeps its own picker.
@@ -4989,7 +5077,7 @@ fn field_title_ru(name: &str, fallback: &str) -> String {
 mod tests {
     use super::*;
 
-    /// ЭТАП 39: the half-star rating parser — the stored "3.5" must
+    ///
     /// become 3.5 (the old i64 parse produced 0 and the table showed
     /// plain text instead of stars).
     #[test]

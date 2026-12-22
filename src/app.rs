@@ -48,13 +48,13 @@ pub enum Dialog {
     Merge,
     /// settings (API keys, options)
     Settings,
-    /// create a collection INSIDE the current file (этап 34)
+    /// create a collection INSIDE the current file (
     AddCollection,
-    /// remove a collection from the file (этап 35: from a LIST)
+    /// remove a collection from the file (
     DeleteCollection,
-    /// rename an existing collection (этап 35)
+    /// rename an existing collection (
     RenameCollection,
-    /// the link-groups list window (этап 35)
+    /// the link-groups list window (
     LinkGroups,
 }
 
@@ -90,6 +90,11 @@ pub struct TellicoApp {
     /// snapshot of the collection fields taken when Поля коллекции
     /// opened (for the unsaved-changes check)
     pub fields_snapshot: Vec<String>,
+    /// restorable copy of the collection fields taken when Поля
+    /// коллекции opened — «Отмена» / closing without saving puts the
+    /// previous fields back (the dialog edits the live list, and
+    /// «По умолчанию» overwrites it)
+    pub fields_backup: Vec<std::rc::Rc<std::cell::RefCell<crate::data::field::Field>>>,
     /// snapshot of the edited entry's buffers taken when the editor
     /// opened (for the unsaved-changes check)
     pub edit_snapshot: Vec<(String, String)>,
@@ -179,27 +184,27 @@ pub struct TellicoApp {
     /// whether the "add link" entry picker is open
     pub link_pick_open: bool,
     /// live search query of the "Добавить связь" entry picker
-    /// the typed NAME of a collection being created (этап 34)
+    /// the typed NAME of a collection being created (
     pub new_coll_name: String,
-    /// the collection picked in the rename dialog (этап 35)
+    /// the collection picked in the rename dialog (
     pub rename_coll_pick: usize,
-    /// the typed new name of the collection being renamed (этап 35)
+    /// the typed new name of the collection being renamed (
     pub rename_coll_name: String,
-    /// the collection picked in the delete-collection list (этап 35)
+    /// the collection picked in the delete-collection list (
     pub delete_coll_pick: Option<usize>,
-    /// the link group selected in the «Список связей» window (этап 35)
+    /// the link group selected in the «Список связей» window (
     pub link_groups_sel: Option<i64>,
-    /// the link-GROUP whose graph child window is open (этап 36 —
+    /// the link-GROUP whose graph child window is open (
     /// the graph belongs to the group, not a single entry)
     pub link_graph_group: Option<i64>,
-    /// the link-graph zoom factor (этап 36)
+    /// the link-graph zoom factor (
     pub link_graph_zoom: f32,
-    /// the link-graph pan offset (этап 36)
+    /// the link-graph pan offset (
     pub link_graph_pan: egui::Vec2,
-    /// the link-graph layout type (этап 39): 0 = horizontal chain,
+    /// the link-graph layout type (
     /// 1 = vertical chain, 2 = free dragging of the panels
     pub link_graph_layout: u8,
-    /// freely dragged panel positions of the free mode (этап 39):
+    /// freely dragged panel positions of the free mode (
     /// (group id, member entry id) -> panel center in view units
     pub link_graph_free: std::collections::HashMap<(i64, i64), egui::Pos2>,
     /// groups whose SAVED free positions were parsed from the config
@@ -209,14 +214,14 @@ pub struct TellicoApp {
     /// pointer position)
     pub link_graph_drag: Option<(i64, egui::Pos2)>,
     /// per-LINK-FIELD custom display names typed in the entry editor
-    /// («своё имя связи», этап 36): (field name, typed label)
+    /// («своё имя связи»,
     pub edit_link_labels: Vec<(String, String)>,
-    /// the chart report was built by «Построить диаграмму» (этап 35)
+    /// the chart report was built by «Построить диаграмму» (
     pub report_rendered: bool,
-    /// the image format of the saved chart (этап 36)
+    /// the image format of the saved chart (
     pub report_img_format: String,
     pub link_pick_query: String,
-    /// the collection whose entries the link picker lists (этап 34;
+    /// the collection whose entries the link picker lists (
     /// None = the active collection)
     pub link_pick_coll: Option<usize>,
     /// id chosen in the link picker, applied to the open Link editor
@@ -231,11 +236,11 @@ pub struct TellicoApp {
     pub new_field_name: Option<(String, String, i64, String, String, String)>,
     /// view mode: false = table, true = icon grid (entryiconview)
     pub view_icons: bool,
-    /// The chosen print GROUPING field (этап 38): None = no
+    /// The chosen print GROUPING field (
     /// grouping. The print dialog combo sets it; the preview and the
     /// saved PDF both use it, and the choice stays for the session.
     pub print_group_field: Option<String>,
-    /// The record the entries table should SCROLL to (этап 38) —
+    /// The record the entries table should SCROLL to (
     /// set by a link click; consumed by draw_entries.
     pub scroll_to_entry: Option<crate::data::entry::EntryId>,
     /// sort column and direction
@@ -281,6 +286,7 @@ impl TellicoApp {
             dialog_z: Vec::new(),
             warn_close: None,
             fields_snapshot: Vec::new(),
+            fields_backup: Vec::new(),
             edit_snapshot: Vec::new(),
             warn_new_after: false,
             warn_open_after: None,
@@ -364,7 +370,7 @@ impl TellicoApp {
     }
 
     /// Snapshot the entry's link values before editing (kept for the
-    /// LinkSync API; этап 32: the group registry IS the pre-edit
+    /// LinkSync API;
     /// state — apply no longer reads the snapshot).
     pub fn snapshot_links(&mut self, id: EntryId) {
         self.last_link_snapshot.clear();
@@ -417,6 +423,17 @@ impl TellicoApp {
     /// Open the Поля коллекции dialog prefilled (screenshot/test helper).
     pub fn open_fields_dialog(&mut self) {
         self.take_fields_snapshot();
+        // a RESTORABLE copy of the whole field list: «Отмена» /
+        // closing without saving must put every previous field back
+        // («По умолчанию» overwrites the live list — without this copy
+        // the old fields were lost for good)
+        self.fields_backup = self
+            .doc
+            .cur()
+            .fields
+            .iter()
+            .map(|f| std::rc::Rc::new(std::cell::RefCell::new(f.borrow().clone())))
+            .collect();
         self.field_editor = self
             .doc
             .cur()
@@ -457,7 +474,7 @@ impl TellicoApp {
 
     /// Snapshot for undo — the WHOLE file data (every collection,
     /// the link groups, the counters, the active index), because a
-    /// link group may span collections (этап 34).
+    /// link group may span collections (
     pub(crate) fn push_undo(&mut self, label: &str) {
         let snap = self.snapshot_doc();
         self.undo.push(UndoItem {
@@ -566,7 +583,7 @@ impl TellicoApp {
 
     /// «Создать файл»: a brand-new DOCUMENT with one named collection
     /// of the chosen type (the collections are stored by the name
-    /// given at creation, этап 34).
+    /// given at creation,
     pub fn new_file(&mut self, t: CollectionType, name: &str) {
         self.doc = Document::new_named(t, name);
         self.selected.clear();
@@ -578,7 +595,7 @@ impl TellicoApp {
         self.status = crate::i18n::tf("Создан файл с коллекцией «{}».", &[&name]);
     }
 
-    /// «Создать файл» with a completely EMPTY collection (этап 35):
+    /// «Создать файл» with a completely EMPTY collection (
     /// no fields at all, not bound to any collection type — the user
     /// builds the fields through «Поля коллекции».
     pub fn new_file_empty(&mut self, name: &str) {
@@ -659,7 +676,7 @@ impl TellicoApp {
         );
     }
 
-    /// Open a linked entry for VIEWING (a click on a link row, этап
+    /// Open a linked entry for VIEWING (a click on a link row;
     /// 35): when the entry lives in ANOTHER collection the file
     /// SWITCHES to it first, then the entry shows in the details
     /// panel and is selected in the table — the entry always exists
@@ -676,13 +693,13 @@ impl TellicoApp {
         self.current_entry = Some(id);
         self.selected.clear();
         self.selected.insert(id);
-        // the entries table scrolls to that record too (этап 38) —
+        // the entries table scrolls to that record too (
         // centered when possible, clamped at the list end
         self.scroll_to_entry = Some(id);
     }
 
     /// Switch the shown collection (the dropdown next to the view
-    /// buttons, этап 34). The editor/picker of the old collection
+    /// buttons,
     /// close; the selection, the details pane and the group-by
     /// field reset to the new collection's.
     pub fn switch_collection(&mut self, idx: usize) {
@@ -734,6 +751,45 @@ impl TellicoApp {
         }
     }
 
+    /// Several files picked in the Open dialog at once: every file is
+    /// loaded and its collection(s) are ADDED to the program as their
+    /// own collections — each keeps its own name from the file; the
+    /// file's own filename/mtime state stays with the CURRENT file.
+    /// Nothing is overwritten: the current document just gains
+    /// collections (an empty untouched document keeps them all).
+    pub fn import_as_collections(&mut self, paths: &[std::path::PathBuf]) {
+        let mut added = 0usize;
+        let mut errors = Vec::new();
+        for p in paths {
+            match Document::load(p) {
+                Ok(doc) => {
+                    let n = doc.collections.len();
+                    for c in doc.collections {
+                        self.doc.add_collection(c);
+                        added += 1;
+                    }
+                    self.recent_files.insert(0, p.clone());
+                    let _ = n;
+                }
+                Err(e) => errors.push(format!("{}: {}", p.display(), e)),
+            }
+        }
+        self.recent_files.truncate(6);
+        self.doc.dirty = true;
+        self.pick_default_group_field();
+        self.selected.clear();
+        self.current_entry = None;
+        if added > 0 {
+            self.status = crate::i18n::tf(
+                "Импортировано коллекций: {}.",
+                &[&format!("{}", added)],
+            );
+        }
+        if !errors.is_empty() {
+            self.status = crate::i18n::tf("Не удалось открыть: {}", &[&errors.join("; ")]);
+        }
+    }
+
     /// Save to the current file, or ask for a path via a native dialog.
     /// The dialog runs on a background thread (the old synchronous
     /// rfd call froze the whole program).
@@ -753,7 +809,7 @@ impl TellicoApp {
                 // the document was IMPORTED from a legacy Tellico
                 // file (.tc/.xml): a plain Save converts it into the
                 // new .tp format — a SIBLING file; the original stays
-                // untouched (этап 34)
+                // untouched (
                 let mut tp = p.clone();
                 tp.set_extension("tp");
                 self.save_to_path(&tp);
@@ -770,7 +826,7 @@ impl TellicoApp {
 
     /// Write the collection to `path` and update the recent list.
     pub fn save_to_path(&mut self, p: &std::path::Path) {
-        // этап 35: the first save appends the .tp extension of the
+
         // Tellico+ format when the user did not type any extension
         let owned;
         let p = if p.extension().is_none() {
@@ -821,20 +877,32 @@ impl TellicoApp {
         };
         if let Some(picked) = outcome {
             self.file_dialog = None;
-            if let Some(p) = picked {
-                self.apply_file_pick(&request, &p);
+            if let Some(paths) = picked {
+                self.apply_file_picks(&request, &paths);
             }
         }
     }
 
-    fn apply_file_pick(
+    fn apply_file_picks(
         &mut self,
         request: &crate::filedlg::FileDialogRequest,
-        p: &std::path::Path,
+        paths: &[std::path::PathBuf],
     ) {
         use crate::filedlg::FileDialogRequest as R;
+        // every non-Open dialog works with ONE path — the first of
+        // the (single-element) list
+        let Some(p) = paths.first() else { return };
         match request {
-            R::OpenCollection => self.open_file(p),
+            // several files picked at once: each becomes its own
+            // collection with its own name in the program; a single
+            // pick keeps the plain open (the document is replaced)
+            R::OpenCollection => {
+                if paths.len() > 1 {
+                    self.import_as_collections(paths);
+                } else {
+                    self.open_file(p);
+                }
+            }
             R::SaveCollectionAs { .. } => self.save_to_path(p),
             R::ExportCollection { format } => {
                 // the file name typed in the dialog decides: with NO
@@ -850,7 +918,7 @@ impl TellicoApp {
                 self.close_dialog_now(&Dialog::Import);
             }
             R::SaveChart { format } => {
-                // этап 36: save the CURRENTLY built chart as an
+
                 // image; the extension appends automatically
                 let path = crate::filedlg::with_default_extension(p, format);
                 match crate::charts::render_chart_image(
@@ -876,7 +944,7 @@ impl TellicoApp {
                 }
             }
             R::SavePdf => {
-                // этап 35: the .pdf extension appends automatically
+
                 // when the user did not type one
                 let p = &crate::filedlg::with_default_extension(p, "PDF");
                 match crate::print::export_pdf(
@@ -943,7 +1011,7 @@ impl TellicoApp {
         self.doc.cur_mut().add_entry(e);
         // add back-references on the entries the new entry links to
         self.sync_links_(id, Some(link_pairs));
-        // the typed custom link names join the new groups (этап 36)
+        // the typed custom link names join the new groups (
         self.apply_link_labels(id);
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.cur_mut(), id);
@@ -981,7 +1049,7 @@ impl TellicoApp {
         // keep entry links symmetric (LinkSync, C++ 69ccad2)
         self.sync_links(id);
         // the custom display names of the link groups («своё имя
-        // связи», этап 36) — applied after the groups exist
+        // связи»,
         self.apply_link_labels(id);
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.cur_mut(), id);
@@ -989,7 +1057,7 @@ impl TellicoApp {
     }
 
     /// Store the typed custom display names of the entry's link
-    /// groups (этап 36). Called after sync_links so the groups exist.
+    /// groups (
     fn apply_link_labels(&mut self, id: EntryId) {
         let labels = self.edit_link_labels.clone();
         for (field, label) in &labels {
@@ -1061,7 +1129,7 @@ impl TellicoApp {
         let n = self.selected.len();
         let ids: Vec<EntryId> = self.selected.iter().copied().collect();
         for id in ids {
-            // the entry leaves its invisible link groups (этап 32):
+            // the entry leaves its invisible link groups (
             // the groups keep the remaining members and they load
             // the updated list; fewer than two — the group zeroes
             crate::data::links::entry_removed(&mut self.doc, id);
@@ -1319,7 +1387,7 @@ impl TellicoApp {
     /// "#id «title»" — how a record is named in the status bar.
     pub fn entry_label(&self, id: EntryId) -> String {
         // the entry may live in ANY collection of the file (a
-        // cross-collection link member, этап 34)
+        // cross-collection link member,
         self.doc
             .find_entry(id)
             .map(|(_, e)| format!("#{} «{}»", id, e.borrow().field("title")))
@@ -1328,7 +1396,7 @@ impl TellicoApp {
 
     /// The link-list marker of a member: the plain title inside its
     /// own collection, «Имя (Коллекция)» when the member comes from
-    /// ANOTHER collection and the file holds more than one (этап 34).
+    /// ANOTHER collection and the file holds more than one (
     pub fn link_member_title(&self, id: EntryId, viewer_coll: usize) -> String {
         match self.doc.find_entry(id) {
             None => crate::i18n::tf("(запись {} не найдена)", &[&id]),
@@ -1344,7 +1412,7 @@ impl TellicoApp {
     }
 
     /// The member's plain name plus its home collection SEPARATELY
-    /// (этап 39) — the graph panel draws the collection in
+    /// (
     /// parentheses on its own second line.
     pub fn link_member_name_coll(&self, id: EntryId) -> (String, Option<String>) {
         match self.doc.find_entry(id) {
@@ -1362,7 +1430,7 @@ impl TellicoApp {
 
     /// Parse the SAVED free positions of a group from the config
     /// ("graph_free:{gid}" = "eid:x,y;…") into the state map — once
-    /// per dialog open (этап 39).
+    /// per dialog open (
     pub fn link_graph_load_free(&mut self, gid: i64, members: &[i64]) {
         if self.link_graph_cfg_loaded.contains(&gid) {
             return;
@@ -1383,7 +1451,7 @@ impl TellicoApp {
     }
 
     /// Store the group's free panel positions into the config (the
-    /// arrangement survives a restart, этап 39).
+    /// arrangement survives a restart,
     pub fn link_graph_save_free(&self, gid: i64, members: &[i64]) {
         let s = members
             .iter()
@@ -1399,7 +1467,7 @@ impl TellicoApp {
 
     /// The member title with the collection name in parentheses for
     /// EVERY member — the «Список связей» window shows the home
-    /// collection of all its rows (этап 37).
+    /// collection of all its rows (
     pub fn link_member_title_braced(&self, id: EntryId) -> String {
         match self.doc.find_entry(id) {
             None => crate::i18n::tf("(запись {} не найдена)", &[&id]),

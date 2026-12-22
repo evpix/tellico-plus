@@ -18,8 +18,8 @@ use crate::data::loan::{Borrower, Loan};
 pub(crate) fn collect_attrs(e: &BytesStart) -> HashMap<String, String> {
     let mut m = HashMap::new();
     for a in e.attributes().flatten() {
-        let k = String::from_utf8_lossy(a.key.as_ref()).to_string();
-        let v = String::from_utf8_lossy(&a.value).to_string();
+        let k = a.key.to_string();
+        let v = a.value.to_string();
         m.insert(k, v);
     }
     m
@@ -38,8 +38,8 @@ fn maybe_int(s: &str) -> i64 {
 pub(crate) struct State {
     pub(crate) coll: Option<Collection>,
     pub(crate) images: ImageStore,
-    /// the invisible link groups (этап 32) live at the FILE level
-    /// (этап 34: a group may span collections)
+    /// the invisible link groups (
+    /// (
     pub(crate) link_groups: Vec<crate::data::links::LinkGroup>,
     pub(crate) next_link_group_id: i64,
     stack: Vec<String>,
@@ -55,7 +55,7 @@ pub(crate) struct State {
     entry_field_name: String,
     /// id attribute of a link field element (authoritative, C++ 69ccad2)
     link_attr_id: String,
-    /// the invisible link group being read (этап 32): (id, field)
+    /// the invisible link group being read (
     cur_group: Option<(i64, String, String)>,
     date_year: String,
     date_month: String,
@@ -194,7 +194,7 @@ impl State {
             "image" => {
                 self.img_attrs = Some(attrs.clone());
             }
-            // an invisible link group (этап 32): the member list of a
+            // an invisible link group (
             // link list, stored separately from the entries
             "group" => {
                 if self.cur_entry.is_none() {
@@ -204,7 +204,7 @@ impl State {
                         .unwrap_or(0);
                     let field = attrs.get("field").cloned().unwrap_or_default();
                     if gid > 0 && !field.is_empty() {
-                        // an optional custom display name (этап 36)
+                        // an optional custom display name (
                         let label = attrs.get("label").cloned().unwrap_or_default();
                         self.cur_group = Some((gid, field, label));
                     }
@@ -230,7 +230,7 @@ impl State {
         self.stack.pop();
         match name {
             // the invisible link group's member list: space-separated
-            // entry ids (этап 32)
+            // entry ids (
             "group" => {
                 if let Some((gid, field, label)) = self.cur_group.take() {
                     let members: Vec<i64> = self
@@ -445,30 +445,27 @@ pub fn read_document(
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 let attrs = collect_attrs(&e);
                 st.start(&name, &attrs);
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 st.end(&name);
             }
             Ok(Event::Empty(e)) => {
                 // self-closing element: start + end with no text
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 let attrs = collect_attrs(&e);
                 st.start(&name, &attrs);
                 st.end(&name);
             }
             Ok(Event::Text(e)) => {
-                let t = e
-                    .xml_content()
-                    .map(|s| s.into_owned())
-                    .unwrap_or_default();
+                let t = e.as_ref().to_string();
                 st.text(&t);
             }
             Ok(Event::CData(e)) => {
-                let t = String::from_utf8_lossy(&e).to_string();
+                let t = e.as_ref().to_string();
                 st.text(&t);
             }
             Ok(Event::Eof) => break,
@@ -485,7 +482,7 @@ pub fn read_document(
         Some(c) => c,
         None => return Err("no <collection> element found".to_string()),
     };
-    // a file from before этап 32 holds bare id lists in the entries
+    // a file from before
     // (записи ссылались друг на друга) — convert them into invisible
     // link groups; a file saved with <linkGroups> is already there
     let mut doc = crate::data::document::Document {

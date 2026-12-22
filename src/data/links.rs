@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Невидимые группы связей (этап 32). Список связей живёт не в
+//! Невидимые группы связей (
 //! записях, а в ОТДЕЛЬНОЙ группе — [`LinkGroup`] — существующей
 //! независимо от записей, пока в ней хотя бы два участника. Запись
 //! — участник группы хранит в поле связей ТОЛЬКО ссылку на группу
@@ -10,7 +10,7 @@
 //! отредактировав запись, уже входящую в неё. Группа обнуляется,
 //! когда в ней остаётся меньше двух записей.
 //!
-//! Этап 34: группы живут на уровне ФАЙЛА (Document), и список
+//!
 //! участников может ОБЪЕДИНЯТЬ ЗАПИСИ РАЗНЫХ КОЛЛЕКЦИЙ — id записей
 //! уникальны во всём файле. Запись из чужой коллекции, получившая
 //! ссылку на группу, получает и само поле связей в свою коллекцию
@@ -30,7 +30,7 @@ pub struct LinkGroup {
     pub field: String,
     pub members: Vec<EntryId>,
     /// a CUSTOM display name of the link typed in the entry editor
-    /// (этап 36); empty = show the field's own title
+    /// (
     pub label: String,
 }
 
@@ -49,7 +49,7 @@ fn group_ref(v: &str) -> Option<i64> {
 }
 
 /// The raw stored value of entry `id`'s link field. The entry may
-/// live in ANY collection of the file (этап 34).
+/// live in ANY collection of the file (
 fn raw_of(doc: &Document, id: EntryId, field: &str) -> String {
     doc.find_entry(id)
         .map(|(_, e)| e.borrow().field(field))
@@ -78,9 +78,9 @@ fn parse_ids(raw: &str) -> Vec<i64> {
     )
 }
 
-/// Этап 32 API: the DISPLAYED link list of an entry — the member
+///
 /// list of its invisible group. A bare-id legacy value (a file from
-/// before этап 32, not yet normalized) resolves to itself.
+/// before
 pub fn member_ids(doc: &Document, id: EntryId, field: &str) -> Vec<EntryId> {
     let raw = raw_of(doc, id, field);
     if raw.is_empty() {
@@ -99,7 +99,7 @@ pub fn member_ids(doc: &Document, id: EntryId, field: &str) -> Vec<EntryId> {
 
 /// The EXPORT value of a link field: the group's member ids joined
 /// «; » — never the internal «gN» reference (CSV/HTML/text keep
-/// the pre-этап-32 format).
+/// the pre-rewrite format).
 pub fn export_value(doc: &Document, id: EntryId, field: &str) -> String {
     member_ids(doc, id, field)
         .iter()
@@ -117,7 +117,7 @@ fn group_holding<'a>(doc: &'a Document, id: EntryId, field: &str) -> Option<&'a 
 }
 
 /// Make sure the entry's collection HAS the link field `field` — a
-/// cross-collection member (этап 34) needs the field for its own
+/// cross-collection member (
 /// back-list display. The definition is copied from a same-named
 /// field of another collection (the group's home), so the title and
 /// the flags stay consistent across the file.
@@ -180,7 +180,7 @@ fn new_group(doc: &mut Document, field: &str, members: Vec<EntryId>) -> i64 {
 }
 
 /// The custom display name of the link group the entry belongs to
-/// through `field` (этап 36).
+/// through `field` (
 pub fn group_label(doc: &Document, id: EntryId, field: &str) -> String {
     doc.link_groups
         .iter()
@@ -191,7 +191,7 @@ pub fn group_label(doc: &Document, id: EntryId, field: &str) -> String {
 
 /// Set the custom display name of the entry's link group through
 /// `field`; an empty string clears it back to the field's own title
-/// (этап 36).
+/// (
 pub fn set_group_label(doc: &mut Document, id: EntryId, field: &str, label: &str) {
     if let Some(g) = doc
         .link_groups
@@ -215,7 +215,7 @@ fn dissolve_group(doc: &mut Document, gid: i64, field: &str) {
     }
 }
 
-/// Convert legacy bare-id link lists (files saved before этап 32 —
+/// Convert legacy bare-id link lists (files saved before
 /// записи ссылались друг на друга) into invisible groups. The
 /// entries then hold only «gN» references. Idempotent: a file saved
 /// with groups holds references already. `skip` — the entry being
@@ -247,7 +247,7 @@ fn normalize_skipping(doc: &mut Document, skip: Option<EntryId>) {
             if holders.is_empty() {
                 continue;
             }
-            // union-find: x lists y → one group (the pre-этап-32 model
+            // union-find: x lists y → one group (the pre-rewrite model
             // stored one identical roster on every member)
             let mut comps: Vec<Vec<(EntryId, Vec<i64>)>> = Vec::new();
             let mut used = vec![false; holders.len()];
@@ -315,7 +315,7 @@ fn normalize_skipping(doc: &mut Document, skip: Option<EntryId>) {
 }
 
 /// Apply the link edit of entry `id` — the INVISIBLE-GROUP model
-/// (этап 32). `old` (the pre-edit snapshot) is unused: the group
+/// (
 /// registry IS the previous state; the parameter stays for the
 /// callers' API.
 ///
@@ -330,7 +330,7 @@ fn normalize_skipping(doc: &mut Document, skip: Option<EntryId>) {
 /// the old group keeps the rest or dissolves. Fewer than two
 /// members left — the whole group zeroes (no member keeps a list).
 ///
-/// Этап 34: the buffer may carry entries of OTHER collections —
+///
 /// the group joins them the same way, and their collections get
 /// the link field for the back-list display.
 pub fn apply(
@@ -479,7 +479,7 @@ pub fn entry_removed(doc: &mut Document, id: EntryId) {
     }
 }
 
-/// Этап 34: a whole COLLECTION is being deleted from the file. All
+///
 /// link entries BETWEEN the removed and the remaining collections
 /// vanish: every group loses every member of the removed collection,
 /// the groups that drop below two members zero out (the remaining
@@ -861,7 +861,7 @@ mod tests {
         assert_eq!(ids_of(&doc, b, &lf), vec![b, a]);
     }
 
-    /// Этап 33: a member that deletes its OWN ✓ row and saves leaves
+    ///
     /// the group COMPLETELY — the raw editor buffer must not linger
     /// in its field.
     #[test]
@@ -891,7 +891,7 @@ mod tests {
         assert!(ids_of(&doc, a, &lf).is_empty(), "A displays no links");
     }
 
-    /// Этап 33: after the leave, re-saving the entry keeps it OUT.
+    ///
     #[test]
     fn leaver_stays_out_on_its_own_resave() {
         let mut doc = book_collection();
@@ -919,7 +919,7 @@ mod tests {
         }
     }
 
-    /// Этап 34: a link to an entry of ANOTHER collection joins the
+    ///
     /// same group; the foreign entry's collection receives the link
     /// FIELD automatically, so its own list displays too.
     #[test]
@@ -947,7 +947,7 @@ mod tests {
         );
     }
 
-    /// Этап 34: deleting a collection removes ALL link entries
+    ///
     /// between it and the remaining ones — the surviving group keeps
     /// only its own members.
     #[test]
@@ -973,7 +973,7 @@ mod tests {
         assert_eq!(ids_of(&doc, b, &lf), vec![b, a]);
     }
 
-    /// Этап 34: when the cross-collection members were the bulk of a
+    ///
     /// group, removing the collection ZEROES the group — the
     /// remaining entry loses the reference and displays nothing.
     #[test]
@@ -994,7 +994,7 @@ mod tests {
         assert!(!has_key(&doc, a, &lf), "A displays no links");
         assert!(ids_of(&doc, a, &lf).is_empty());
     }
-    /// ЭТАП 34 repro: the app-level flow of the crossview demo —
+    ///
     /// delete the comics collection AFTER a cross-collection group
     /// formed; the books' own pair keeps its group.
     #[test]

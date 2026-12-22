@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Breeze visual style for Tellico+ — matches the KDE Tellico
 //! screenshots: panel colors, accent, selection highlight.
-//! ЭТАП 39: TWO palettes — Breeze Dark (the default) and Breeze
+//!
 //! Light; the Settings dialog switches between them live.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +85,27 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 /// Apply the Breeze Dark visuals to an egui context.
+
+/// The three text sizes from the Settings dialog (textsize.rs):
+/// Button — the button text; Body/Small/Heading/Monospace — the panels
+/// and windows; the Name("field") style — the entry fields.
+fn apply_text_sizes(style: &mut egui::Style) {
+    let btn = crate::textsize::button();
+    let pnl = crate::textsize::panel();
+    let fld = crate::textsize::field();
+    let ts = &mut style.text_styles;
+    for (k, size) in [
+        (egui::TextStyle::Button, btn),
+        (egui::TextStyle::Body, pnl),
+        (egui::TextStyle::Small, pnl - 2.0),
+        (egui::TextStyle::Heading, pnl + 4.0),
+        (egui::TextStyle::Monospace, pnl),
+        (egui::TextStyle::Name("field".into()), fld),
+    ] {
+        ts.insert(k, egui::FontId::proportional(size));
+    }
+}
+
 fn apply_dark(ctx: &egui::Context) {
     // egui 0.38: styles are per-theme; the app is always Breeze Dark
     ctx.set_theme(egui::ThemePreference::Dark);
@@ -118,7 +139,7 @@ fn apply_dark(ctx: &egui::Context) {
         stroke: egui::Stroke::new(1.0, egui::Color32::WHITE),
     };
     v.hyperlink_color = DARK.accent;
-    // этап 37: a UNIFORM 4px padding around every interface element
+
     // — above, below, left and right — so the main window looks
     // evenly spaced
     style.spacing.item_spacing = egui::vec2(4.0, 4.0);
@@ -130,10 +151,11 @@ fn apply_dark(ctx: &egui::Context) {
     // hover/active Breeze blue
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, DARK.accent);
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0, DARK.accent);
+    apply_text_sizes(&mut style);
     ctx.set_style_of(egui::Theme::Dark, style);
 }
 
-/// Apply the Breeze Light visuals to an egui context (этап 39).
+/// Apply the Breeze Light visuals to an egui context (
 fn apply_light(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Light);
     let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
@@ -171,6 +193,7 @@ fn apply_light(ctx: &egui::Context) {
     v.menu_corner_radius = egui::CornerRadius::same(6);
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, LIGHT.accent);
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0, LIGHT.accent);
+    apply_text_sizes(&mut style);
     ctx.set_style_of(egui::Theme::Light, style);
 }
 

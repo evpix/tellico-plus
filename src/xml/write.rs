@@ -31,11 +31,17 @@ fn attr(s: &str) -> String {
 pub fn write_document(doc: &crate::data::document::Document) -> Result<String, String> {
     // a legacy `.tc`/`.xml` export carries the ACTIVE collection
     // only — the original Tellico format has no notion of several
-    // collections in one file (этап 34)
+    // collections in one file (
     let coll = doc.cur();
     let mut w = String::new();
     let _ = writeln!(w, r#"<?xml version="1.0" encoding="UTF-8"?>"#);
-    let _ = writeln!(w, r#"<!DOCTYPE tellico PUBLIC '{}' {}'>"#, DOCTYPE, DOCTYPE_URL);
+    // both the public AND the system identifier are quoted — the
+    // unquoted system URL broke the stricter quick-xml 0.43 parser
+    let _ = writeln!(
+        w,
+        r#"<!DOCTYPE tellico PUBLIC '{}' '{}'>"#,
+        DOCTYPE, DOCTYPE_URL
+    );
     let _ = writeln!(
         w,
         r#"<tellico xmlns="http://periapsis.org/tellico/" syntaxVersion="{}">"#,
@@ -102,7 +108,7 @@ pub(crate) fn write_collection_body(
     }
     write_fields(w, coll);
 
-    // the invisible link groups (этап 32): the single source of
+    // the invisible link groups (
     // truth of every link list, stored separately from the entries;
     // a member entry holds only the «gN» reference in its field.
     // In a legacy single-collection export the groups are filtered
@@ -246,7 +252,7 @@ pub(crate) fn write_filters(w: &mut String, coll: &Collection) {
     let _ = writeln!(w, " </filters>");
 }
 
-/// The document-level `<images>` block (the .tp format, этап 34).
+/// The document-level `<images>` block (the.tp format,
 pub(crate) fn write_images(w: &mut String, images: &crate::data::image::ImageStore) {
     if images.is_empty() {
         return;
@@ -300,7 +306,7 @@ fn write_entry(w: &mut String, e: &Entry, coll: &Collection) {
                 if value.is_empty() {
                     continue;
                 }
-                // a member of an invisible link group (этап 32)
+                // a member of an invisible link group (
                 // stores the «gN» group reference — export it as is;
                 // the group's member list lives in <linkGroups>
                 if let Some(gid) = value.strip_prefix('g') {
@@ -446,7 +452,7 @@ mod tests {
         assert_eq!(e.field("related"), "2");
     }
 
-    /// Этап 32: the invisible link groups are saved as a separate
+    ///
     /// <linkGroups> element and the member entries hold only the
     /// «gN» references — the round-trip restores the identical group.
     #[test]

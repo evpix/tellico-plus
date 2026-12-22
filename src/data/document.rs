@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Document — port of src/document.h/cpp. A `.tp` file of Tellico+
-//! holds SEVERAL named collections (этап 34): the user switches
+//! holds SEVERAL named collections (
 //! between them in the UI, and entry links may CROSS collections
 //! through the document-level link groups.
 
@@ -31,9 +31,9 @@ pub struct Document {
     pub collections: Vec<Collection>,
     /// index into `collections` of the collection shown in the UI
     pub active: usize,
-    /// Invisible link groups (этап 32), the single source of truth of
+    /// Invisible link groups (
     /// every link list. They live at the FILE level because a group
-    /// may join entries of DIFFERENT collections (этап 34).
+    /// may join entries of DIFFERENT collections (
     pub link_groups: Vec<LinkGroup>,
     /// next link-group id
     pub next_link_group_id: i64,
@@ -194,7 +194,7 @@ impl Document {
     }
 
     /// Replace the ACTIVE collection with a freshly built (imported)
-    /// one: the old entries leave every link group first (этап 34 —
+    /// one: the old entries leave every link group first (
     /// groups live at the file level), then the new collection is
     /// renumbered into the global id space and swapped in.
     pub fn replace_active_collection(&mut self, coll: Collection) {
@@ -342,7 +342,7 @@ impl Document {
 mod tests {
     use super::*;
 
-    /// Этап 34: a legacy `.tc` (a zip archive of the Tellico XML)
+    ///
     /// loads with the `imported` flag; a save converts it into the
     /// new `.tp` format — a SIBLING file, the original untouched.
     #[test]

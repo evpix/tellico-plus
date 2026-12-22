@@ -8,7 +8,7 @@
 //! egui's own text rasterizer only supports monochrome outlines, so
 //! text emoji are drawn as color textures from here instead.
 //!
-//! ЭТАП 39: the cache works on whole GRAPHEME CLUSTERS, not single
+//!
 //! chars. A cluster like "👍🏽" (emoji + skin tone modifier U+1F3FD) or
 //! "👨‍👩‍👦" (a ZWJ family) is shaped into ONE color glyph through the
 //! font's GSUB ligatures (swash::shape) — before, the per-char cache
@@ -246,7 +246,7 @@ mod tests {
         );
     }
 
-    /// ЭТАП 39: a skin-tone sequence "👍🏽" (thumbs up + U+1F3FD) must
+    ///
     /// rasterize as ONE colored image — never as the base emoji plus
     /// a separate skin-color square. The shaped ligature glyph
     /// carries the skin tone; even without a ligature the cache

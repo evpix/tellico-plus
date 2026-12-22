@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The `.tp` (Tellico Plus) file format — этап 34. A NEW format of
+//! The `.tp` (Tellico Plus) file format —
 //! our own, independent of the original Tellico file format: one
 //! plain-XML file holds SEVERAL named collections, the file-level
 //! link groups (a group may join entries of DIFFERENT collections)
@@ -72,7 +72,7 @@ pub fn write_tp(doc: &Document) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join(" ");
             // the custom display name round-trips through the
-            // optional label attribute (этап 36)
+            // optional label attribute (
             let label_attr = if g.label.is_empty() {
                 String::new()
             } else {
@@ -120,7 +120,7 @@ pub fn read_tp(xml: &str) -> Result<Document, String> {
         let ev = reader.read_event_into(&mut buf);
         match ev {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 let attrs = super::read::collect_attrs_pub(&e);
                 if let Some(st) = coll_st.as_mut() {
                     coll_depth += 1;
@@ -147,7 +147,7 @@ pub fn read_tp(xml: &str) -> Result<Document, String> {
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 if let Some(st) = coll_st.as_mut() {
                     st.end(&name);
                     coll_depth -= 1;
@@ -173,7 +173,7 @@ pub fn read_tp(xml: &str) -> Result<Document, String> {
                 }
             }
             Ok(Event::Empty(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let name = e.local_name().to_string();
                 let attrs = super::read::collect_attrs_pub(&e);
                 if let Some(st) = coll_st.as_mut() {
                     st.start(&name, &attrs);
@@ -181,10 +181,7 @@ pub fn read_tp(xml: &str) -> Result<Document, String> {
                 }
             }
             Ok(Event::Text(e)) => {
-                let t = e
-                    .xml_content()
-                    .map(|s| s.into_owned())
-                    .unwrap_or_default();
+                let t = e.as_ref().to_string();
                 if let Some(st) = coll_st.as_mut() {
                     st.text(&t);
                 } else if in_active {
@@ -196,7 +193,7 @@ pub fn read_tp(xml: &str) -> Result<Document, String> {
                 }
             }
             Ok(Event::CData(e)) => {
-                let t = String::from_utf8_lossy(&e).to_string();
+                let t = e.as_ref().to_string();
                 if let Some(st) = coll_st.as_mut() {
                     st.text(&t);
                 }

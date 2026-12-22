@@ -108,7 +108,7 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("tb-down", "tb-down.png"),
     icon!("tb-updown", "tb-updown.png"),
     icon!("tb-defaults", "tb-defaults.png"),
-    // этап 39: the free-mode "align panels" reset button of the link
+
     // graph (scripts/gen_graph_grid_icon.py)
     icon!("tb-graph-grid", "tb-graph-grid.png"),
 ];
@@ -161,7 +161,7 @@ pub fn nocover_icon(coll_type: i64) -> &'static str {
 
 /// Rating icon name for a 1..10 rating value. The table and the
 /// «Детали» panel draw their half-star ratings vectorially since
-/// этап 39; the whole-number icons remain for any future caller.
+///
 #[allow(dead_code)]
 pub fn rating_icon(rating: i64) -> String {
     format!("stars{}", rating.clamp(1, 10))
@@ -185,7 +185,7 @@ impl IconCache {
         let rgba = decoded.to_rgba8();
         let (iw, ih) = (rgba.width() as usize, rgba.height() as usize);
         let mut raw = rgba.into_raw();
-        // этап 39: the dark-theme icons draw their strokes in light
+
         // gray — invisible on a white panel. Under Breeze Light the
         // bright near-gray pixels become the dark text color; the
         // colorful icons (covers, stars, accent blue) keep theirs.
@@ -214,7 +214,7 @@ impl IconCache {
         Some((t, egui::vec2(size.x * scale, height)))
     }
 
-    /// Drop every cached texture (этап 39) — the theme switch must
+    /// Drop every cached texture (
     /// re-render the icons with the other palette.
     pub fn clear(&mut self) {
         self.textures.clear();

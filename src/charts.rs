@@ -168,7 +168,7 @@ mod tests {
     }
 }
 
-// ---------- the chart as a saved image (этап 36) ----------
+// ---------- the chart as a saved image (
 
 use swash::scale::{Render, ScaleContext, Source};
 use swash::FontRef;
@@ -245,7 +245,7 @@ impl Canvas {
 /// The candidate system fonts for the saved chart (DejaVu Sans first
 /// — the full Cyrillic set; the same list as the PDF writer).
 fn chart_font() -> Option<Vec<u8>> {
-    // the DejaVu Sans face is EMBEDDED in the binary (этап 37): the
+    // the DejaVu Sans face is EMBEDDED in the binary (
     // saved chart image no longer depends on the system font paths
     // («не найден системный шрифт для подписей» on systems without
     // them)
@@ -266,7 +266,7 @@ fn chart_font() -> Option<Vec<u8>> {
 
 /// Render the SAME column chart the report dialog shows into an
 /// image file (PNG / JPEG / BMP). White background, Breeze-blue
-/// columns — readable anywhere (этап 36).
+/// columns — readable anywhere (
 pub fn render_chart_image(
     doc: &Document,
     report: ReportType,

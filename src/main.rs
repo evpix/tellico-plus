@@ -18,6 +18,7 @@ mod filedlg;
 mod filter_parser;
 mod merger;
 mod breeze;
+mod textsize;
 mod derived;
 mod emoji;
 mod i18n;
@@ -37,6 +38,8 @@ fn main() -> eframe::Result<()> {
     if crate::config::get("theme") == "light" {
         crate::breeze::set_light_mode(true);
     }
+    // the saved text sizes (Settings → Размер текста)
+    crate::textsize::init_from_config();
     // screenshot helper (testing): TELLICO_SHOT=fields|edit|newcoll
     // opens the given dialog on the first frame
     let shot = std::env::var("TELLICO_SHOT").unwrap_or_default();
@@ -148,7 +151,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
         }
         "multicoll" => {
-            // ЭТАП 34: a file with TWO collections (books linked in
+
             // a group + comics) — the dropdown appears next to the
             // view buttons, links may cross collections
             app.new_collection(crate::data::collection::CollectionType::Book);
@@ -193,7 +196,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
         "crossview" => {
-            // ЭТАП 34: the comics side of a cross-collection link —
+
             // the editor of the comic entry shows the group with the
             // BOOKS entries marked by their collection name
             app.new_collection(crate::data::collection::CollectionType::Book);
@@ -229,7 +232,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.open_dialog(crate::app::Dialog::EditEntry(cid));
         }
         "afterdelete" => {
-            // ЭТАП 34: cross-group formed, the comics collection
+
             // deleted programmatically — the books' own pair keeps
             // its group; «Книга одна»'s editor shows the two rows
             app.new_collection(crate::data::collection::CollectionType::Book);
@@ -255,7 +258,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
         "emojifield" => {
-            // ЭТАП 38: field VALUES with emoji — the details panel
+
             // must render them as COLOR glyphs from the system
             // emoji font (no PNG icons)
             app.new_collection(crate::data::collection::CollectionType::Book);
@@ -263,7 +266,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "\u{1F525} Книга огня".into()),
                 ("author".into(), "\u{1F60E} Автор Крутой".into()),
             ]);
-            // этап 39: a SKIN-TONE sequence (emoji + U+1F3FD) and a ZWJ
+
             // family — both must render as ONE color glyph, not as the
             // emoji plus a skin-color square
             app.add_entry(&[
@@ -277,7 +280,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.current_entry = Some(app.doc.cur().entries[1].borrow().id);
         }
         "crosspanel" => {
-            // ЭТАП 35: the details panel of a book with a
+
             // CROSS-COLLECTION link — clicking the comic row must
             // switch the file to its collection and show it
             app.new_collection(crate::data::collection::CollectionType::Book);
@@ -292,7 +295,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "Книга две".into()),
                 ("author".into(), "Автор Двоев".into()),
             ]);
-            // ЭТАП 38: fillers below the linked entries — enough
+
             // rows to SEE the table scroll to a clicked link record
             for n in 3..=40 {
                 let t = format!("Заполнение {}", n);
@@ -320,7 +323,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.selected.insert(1);
         }
         "graphwin" => {
-            // ЭТАП 35: the link-graph child window, opened directly
+
             app.new_collection(crate::data::collection::CollectionType::Book);
             let mut f = crate::data::field::Field::new("related", "Связи записей");
             f.field_type = crate::data::field::FieldType::Link;
@@ -335,7 +338,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
         }
         "graphmulti" => {
-            // ЭТАП 39: the graph of a CROSS-collection group — the
+
             // panels show the home collection in parentheses on the
             // SECOND line; the display-type combo sits after the zoom
             app.new_collection(crate::data::collection::CollectionType::Book);
@@ -364,7 +367,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
         }
         "graphfree" => {
-            // ЭТАП 39: the same cross-collection graph in the FREE
+
             // mode — the panels are draggable, the reset button (the
             // aligned-panels icon) shows next to the combo
             app.shot_mode = "graphmulti".into();
@@ -373,7 +376,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.link_graph_layout = 2;
         }
         "firstfield" => {
-            // ЭТАП 36: a formerly EMPTY collection (the real
+
             // «Пустая коллекция» path — NO default fields at all)
             // with a custom first field — the table column must list
             // ITS values
@@ -385,7 +388,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.add_entry(&[("note".into(), "Прочитать статью".into())]);
         }
         "newfield" => {
-            // ЭТАП 37: the new-field child dialog with the type
+
             // pre-picked as Link — the NAME input must prefill «Связи»
             app.open_dialog(crate::app::Dialog::Fields);
             app.open_dialog(crate::app::Dialog::AddField);
@@ -441,7 +444,7 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             // the editor with the interactive half-star rating picker
             // AND the details panel + the table column with the SAME
             // 3.5 value — both display modes must show 3.5 STARS
-            // (этап 39), not text
+            // (
             app.new_collection(crate::data::collection::CollectionType::Book);
             // move the rating field right after the title
             if let Some(pos) = app
@@ -622,12 +625,12 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.current_entry = Some(1);
         }
         "settings" => {
-            // ЭТАП 39: the Settings dialog with the language AND the
+
             // Breeze Dark / Breeze Light theme combo
             app.open_dialog(crate::app::Dialog::Settings);
         }
         "printdlg" => {
-            // ЭТАП 39: the print preview — the header shows the
+
             // collection name with the grouping in parentheses, no
             // "Title" column header line
             app.new_collection(crate::data::collection::CollectionType::Book);

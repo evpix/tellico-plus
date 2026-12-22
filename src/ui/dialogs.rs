@@ -93,7 +93,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_render = false;
         egui::Window::new(t("Отчёт-диаграмма"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("chart-report"))
@@ -156,7 +156,7 @@ impl TellicoApp {
                 }
                 ui.separator();
                 // the chart renders AFTER «Построить диаграмму» is
-                // pressed (этап 35 — the button actually builds it),
+                // pressed (
                 // a real COLUMN chart like the original Tellico chart
                 // report: axes, value gridlines, bars with labels
                 if self.report_rendered {
@@ -267,7 +267,7 @@ impl TellicoApp {
                 }
                 ui.separator();
                 // save the BUILT chart as an image — the format is
-                // picked right here (этап 36)
+                // picked right here (
                 ui.horizontal(|ui| {
                     ui.label(t("Формат:"));
                     egui::ComboBox::from_id_salt("chart-img-format")
@@ -308,7 +308,7 @@ impl TellicoApp {
         let mut open = true;
         let mut do_export = false;
         egui::Window::new(t("Экспорт"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("export-dialog"))
@@ -366,7 +366,7 @@ impl TellicoApp {
         let mut open = true;
         let mut request_pick: Option<crate::filedlg::FileDialogRequest> = None;
         egui::Window::new(t("Импорт"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("import-dialog"))
@@ -448,7 +448,7 @@ impl TellicoApp {
         // live language choice (applied immediately, saved on Save)
         let mut lang = crate::i18n::lang().to_string();
         egui::Window::new(t("Настройки"))
-            // этап 39: a STABLE id — the title changes with the interface
+
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("settings-dialog"))
@@ -484,7 +484,7 @@ impl TellicoApp {
                     }
                 });
                 ui.separator();
-                // этап 39: the theme switch — Breeze Dark / Breeze
+
                 // Light, applied live and saved into the config
                 ui.heading(t("Тема оформления"));
                 ui.horizontal(|ui| {
@@ -510,6 +510,33 @@ impl TellicoApp {
                         self.icon_cache.clear();
                     }
                 });
+                ui.separator();
+                // the three text sizes (textsize.rs): buttons, the
+                // panels/windows, and the entry fields — live sliders,
+                // saved into the config on Сохранить
+                ui.heading(t("Размер текста"));
+                let mut btn = crate::textsize::button();
+                let mut pnl = crate::textsize::panel();
+                let mut fld = crate::textsize::field();
+                egui::Grid::new("text-sizes")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label(t("Кнопки:"));
+                        ui.add(egui::Slider::new(&mut btn, 9.0..=24.0).suffix(" pt"));
+                        ui.end_row();
+                        ui.label(t("Панели и окна:"));
+                        ui.add(egui::Slider::new(&mut pnl, 9.0..=24.0).suffix(" pt"));
+                        ui.end_row();
+                        ui.label(t("Поля записей:"));
+                        ui.add(egui::Slider::new(&mut fld, 9.0..=24.0).suffix(" pt"));
+                        ui.end_row();
+                    });
+                if (btn, pnl, fld)
+                    != (crate::textsize::button(), crate::textsize::panel(), crate::textsize::field())
+                {
+                    crate::textsize::set_all(btn, pnl, fld);
+                    crate::breeze::apply(ctx);
+                }
                 ui.separator();
                 ui.heading(t("Экспорт"));
                 // the four BibTeX options (кавычки/макросы/package
@@ -541,6 +568,7 @@ impl TellicoApp {
         }
         if do_save {
             crate::config::set("lang", &lang);
+            crate::textsize::save_to_config();
             self.status = t("Настройки сохранены.").into();
             self.close_dialog_now(&Dialog::Settings);
         }

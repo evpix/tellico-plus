@@ -13,7 +13,10 @@ pub fn read_tc(path: &std::path::Path) -> Result<String, String> {
         .map_err(|e| format!("{} is not a zip archive: {}", path.display(), e))?;
     // the data file is always the first entry in a tellico archive,
     // but look it up by name to be safe
-    let names: Vec<String> = za.file_names().map(|n| n.to_string()).collect();
+    let names: Vec<String> = za
+        .file_names()
+        .filter_map(|n| n.ok().map(|s| s.to_string()))
+        .collect();
     let entry_name = names
         .iter()
         .find(|n| n.ends_with(".xml"))

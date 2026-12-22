@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Tellico+
+GenericName=Collection management software
+Comment=Collection management software, free and simple (Rust/egui port)
+Exec=tellico-plus
+TryExec=tellico-plus
+Icon=tellico-plus
+Terminal=false
+Categories=Office; Utility
+Keywords=collection;management
+StartupNotify=false
+Hidden=false
