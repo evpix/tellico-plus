@@ -3,7 +3,7 @@
 ![Tellico+ logo](logo.png)
 
 Rust + [egui](https://github.com/emilk/egui) port of the KDE [Tellico](https://tellico-project.org)
-application (original: Copyright 2001 Robby Stephenson <robby@periapsis.org>).
+application (original: Copyright Robby Stephenson <robby@periapsis.org>).
 
 The GUI is rendered with **egui/eframe using the OpenGL (glow) backend —
 no Vulkan**.
@@ -28,12 +28,12 @@ The data model and file formats are ported from the original C++/Qt/KDE code:
 - create a collection from 13 standard templates
 - add / edit / delete entries, all field types (text, paragraph, choice,
   multi-choice, yes/no, number, URL, table, image, date, rating)
-- custom fields per collection («Поля» dialog)
+- custom fields per collection («Field» dialog)
 - group entries by any groupable field (toolbar combo)
 - live text filter (search across all fields)
 - sorting by any column, configurable columns, table and icon (cover) views
 - entry links: link groups between collections, custom link names,
-  the «Список связей» window and a clickable link graph
+  the «Link List» window and a clickable link graph
 - lending: borrow/return with due dates and a borrowers view
 - undo/redo for entry operations
 - open/save `.tc` and `.xml`, recent files menu
