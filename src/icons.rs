@@ -108,6 +108,9 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("tb-down", "tb-down.png"),
     icon!("tb-updown", "tb-updown.png"),
     icon!("tb-defaults", "tb-defaults.png"),
+    // этап 39: the free-mode "align panels" reset button of the link
+    // graph (scripts/gen_graph_grid_icon.py)
+    icon!("tb-graph-grid", "tb-graph-grid.png"),
 ];
 
 /// The icon bytes for a name.
@@ -156,7 +159,10 @@ pub fn nocover_icon(coll_type: i64) -> &'static str {
     }
 }
 
-/// Rating icon name for a 1..10 rating value.
+/// Rating icon name for a 1..10 rating value. The table and the
+/// «Детали» panel draw their half-star ratings vectorially since
+/// этап 39; the whole-number icons remain for any future caller.
+#[allow(dead_code)]
 pub fn rating_icon(rating: i64) -> String {
     format!("stars{}", rating.clamp(1, 10))
 }
@@ -177,12 +183,18 @@ impl IconCache {
         let bytes = icon_bytes(name)?;
         let decoded = image::load_from_memory(bytes).ok()?;
         let rgba = decoded.to_rgba8();
+        let (iw, ih) = (rgba.width() as usize, rgba.height() as usize);
+        let mut raw = rgba.into_raw();
+        // этап 39: the dark-theme icons draw their strokes in light
+        // gray — invisible on a white panel. Under Breeze Light the
+        // bright near-gray pixels become the dark text color; the
+        // colorful icons (covers, stars, accent blue) keep theirs.
+        if crate::breeze::is_light() {
+            recolor_for_light(&mut raw);
+        }
         let handle = ctx.load_texture(
             format!("icon-{}", name),
-            egui::ColorImage::from_rgba_unmultiplied(
-                [rgba.width() as usize, rgba.height() as usize],
-                &rgba.into_raw(),
-            ),
+            egui::ColorImage::from_rgba_unmultiplied([iw, ih], &raw),
             egui::TextureOptions::default(),
         );
         self.textures.insert(name.to_string(), handle.clone());
@@ -202,6 +214,12 @@ impl IconCache {
         Some((t, egui::vec2(size.x * scale, height)))
     }
 
+    /// Drop every cached texture (этап 39) — the theme switch must
+    /// re-render the icons with the other palette.
+    pub fn clear(&mut self) {
+        self.textures.clear();
+    }
+
     /// Number of cached textures (for tests).
     pub fn len(&self) -> usize {
         self.textures.len()
@@ -212,9 +230,44 @@ impl IconCache {
     }
 }
 
+/// Repaint bright low-saturation pixels in the dark Breeze text
+/// color — used for the LIGHT theme where the light-gray icon
+/// strokes would vanish on the white background.
+fn recolor_for_light(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+        if a == 0 {
+            continue;
+        }
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        if max > 150 && max - min < 24 {
+            px[0] = 49;
+            px[1] = 54;
+            px[2] = 59;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_recolor_paints_only_bright_gray() {
+        // light gray -> dark; accent blue and transparent stay
+        let mut px = [
+            233, 237, 240, 255, // light gray stroke
+            61, 174, 253, 255,  // accent blue
+            0, 0, 0, 0,        // transparent
+            130, 137, 144, 255, // dim gray (not bright enough)
+        ];
+        recolor_for_light(&mut px);
+        assert_eq!(&px[0..4], &[49, 54, 59, 255]);
+        assert_eq!(&px[4..8], &[61, 174, 253, 255]);
+        assert_eq!(&px[8..12], &[0, 0, 0, 0]);
+        assert_eq!(&px[12..16], &[130, 137, 144, 255]);
+    }
 
     #[test]
     fn all_icons_embedded() {

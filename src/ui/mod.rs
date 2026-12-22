@@ -10,7 +10,7 @@ use eframe::egui;
 use crate::i18n::{t, tf};
 
 use crate::app::{Dialog, TellicoApp};
-use crate::breeze::{ACCENT, BG_PANEL, BG_WINDOW, SELECTION, TEXT, TEXT_DIM};
+use crate::breeze::pal;
 use crate::data::collection::{Collection, CollectionType};
 use crate::data::field::FieldType;
 
@@ -25,30 +25,40 @@ impl TellicoApp {
         let h = ui.text_style_height(&egui::TextStyle::Body);
         ui.horizontal_wrapped(|ui| {
             let mut buf = String::new();
-            for c in text.chars() {
-                let u = c as u32;
-                let emoji = (0x1F000..=0x1FAFF).contains(&u)
-                    || (0x2600..=0x27BF).contains(&u)
-                    || (0x2B00..=0x2BFF).contains(&u);
+            // ЭТАП 39: the text is split into GRAPHEME CLUSTERS, not
+            // chars — "👍🏽" (emoji + skin tone) and ZWJ families stay
+            // ONE cluster and render as ONE color glyph (the old
+            // per-char walk drew the emoji and a skin-color square)
+            for cluster in
+                unicode_segmentation::UnicodeSegmentation::graphemes(text, true)
+            {
+                let emoji = cluster.chars().any(|c| {
+                    let u = c as u32;
+                    (0x1F000..=0x1FAFF).contains(&u)
+                        || (0x2600..=0x27BF).contains(&u)
+                        || (0x2B00..=0x2BFF).contains(&u)
+                }) || cluster.contains('\u{FE0F}');
                 if emoji {
                     if !buf.is_empty() {
-                        ui.label(egui::RichText::new(buf.clone()).color(TEXT));
+                        ui.label(egui::RichText::new(buf.clone()).color(pal().text));
                         buf.clear();
                     }
                     if let Some((tex, size)) =
-                        self.emoji_cache.texture(ui.ctx(), c, h)
+                        self.emoji_cache.texture(ui.ctx(), cluster, h)
                     {
                         ui.add(egui::Image::new(
                             egui::load::SizedTexture::new(tex.id(), size),
                         ));
+                    } else {
+                        // not an emoji glyph after all — plain text
+                        buf.push_str(cluster);
                     }
-                } else if u != 0xFE0F && u != 0x200D {
-                    // variation selector / ZWJ travel with the emoji
-                    buf.push(c);
+                } else {
+                    buf.push_str(cluster);
                 }
             }
             if !buf.is_empty() {
-                ui.label(egui::RichText::new(buf).color(TEXT));
+                ui.label(egui::RichText::new(buf.clone()).color(pal().text));
             }
         });
     }
@@ -83,7 +93,7 @@ impl TellicoApp {
         enabled: bool,
     ) -> bool {
         let img = self.icon_cache.texture_sized(ui.ctx(), icon, 16.0);
-        let txt = egui::RichText::new(label).color(if enabled { TEXT } else { TEXT_DIM });
+        let txt = egui::RichText::new(label).color(if enabled { pal().text } else { pal().text_dim });
         let btn = match &img {
             Some((tex, size)) => ui.add_enabled(
                 enabled,
@@ -139,10 +149,20 @@ impl TellicoApp {
         // through), but with a THIN margin: the default panel
         // padding (8,2) is too tall
         egui::Panel::top("toolbar")
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(ui.style().visuals.panel_fill)
-                    .inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: 1 }),
+                    // этап 39: the button ROW response carries a
+                    // trailing item spacing (invisible padding AFTER
+                    // the last button), so a full 4px inner margin
+                    // BELOW made the panel ~6px tall after the visible
+                    // button pixels — the "strange extra gap" under
+                    // the buttons. Measured on a live screenshot: top
+                    // = 4 gives rows 28-31; bottom = 2 leaves exactly
+                    // rows 56-59 — the SAME visible 4px below the
+                    // button row as above it
+                    .inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 2 }),
             )
             .show(ui, |ui| {
                 self.draw_toolbar(ui);
@@ -150,11 +170,11 @@ impl TellicoApp {
         // status bar: "Готово." left, entry count right
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(t(&self.status)).color(TEXT_DIM));
+                ui.label(egui::RichText::new(t(&self.status)).color(pal().text_dim));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(tf("Всего записей: {}", &[&self.doc.entry_count()]))
-                            .color(TEXT),
+                            .color(pal().text),
                     );
                 });
             });
@@ -183,9 +203,18 @@ impl TellicoApp {
                     self.draw_details(ui);
                 });
         }
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.draw_entries(ui);
-        });
+        // этап 39: the central panel gets the same 4px inner margin
+        // as every other element — the default 8px pushed the entries
+        // 8px below the toolbar (the "strange extra gap" report)
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.style().visuals.panel_fill)
+                    .inner_margin(4),
+            )
+            .show(ui, |ui| {
+                self.draw_entries(ui);
+            });
         // window manager: every open dialog is drawn in self.dialog_z
         // order (the last one is on top); clicking a window raises it.
         // The Поля коллекции and Изменение записи windows can be open
@@ -401,6 +430,10 @@ impl TellicoApp {
         let mut discard_and_close = false;
         let mut cancel = false;
         egui::Window::new(t("Несохранённые изменения"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("unsaved-warning"))
             .fixed_pos(egui::Pos2::new(300.0, 300.0))
             .collapsible(false)
             .resizable(false)
@@ -614,7 +647,7 @@ impl TellicoApp {
                         if ui
                             .selectable_label(
                                 linked,
-                                egui::RichText::new(&row_text).color(TEXT),
+                                egui::RichText::new(&row_text).color(pal().text),
                             )
                             .clicked()
                         {
@@ -1058,7 +1091,7 @@ impl TellicoApp {
             // white as soon as the user typed something in the box
             // (the draft), gray while it is empty
             let has_draft = !self.filter_draft.trim().is_empty();
-            let ftex = if has_draft { TEXT } else { TEXT_DIM };
+            let ftex = if has_draft { pal().text } else { pal().text_dim };
             if ui
                 .button(egui::RichText::new(t("Поиск")).color(ftex))
                 .clicked()
@@ -1093,9 +1126,10 @@ impl TellicoApp {
         // remember the measured group widths — the next frame's wrap
         // planning uses the real sizes instead of the estimates
         self.toolbar_gw = measured;
-
-        // the SAME gap as above the button row
-        ui.add_space(2.0);
+        // этап 39: no add_space here — this leftover spacer (2px +
+        // the 4px item spacing) was the "strange extra gap" UNDER
+        // the buttons; the panel's own 4px bottom margin is the only
+        // spacing now, mirroring the 4px above
         // apply deferred actions (borrow checker safe)
         if act_new_coll {
             self.open_dialog(Dialog::NewCollection);
@@ -1168,7 +1202,7 @@ impl TellicoApp {
         enabled: bool,
     ) -> bool {
         let img = self.icon_cache.texture_sized(ui.ctx(), icon, 16.0);
-        let txt = egui::RichText::new(label).color(if enabled { TEXT } else { TEXT_DIM });
+        let txt = egui::RichText::new(label).color(if enabled { pal().text } else { pal().text_dim });
         let btn = match &img {
             Some((tex, size)) => ui.add(egui::Button::image_and_text(
                 egui::Image::new(egui::load::SizedTexture::new(tex.id(), *size)),
@@ -1200,7 +1234,7 @@ impl TellicoApp {
         action: impl FnOnce(&mut TellicoApp),
     ) {
         let img = self.icon_cache.texture_sized(ui.ctx(), icon, 16.0);
-        let txt = egui::RichText::new(label).color(if enabled { TEXT } else { TEXT_DIM });
+        let txt = egui::RichText::new(label).color(if enabled { pal().text } else { pal().text_dim });
         let btn = match &img {
             Some((tex, size)) => ui.add(
                 egui::Button::image_and_text(
@@ -1218,7 +1252,7 @@ impl TellicoApp {
     /// Left "Группа" panel: the group selector as a header combo and
     /// the tree of groups with entry counts, like groupview.cpp.
     fn draw_groups(&mut self, ui: &mut egui::Ui) {
-        let frame = egui::Frame::default().fill(BG_PANEL).inner_margin(egui::Margin::same(6));
+        let frame = egui::Frame::default().fill(pal().bg_panel).inner_margin(egui::Margin::same(6));
         frame.show(ui, |ui| {
             // panel caption like the KDE group view ("Группа" header)
             ui.label(egui::RichText::new(t("Группа")).strong());
@@ -1278,7 +1312,7 @@ impl TellicoApp {
             let groups = self.doc.cur().group_by_field(&self.group_field);
             for (gname, entries) in groups {
                 let header = format!("{} ({})", gname, entries.len());
-                ui.collapsing(egui::RichText::new(header).color(TEXT), |ui| {
+                ui.collapsing(egui::RichText::new(header).color(pal().text), |ui| {
                     for e in &entries {
                         let title = e.borrow().field("title");
                         if ui.selectable_label(false, title).clicked() {
@@ -1313,14 +1347,14 @@ impl TellicoApp {
             // white — like the KDE Breeze toolbar)
             let list = ui.selectable_label(
                 list_on,
-                egui::RichText::new("☰").color(TEXT),
+                egui::RichText::new("☰").color(pal().text),
             );
             if list.clicked() {
                 self.view_icons = false;
             }
             let ic = ui.selectable_label(
                 icons_on,
-                egui::RichText::new("▦").color(TEXT),
+                egui::RichText::new("▦").color(pal().text),
             );
             if ic.clicked() {
                 self.view_icons = true;
@@ -1348,10 +1382,10 @@ impl TellicoApp {
             // имя» type prefix was dropped in этапе 36)
             // этап 38: the SAME body size as the main-window
             // buttons — was .small() and looked tiny next to them
-            ui.label(egui::RichText::new(t("Коллекция:")).color(TEXT_DIM));
+            ui.label(egui::RichText::new(t("Коллекция:")).color(pal().text_dim));
             ui.label(
                 egui::RichText::new(self.doc.cur().title.as_str().to_string())
-                    .color(TEXT),
+                    .color(pal().text),
             );
         });
         ui.separator();
@@ -1511,7 +1545,7 @@ impl TellicoApp {
                         if ui
                             .selectable_label(
                                 selected,
-                                egui::RichText::new(&title).color(TEXT),
+                                egui::RichText::new(&title).color(pal().text),
                             )
                             .clicked()
                         {
@@ -1529,20 +1563,19 @@ impl TellicoApp {
                                 .map(|f| f.borrow().field_type == FieldType::Rating)
                                 .unwrap_or(false);
                             if is_rating {
+                                // этап 39: half-star display — "3.5"
+                                // drew a PLAIN TEXT before (the i64
+                                // parse failed); now every rating
+                                // value renders as stars with
+                                // colored halves
                                 let v = e.borrow().field(c);
-                                let stars: i64 = v.trim().parse().unwrap_or(0);
-                                if stars > 0 {
-                                    if let Some((tex, size)) = self.icon_cache.texture_sized(
-                                        ui.ctx(),
-                                        &crate::icons::rating_icon(stars),
-                                        12.0,
-                                    ) {
-                                        ui.image((tex.id(), size));
-                                    } else {
-                                        ui.label(v.clone());
+                                match parse_rating(&v) {
+                                    Some(val) => {
+                                        star_rating_display(ui, val, 12.5, 5.2);
                                     }
-                                } else {
-                                    ui.label("-");
+                                    None => {
+                                        ui.label("-");
+                                    }
                                 }
                             } else if self
                                 .doc
@@ -1602,15 +1635,15 @@ impl TellicoApp {
                 ui.label(
                     egui::RichText::new(t("Приложение для управления коллекциями, свободное и простое"))
                         .italics()
-                        .color(TEXT_DIM),
+                        .color(pal().text_dim),
                 );
                 ui.add_space(16.0);
                 // boxed welcome card with the accent border: centered,
                 // bounded to ~560px so it does not stretch across the
                 // full panel width on wide windows
                 let frame = egui::Frame::default()
-                    .fill(BG_WINDOW)
-                    .stroke(egui::Stroke::new(1.0, SELECTION))
+                    .fill(pal().bg_window)
+                    .stroke(egui::Stroke::new(1.0, pal().selection))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::same(14));
                 // a bounded card centered in the panel: an explicit
@@ -1644,7 +1677,7 @@ impl TellicoApp {
                             egui::RichText::new(
                                 "Начните с «Коллекция → Новая коллекция…» или «Файл → Открыть…», затем добавьте записи через «Коллекция → Новая запись…».",
                             )
-                            .color(TEXT_DIM),
+                            .color(pal().text_dim),
                         );
                     });
                 });
@@ -1656,7 +1689,7 @@ impl TellicoApp {
 
     /// Right details panel ("Детали"): cover, fields, dates, actions.
     fn draw_details(&mut self, ui: &mut egui::Ui) {
-        let frame = egui::Frame::default().fill(BG_PANEL).inner_margin(egui::Margin::same(6));
+        let frame = egui::Frame::default().fill(pal().bg_panel).inner_margin(egui::Margin::same(6));
         frame.show(ui, |ui| {
             ui.heading(egui::RichText::new(t("Детали")).strong());
             ui.separator();
@@ -1733,7 +1766,7 @@ impl TellicoApp {
                     );
                     if ids.is_empty() {
                         ui.label(
-                            egui::RichText::new(t("Нет связей")).italics().color(TEXT_DIM),
+                            egui::RichText::new(t("Нет связей")).italics().color(pal().text_dim),
                         );
                     }
                     for (n, lid) in ids.iter().enumerate() {
@@ -1747,7 +1780,7 @@ impl TellicoApp {
                             format!("[{}] {}", n + 1, title)
                         };
                         let resp = ui
-                            .selectable_label(false, egui::RichText::new(&text).color(ACCENT))
+                            .selectable_label(false, egui::RichText::new(&text).color(pal().accent))
                             .on_hover_text(&text);
                         if resp.clicked() {
                             // the clicked linked entry becomes the
@@ -1766,18 +1799,16 @@ impl TellicoApp {
                     ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
                     match fb.field_type {
                         FieldType::Rating => {
-                            // colored rating stars (ratingfieldwidget.cpp)
-                            let stars: i64 = value.trim().parse().unwrap_or(0);
-                            if stars > 0 {
-                                if let Some((tex, size)) = self.icon_cache.texture_sized(
-                                    ui.ctx(),
-                                    &crate::icons::rating_icon(stars),
-                                    14.0,
-                                ) {
-                                    ui.image((tex.id(), size));
+                            // colored half-star rating (ratingfieldwidget.cpp);
+                            // этап 39: "3.5" is 3 lit stars + a colored
+                            // left half + a gray right half — not text
+                            match parse_rating(value.as_str()) {
+                                Some(val) => {
+                                    star_rating_display(ui, val, 16.0, 7.0);
                                 }
-                            } else {
-                                ui.label(value);
+                                None => {
+                                    ui.label(value);
+                                }
                             }
                         }
                         FieldType::Url => {
@@ -1795,7 +1826,7 @@ impl TellicoApp {
                             };
                             let mut resp = ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(value).color(ACCENT).underline(),
+                                    egui::RichText::new(value).color(pal().accent).underline(),
                                 )
                                 .wrap()
                                 .sense(egui::Sense::click()),
@@ -1857,10 +1888,10 @@ impl TellicoApp {
             };
             // этап 38: body size like the main-window buttons
             if let Some(c) = cdate {
-                ui.label(egui::RichText::new(tf("Создано: {}", &[&c])).color(TEXT_DIM));
+                ui.label(egui::RichText::new(tf("Создано: {}", &[&c])).color(pal().text_dim));
             }
             if let Some(m) = mdate {
-                ui.label(egui::RichText::new(tf("Изменено: {}", &[&m])).color(TEXT_DIM));
+                ui.label(egui::RichText::new(tf("Изменено: {}", &[&m])).color(pal().text_dim));
             }
             ui.separator();
             ui.horizontal(|ui| {
@@ -1941,7 +1972,7 @@ impl TellicoApp {
                         ui.label(
                             egui::RichText::new(t("Колонки таблицы"))
                                 .small()
-                                .color(TEXT_DIM),
+                                .color(pal().text_dim),
                         );
                         ui.separator();
                         for f in &self.doc.cur().fields {
@@ -2197,6 +2228,10 @@ impl TellicoApp {
             t("Создать файл")
         };
         egui::Window::new(title)
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("create-collection"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -2308,6 +2343,10 @@ impl TellicoApp {
         let mut do_cancel = false;
         let count = self.doc.collections.len();
         egui::Window::new(t("Переименовать коллекцию"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("rename-collection"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -2368,6 +2407,10 @@ impl TellicoApp {
         let count = self.doc.collections.len();
         let picked = self.delete_coll_pick;
         egui::Window::new(t("Удалить коллекцию"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("delete-collection"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -2408,7 +2451,7 @@ impl TellicoApp {
                         egui::RichText::new(t(
                             "Это последняя коллекция в файле — удалить нельзя.",
                         ))
-                        .color(crate::breeze::WARNING),
+                        .color(crate::breeze::pal().warning),
                     );
                 }
                 let can = count > 1 && picked.is_some();
@@ -2447,6 +2490,10 @@ impl TellicoApp {
         let mut open_group: Option<i64> = None;
         let mut open_graph: Option<i64> = None;
         egui::Window::new(t("Список связей"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("link-groups"))
             .default_pos(self.dialog_pos())
             .default_size(egui::vec2(420.0, 420.0))
             .open(&mut open)
@@ -2455,7 +2502,7 @@ impl TellicoApp {
                     ui.label(
                         egui::RichText::new(t("Нет групп связей."))
                             .italics()
-                            .color(TEXT_DIM),
+                            .color(pal().text_dim),
                     );
                 }
                 // an OWNED snapshot: the loop body mutates self (the
@@ -2483,7 +2530,7 @@ impl TellicoApp {
                                         sel,
                                         egui::RichText::new(&line)
                                             .strong()
-                                            .color(TEXT),
+                                            .color(pal().text),
                                     )
                                     .clicked()
                                 {
@@ -2599,15 +2646,28 @@ if graph_clicked {
             }
         };
         let gname = self.group_display_name(&group);
-        // the member titles ONCE (with the home collection in
-        // parentheses, like the «Список связей» rows)
-        let titles: Vec<String> = group
+        // этап 39: every panel is TWO lines — the entry name, then
+        // the collection in parentheses on its own line (a file with
+        // one collection has no second line)
+        let members: Vec<(i64, String, Option<String>)> = group
             .members
             .iter()
-            .map(|m| self.link_member_title_braced(*m))
+            .map(|m| {
+                let (name, coll) = self.link_member_name_coll(*m);
+                (*m, name, coll)
+            })
             .collect();
+        // the remembered free positions of THIS group (once per open)
+        let member_ids: Vec<i64> = members.iter().map(|(id, _, _)| *id).collect();
+        self.link_graph_load_free(gid, &member_ids);
         let mut open_member: Option<i64> = None;
+        let mut persist_free = false;
+        let mut reset_free = false;
         egui::Window::new(tf("Граф связей — {}", &[&gname]))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("link-graph"))
             .default_pos(egui::pos2(
                 screen.width() * 0.15,
                 screen.height() * 0.15,
@@ -2617,17 +2677,17 @@ if graph_clicked {
             .resizable(true)
             .open(&mut open)
             .show(ctx, |ui| {
-                if group.members.len() < 2 {
+                if members.len() < 2 {
                     ui.centered_and_justified(|ui| {
                         ui.label(
                             egui::RichText::new(t("У записи нет связей."))
                                 .italics()
-                                .color(TEXT_DIM),
+                                .color(pal().text_dim),
                         );
                     });
                     return;
                 }
-                // ---- the zoom controls (этап 36)
+                // ---- the zoom controls + the display-type combo (этап 39)
                 ui.horizontal(|ui| {
                     ui.label(t("Масштаб:"));
                     if ui.button(t("+")).clicked() {
@@ -2642,22 +2702,55 @@ if graph_clicked {
                     }
                     ui.label(format!("{:.0}%", self.link_graph_zoom * 100.0))
                         .on_hover_text(t("колесо мыши — масштаб, перетаскивание — сдвиг"));
+                    // этап 39: the display type AFTER the zoom, in the
+                    // SAME row with a padding gap — horizontal / vertical
+                    // / free dragging of the panels
+                    ui.add_space(4.0);
+                    ui.label(t("Отображение:"));
+                    let sel = match self.link_graph_layout {
+                        1 => t("Вертикально"),
+                        2 => t("Свободно"),
+                        _ => t("Горизонтально"),
+                    };
+                    egui::ComboBox::from_id_salt("graph-layout")
+                        .selected_text(sel)
+                        .show_ui(ui, |ui| {
+                            let mut pick = self.link_graph_layout;
+                            ui.selectable_value(&mut pick, 0, t("Горизонтально"));
+                            ui.selectable_value(&mut pick, 1, t("Вертикально"));
+                            ui.selectable_value(&mut pick, 2, t("Свободно"));
+                            if pick != self.link_graph_layout {
+                                self.link_graph_layout = pick;
+                                crate::config::set(
+                                    "graph_layout",
+                                    match pick {
+                                        1 => "v",
+                                        2 => "f",
+                                        _ => "h",
+                                    },
+                                );
+                            }
+                        });
+                    // the free mode ONLY: the reset button restores the
+                    // STANDARD arrangement — an icon of visibly aligned
+                    // panels (tb-graph-grid)
+                    if self.link_graph_layout == 2
+                        && self.icon_only_button(ui, "tb-graph-grid", &t("Выровнять панели"))
+                    {
+                        reset_free = true;
+                    }
                 });
                 // ---- the canvas: pan by drag, zoom by wheel, click
-                // a member panel to display that record
+                // a member panel to display that record; in the FREE
+                // mode a drag MOVES the panel under the pointer
                 let size = ui.available_size();
                 let (rect, resp) =
                     ui.allocate_exact_size(size, egui::Sense::click_and_drag());
                 let hovered = resp.hovered();
-                if resp.dragged() {
-                    let d = resp.drag_delta();
-                    self.link_graph_pan += d;
-                }
                 if hovered {
                     // the wheel ZOOMS the graph view (этап 36): wheel
                     // up = in, down = out — a plain wheel has no
-                    // other meaning on the canvas (zoom_delta alone
-                    // only sees pinch/Ctrl, not the plain wheel)
+                    // other meaning on the canvas
                     let pinch = ui.input(|i| i.zoom_delta());
                     let dy = ui.input(|i| i.smooth_scroll_delta.y);
                     let factor = if (pinch - 1.0).abs() > 0.001 {
@@ -2675,47 +2768,169 @@ if graph_clicked {
                 let zoom = self.link_graph_zoom;
                 let pan = self.link_graph_pan;
                 let center = rect.center() + pan;
-                let n = group.members.len();
-                // этап 38: the members sit ONE AFTER ANOTHER in a
-                // horizontal CHAIN (the group order), connected by a
-                // straight line running through them; the ACTIVE
-                // record (the one displayed after a click) carries
-                // the blue outline
+                let n = members.len();
+                let layout = self.link_graph_layout;
                 let painter = ui.painter().with_clip_rect(rect);
-                let font = egui::FontId::proportional((12.0 * zoom.clamp(0.7, 2.0)).max(9.0));
-                // the galleys + sizes first, then the chain positions
-                let mut galleys: Vec<(i64, egui::Vec2, std::sync::Arc<egui::Galley>)> =
-                    Vec::new();
-                for (i, m) in group.members.iter().enumerate() {
-                    let galley =
-                        painter.layout_no_wrap(titles[i].clone(), font.clone(), TEXT);
-                    let w = galley.size().x + 16.0;
-                    let h = galley.size().y + 10.0;
-                    galleys.push((*m, egui::vec2(w, h), galley));
+                let font =
+                    egui::FontId::proportional((12.0 * zoom.clamp(0.7, 2.0)).max(9.0));
+                // the galleys first: line 1 = the name, line 2 = the
+                // collection in parentheses (этап 39); sizes follow
+                let mut galleys: Vec<(
+                    i64,
+                    egui::Vec2,
+                    Option<std::sync::Arc<egui::Galley>>,
+                    std::sync::Arc<egui::Galley>,
+                )> = Vec::new();
+                for (id, name, coll) in &members {
+                    let g1 = painter.layout_no_wrap(name.clone(), font.clone(), pal().text);
+                    let g2 = coll
+                        .as_ref()
+                        .map(|c| {
+                            painter.layout_no_wrap(
+                                format!("({})", c),
+                                font.clone(),
+                                pal().text_dim,
+                            )
+                        });
+                    let w = g1.size().x.max(g2.as_ref().map(|g| g.size().x).unwrap_or(0.0))
+                        + 16.0;
+                    let h = g1.size().y
+                        + g2.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0)
+                        + 10.0;
+                    galleys.push((*id, egui::vec2(w, h), g2, g1));
                 }
-                let gap = 40.0 * zoom;
-                let total_w: f32 =
-                    galleys.iter().map(|(_, sz, _)| sz.x).sum::<f32>() + gap * (n as f32 - 1.0).max(0.0);
-                let mut x = center.x - total_w / 2.0;
-                let y = center.y;
-                let mut panels: Vec<(i64, egui::Rect, std::sync::Arc<egui::Galley>)> =
-                    Vec::new();
-                for (m, sz, galley) in galleys {
-                    let c = egui::pos2(x + sz.x / 2.0, y);
-                    panels.push((m, egui::Rect::from_center_size(c, sz), galley));
-                    x += sz.x + gap;
+                // ---- the panel CENTERS (screen coords) by layout:
+                // 0 = the horizontal chain (этап 38: one straight
+                // line through consecutive members), 1 = the vertical
+                // chain, 2 = FREE — the remembered per-panel positions
+                // (defaults = the horizontal chain)
+                let mut centers: Vec<(i64, egui::Pos2)> = Vec::new();
+                type Panel = (
+                    i64,
+                    egui::Vec2,
+                    Option<std::sync::Arc<egui::Galley>>,
+                    std::sync::Arc<egui::Galley>,
+                );
+                let chain_h = |galleys: &Vec<Panel>| -> Vec<(i64, egui::Pos2)> {
+                    let gap = 40.0 * zoom;
+                    let total_w: f32 = galleys.iter().map(|(_, sz, _, _)| sz.x).sum::<f32>()
+                        + gap * (n as f32 - 1.0).max(0.0);
+                    let mut x = center.x - total_w / 2.0;
+                    let mut out = Vec::new();
+                    for (id, sz, _, _) in galleys {
+                        out.push((*id, egui::pos2(x + sz.x / 2.0, center.y)));
+                        x += sz.x + gap;
+                    }
+                    out
+                };
+                match layout {
+                    1 => {
+                        // vertical chain: top to bottom at the view
+                        // center, connected by the same straight line
+                        let gap = 24.0 * zoom;
+                        let total_h: f32 = galleys.iter().map(|(_, sz, _, _)| sz.y).sum::<f32>()
+                            + gap * (n as f32 - 1.0).max(0.0);
+                        let mut y = center.y - total_h / 2.0;
+                        for (id, sz, _, _) in &galleys {
+                            centers.push((*id, egui::pos2(center.x, y + sz.y / 2.0)));
+                            y += sz.y + gap;
+                        }
+                    }
+                    2 => {
+                        // free: remembered positions (view units ->
+                        // screen), defaults = the chain arrangement
+                        let defaults = chain_h(&galleys);
+                        for (idx, (id, _sz, _, _)) in galleys.iter().enumerate() {
+                            let pos = match self.link_graph_free.get(&(gid, *id)) {
+                                Some(p) => {
+                                    // view units -> screen: scale by
+                                    // zoom around the canvas origin
+                                    egui::pos2(
+                                        rect.left() + p.x * zoom + pan.x,
+                                        rect.top() + p.y * zoom + pan.y,
+                                    )
+                                }
+                                None => defaults[idx].1,
+                            };
+                            centers.push((*id, pos));
+                        }
+                    }
+                    _ => {
+                        centers = chain_h(&galleys);
+                    }
+                }
+                // ---- input: the free mode drags PANELS ----
+                if layout == 2 {
+                    let hit = |p: egui::Pos2| -> Option<i64> {
+                        for ((id, sz, _, _), (_, c)) in galleys.iter().zip(&centers) {
+                            let r = egui::Rect::from_center_size(*c, *sz);
+                            if r.contains(p) {
+                                return Some(*id);
+                            }
+                        }
+                        None
+                    };
+                    if resp.drag_started() {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            if let Some(id) = hit(p) {
+                                self.link_graph_drag = Some((id, p));
+                            }
+                        }
+                    }
+                    if resp.dragged() {
+                        if let Some((id, last)) = self.link_graph_drag {
+                            if let Some(p) = resp.interact_pointer_pos() {
+                                let d = (p - last) / zoom;
+                                let key = (gid, id);
+                                // the stored position is in view units
+                                let cur = self
+                                    .link_graph_free
+                                    .get(&key)
+                                    .copied()
+                                    .unwrap_or_else(|| {
+                                        // seed from the current screen
+                                        // position: back-transform
+                                        let idx = member_ids.iter().position(|m| *m == id);
+                                        let c = idx
+                                            .and_then(|k| centers.get(k))
+                                            .map(|(_, c)| *c)
+                                            .unwrap_or(center);
+                                        egui::pos2(
+                                            (c.x - rect.left() - pan.x) / zoom,
+                                            (c.y - rect.top() - pan.y) / zoom,
+                                        )
+                                    });
+                                self.link_graph_free
+                                    .insert(key, cur + d);
+                                self.link_graph_drag = Some((id, p));
+                            }
+                        } else {
+                            // empty space: pan the view like before
+                            self.link_graph_pan += resp.drag_delta();
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        self.link_graph_drag = None;
+                        persist_free = true;
+                    }
+                } else if resp.dragged() {
+                    // the chain modes pan the view
+                    self.link_graph_pan += resp.drag_delta();
                 }
                 // the ACTIVE member (the displayed record) gets the
                 // blue outline; the anchor is the fallback
                 let active = self.current_entry.filter(|a| group.members.contains(a));
                 let active = active.unwrap_or(group.members[0]);
                 // a CLICK on a panel switches the displayed record
-                // (the details panel + its collection, этап 37)
                 if resp.clicked() {
                     if let Some(p) = resp.interact_pointer_pos() {
-                        // topmost = the last hit
-                        for (id, r, _) in panels.iter().rev() {
-                            if r.contains(p) {
+                        for (id, c) in centers.iter().rev() {
+                            let idx = member_ids.iter().position(|m| m == id);
+                            let sz = idx
+                                .and_then(|k| galleys.get(k))
+                                .map(|(_, sz, _, _)| *sz)
+                                .unwrap_or(egui::vec2(60.0, 24.0));
+                            if egui::Rect::from_center_size(*c, sz).contains(p) {
                                 open_member = Some(*id);
                                 break;
                             }
@@ -2723,38 +2938,54 @@ if graph_clicked {
                     }
                 }
                 // the EDGE (этап 38): ONE straight line running
-                // through the consecutive members — the chain link
+                // through the consecutive members — works in every
+                // layout (the chain order is the group order)
                 let line = egui::Color32::from_rgb(61, 174, 233);
-                for w in panels.windows(2) {
+                for w in centers.windows(2) {
                     painter.line_segment(
-                        [w[0].1.center(), w[1].1.center()],
+                        [w[0].1, w[1].1],
                         egui::Stroke::new(2.0, line),
                     );
                 }
-                // the member PANELS: a rounded rect with the entry
-                // name inside; the ACTIVE record highlighted with the
-                // blue outline (этап 38)
-                for (id, r, galley) in panels.iter() {
+                // the member PANELS: a rounded rect, the name on the
+                // first line and the collection "(Коллекция)" on the
+                // second (этап 39); the ACTIVE record carries the
+                // blue outline
+                for ((id, sz, g2, g1), (_, c)) in galleys.iter().zip(&centers) {
+                    let r = egui::Rect::from_center_size(*c, *sz);
                     let on = *id == active;
                     painter.rect_filled(
-                        *r,
+                        r,
                         egui::CornerRadius::same(4),
-                        if on { crate::breeze::BG_FIELD } else { BG_PANEL },
+                        if on { pal().bg_field } else { pal().bg_panel },
                     );
                     painter.rect_stroke(
-                        *r,
+                        r,
                         egui::CornerRadius::same(4),
                         egui::Stroke::new(
                             if on { 2.0 } else { 1.0 },
-                            if on { ACCENT } else { TEXT_DIM },
+                            if on { pal().accent } else { pal().text_dim },
                         ),
                         egui::StrokeKind::Middle,
                     );
-                    let tp = egui::pos2(
-                        r.left() + 8.0,
-                        r.center().y - galley.size().y / 2.0,
+                    // line 1: the name; line 2: the collection in
+                    // parentheses, dimmed
+                    let block_h = g1.size().y
+                        + g2.as_ref().map(|g| g.size().y + 2.0).unwrap_or(0.0);
+                    let mut ty = r.center().y - block_h / 2.0;
+                    painter.galley(
+                        egui::pos2(r.left() + 8.0, ty),
+                        g1.clone(),
+                        pal().text,
                     );
-                    painter.galley(tp, galley.clone(), TEXT);
+                    if let Some(g2) = g2 {
+                        ty += g1.size().y + 2.0;
+                        painter.galley(
+                            egui::pos2(r.left() + 8.0, ty),
+                            g2.clone(),
+                            pal().text_dim,
+                        );
+                    }
                     // the pointer turns into a hand over a panel
                     if let Some(p) = resp.hover_pos() {
                         if r.contains(p) {
@@ -2769,6 +3000,30 @@ if graph_clicked {
             // связей» (этап 37)
             self.open_link_target(id);
         }
+        if reset_free {
+            // back to the STANDARD arrangement: the remembered
+            // positions of this group are dropped everywhere
+            let members: Vec<i64> = self.doc.link_groups
+                .iter()
+                .find(|g| g.id == gid)
+                .map(|g| g.members.clone())
+                .unwrap_or_default();
+            for m in &members {
+                self.link_graph_free.remove(&(gid, *m));
+            }
+            self.link_graph_cfg_loaded.insert(gid);
+            crate::config::set(&format!("graph_free:{}", gid), "");
+            self.status = t("Расположение панелей сброшено.").into();
+        }
+        if persist_free {
+            // the drag ended: remember where every panel sits
+            let members: Vec<i64> = self.doc.link_groups
+                .iter()
+                .find(|g| g.id == gid)
+                .map(|g| g.members.clone())
+                .unwrap_or_default();
+            self.link_graph_save_free(gid, &members);
+        }
         if !open {
             self.link_graph_group = None;
         }
@@ -2776,6 +3031,10 @@ if graph_clicked {
     fn dialog_about(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(t("О программе Tellico"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("about"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -2794,7 +3053,7 @@ if graph_clicked {
                          Лицензия: GPL-2.0-or-later.",
                     )
                     .small()
-                    .color(TEXT_DIM),
+                    .color(pal().text_dim),
                 );
                 ui.separator();
                 if ui.button(t("Закрыть")).clicked() {
@@ -2879,6 +3138,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_del = false;
         egui::Window::new(t("Удаление записей"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("delete-entries"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -2906,6 +3169,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_lend = false;
         egui::Window::new(t("Выдача записи"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("lend-entry"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -2940,6 +3207,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
     fn dialog_borrowers(&mut self, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(t("Должники"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("borrowers"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(420.0)
@@ -3001,6 +3272,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_pdf = false;
         egui::Window::new(t("Предпросмотр печати (PDF)"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("print-preview"))
             .default_pos(self.dialog_pos())
             .default_size(egui::vec2(520.0, 640.0))
             .open(&mut open)
@@ -3046,10 +3321,6 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             }
                         });
                 });
-                ui.checkbox(
-                                &mut self.print_headers,
-                                t("Печатать заголовки полей"),
-                            );
                 ui.separator();
                 // the live PREVIEW (этап 35): the very same lines the
                 // PDF pages are built from, laid out on A4 pages.
@@ -3124,7 +3395,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 n_pages
                             ))
                             .small()
-                            .color(TEXT_DIM),
+                            .color(pal().text_dim),
                         );
                         ui.add_space(6.0);
                     }
@@ -3171,13 +3442,13 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // the "Общее" tab (screenshot 3): an egui::TextEdit-like
                 // tab caption above the framed form
                 ui.horizontal(|ui| {
-                    let tab = egui::RichText::new(t("Общее")).strong().color(ACCENT);
+                    let tab = egui::RichText::new(t("Общее")).strong().color(pal().accent);
                     let resp = ui.selectable_label(true, tab);
                     let _ = resp;
                     ui.separator();
                 });
                 egui::Frame::group(ui.style())
-                    .stroke(egui::Stroke::new(1.0, ACCENT))
+                    .stroke(egui::Stroke::new(1.0, pal().accent))
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                 // max_height keeps the CONTENT below the program window:
@@ -3335,7 +3606,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     star_rating(ui, &mut self.edit_buf[idx].1);
                                     ui.label(
                                         egui::RichText::new(&self.edit_buf[idx].1)
-                                            .color(crate::breeze::TEXT_DIM),
+                                            .color(crate::breeze::pal().text_dim),
                                     );
                                     if ui
                                         .small_button(t("Сбросить"))
@@ -3511,7 +3782,7 @@ ui.vertical(|ui| {
                                                 let resp = ui.selectable_label(
                                                     self.link_sel_row == Some(row),
                                                     egui::RichText::new(&text)
-                                                        .color(TEXT)
+                                                        .color(pal().text)
                                                         .strong(),
                                                 );
                                                 if resp.clicked() {
@@ -3530,7 +3801,7 @@ ui.vertical(|ui| {
                                                     ui.label(
                                                         egui::RichText::new(t("Нет связей"))
                                                             .italics()
-                                                            .color(TEXT_DIM),
+                                                            .color(pal().text_dim),
                                                     );
                                                 });
                                             }
@@ -3815,6 +4086,10 @@ ui.vertical(|ui| {
         let pos = self.dialog_pos();
         self.fields_dlg_pos = Some(pos);
         let window = egui::Window::new(t("Поля коллекции"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("fields-dialog"))
             .default_pos(pos)
             .open(&mut open)
             .default_size(egui::vec2(760.0, 560.0))
@@ -3940,7 +4215,7 @@ ui.vertical(|ui| {
                                     if ui
                                         .selectable_label(
                                             is_sel,
-                                            egui::RichText::new(&f.title).color(TEXT),
+                                            egui::RichText::new(&f.title).color(pal().text),
                                         )
                                         .clicked()
                                     {
@@ -4073,7 +4348,7 @@ ui.vertical(|ui| {
                                             ui.label(
                                                 egui::RichText::new(t("(для типа «Выбор»)"))
                                                     .small()
-                                                    .color(TEXT_DIM),
+                                                    .color(pal().text_dim),
                                             );
                                         }
                                         ui.end_row();
@@ -4259,6 +4534,10 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             None => self.dialog_pos(),
         };
         let _win = egui::Window::new(t("Добавить поле"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("add-field"))
             .default_pos(pos)
             .order(egui::Order::Foreground)
             .open(&mut open)
@@ -4277,7 +4556,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         );
                         ui.label(
                             egui::RichText::new(tf("имя поля: {}", &[&derived]))
-                                .color(crate::breeze::TEXT_DIM)
+                                .color(crate::breeze::pal().text_dim)
                                 .small(),
                         );
                     });
@@ -4414,9 +4693,9 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                         ui.vertical(|ui| {
                             let frame = egui::Frame::default()
                                 .fill(if selected {
-                                    SELECTION
+                                    pal().selection
                                 } else {
-                                    BG_PANEL
+                                    pal().bg_panel
                                 })
                                 .corner_radius(4.0)
                                 .inner_margin(egui::Margin::same(4));
@@ -4527,6 +4806,80 @@ fn star_points(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
     pts
 }
 
+/// Draw one 5-point star as a fan of 10 triangles from its center —
+/// Shape::convex_polygon tessellates the CONCAVE star wrong
+/// ("crooked stars"; WHITE_UV renders a solid color).
+fn star_mesh(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: egui::Color32) {
+    let pts = star_points(center, radius);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(11);
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: egui::epaint::WHITE_UV,
+        color: fill,
+    });
+    for p in &pts {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: *p,
+            uv: egui::epaint::WHITE_UV,
+            color: fill,
+        });
+    }
+    for k in 0..10 {
+        mesh.indices.push(0);
+        mesh.indices.push(1 + k as u32);
+        mesh.indices.push(1 + (k + 1) % 10);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Parse a stored rating value ("3", "3.5"; the half-star picker
+/// writes halves). `None` when empty/invalid — the callers fall back
+/// to a plain dash/text.
+fn parse_rating(v: &str) -> Option<f32> {
+    let x: f32 = v.trim().parse().ok()?;
+    if x.is_finite() && x > 0.0 {
+        Some(x)
+    } else {
+        None
+    }
+}
+
+/// A READ-ONLY half-star rating display (этап 39): 3.5 draws three
+/// lit stars, the fourth with a colored LEFT half and a gray right
+/// half, the fifth empty (gray). Used in the entries table and the
+/// «Детали» panel; the interactive editor keeps its own picker.
+fn star_rating_display(ui: &mut egui::Ui, value: f32, pitch: f32, radius: f32) {
+    // golden yellow like the interactive picker
+    const STAR: egui::Color32 = egui::Color32::from_rgb(240, 208, 80);
+    // the unlit half of a half-star and the empty stars are GRAY
+    const GRAY: egui::Color32 = egui::Color32::from_rgb(140, 146, 153);
+    let h = radius * 2.0 + 4.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(pitch * 5.0, h), egui::Sense::hover());
+    let cy = rect.center().y;
+    let value = value.clamp(0.0, 5.0);
+    for i in 0..5i32 {
+        let center = egui::pos2(rect.left() + i as f32 * pitch + pitch * 0.5, cy);
+        let star_val = (i + 1) as f32;
+        // every star starts gray (the unlit half of a half-star keeps
+        // this gray too)
+        star_mesh(ui.painter(), center, radius, GRAY);
+        if value >= star_val {
+            // fully lit star
+            star_mesh(ui.painter(), center, radius, STAR);
+        } else if value >= star_val - 0.5 {
+            // half star: the colored LEFT half over the gray star,
+            // clipped EXACTLY at the star's vertical axis
+            let left_half = egui::Rect::from_min_max(
+                egui::pos2(center.x - radius - 1.0, center.y - radius - 1.0),
+                egui::pos2(center.x, center.y + radius + 1.0),
+            );
+            let clipped = ui.painter().with_clip_rect(left_half);
+            star_mesh(&clipped, center, radius, STAR);
+        }
+    }
+}
+
 fn star_rating(ui: &mut egui::Ui, value: &mut String) {
     // golden yellow like the stars{N}.png icons in view mode
     const STAR: egui::Color32 = egui::Color32::from_rgb(240, 208, 80);
@@ -4546,42 +4899,15 @@ fn star_rating(ui: &mut egui::Ui, value: &mut String) {
         let frac = x - idx * pitch;
         hover_val = Some(idx + if frac < pitch * 0.5 { 0.5 } else { 1.0 });
     }
-    // a 5-point star is CONCAVE — Shape::convex_polygon tessellates
-    // it wrong ("crooked stars"); draw it as a fan of 10 triangles
-    // from the star center instead (WHITE_UV on the default/font
-    // texture renders a solid color)
-    let draw_star = |painter: &egui::Painter, center: egui::Pos2, fill: egui::Color32| {
-        let pts = star_points(center, radius);
-        let mut mesh = egui::Mesh::default();
-        mesh.vertices.reserve(11);
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: center,
-            uv: egui::epaint::WHITE_UV,
-            color: fill,
-        });
-        for p in &pts {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: *p,
-                uv: egui::epaint::WHITE_UV,
-                color: fill,
-            });
-        }
-        for k in 0..10 {
-            mesh.indices.push(0);
-            mesh.indices.push(1 + k as u32);
-            mesh.indices.push(1 + (k + 1) % 10);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-    };
     let shown = hover_val.unwrap_or(cur);
     for i in 0..5i32 {
         let center = rect.left_top() + egui::vec2(i as f32 * pitch + pitch * 0.5, 12.0);
         let star_val = (i + 1) as f32;
         // empty star background
-        draw_star(ui.painter(), center, crate::breeze::BG_FIELD);
+        star_mesh(ui.painter(), center, radius, crate::breeze::pal().bg_field);
         if shown >= star_val {
             // fully lit star
-            draw_star(ui.painter(), center, STAR);
+            star_mesh(ui.painter(), center, radius, STAR);
         } else if shown >= star_val - 0.5 {
             // half star: the same star clipped EXACTLY at its
             // vertical axis (the hover boundary is the same line)
@@ -4590,7 +4916,7 @@ fn star_rating(ui: &mut egui::Ui, value: &mut String) {
                 egui::pos2(center.x, center.y + radius + 1.0),
             );
             let clipped = ui.painter().with_clip_rect(left_half);
-            draw_star(&clipped, center, STAR);
+            star_mesh(&clipped, center, radius, STAR);
         }
     }
     let clicked = resp.clicked();
@@ -4656,5 +4982,23 @@ fn field_title_ru(name: &str, fallback: &str) -> String {
         "comments" => t("Комментарии").into(),
         "bibtex-key" => t("Ключ BibTeX").into(),
         _ => fallback.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ЭТАП 39: the half-star rating parser — the stored "3.5" must
+    /// become 3.5 (the old i64 parse produced 0 and the table showed
+    /// plain text instead of stars).
+    #[test]
+    fn rating_parse_accepts_halves() {
+        assert_eq!(parse_rating("3.5"), Some(3.5));
+        assert_eq!(parse_rating("3"), Some(3.0));
+        assert_eq!(parse_rating("5"), Some(5.0));
+        assert_eq!(parse_rating("0"), None);
+        assert_eq!(parse_rating(""), None);
+        assert_eq!(parse_rating("abc"), None);
     }
 }

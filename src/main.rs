@@ -33,6 +33,10 @@ use eframe::egui;
 fn main() -> eframe::Result<()> {
     // the saved interface language (Settings → Язык)
     crate::i18n::set_lang(&crate::config::get("lang"));
+    // the saved theme (Settings → Тема): Breeze Light when chosen
+    if crate::config::get("theme") == "light" {
+        crate::breeze::set_light_mode(true);
+    }
     // screenshot helper (testing): TELLICO_SHOT=fields|edit|newcoll
     // opens the given dialog on the first frame
     let shot = std::env::var("TELLICO_SHOT").unwrap_or_default();
@@ -259,11 +263,18 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("title".into(), "\u{1F525} Книга огня".into()),
                 ("author".into(), "\u{1F60E} Автор Крутой".into()),
             ]);
+            // этап 39: a SKIN-TONE sequence (emoji + U+1F3FD) and a ZWJ
+            // family — both must render as ONE color glyph, not as the
+            // emoji plus a skin-color square
+            app.add_entry(&[
+                ("title".into(), "\u{1F44D}\u{1F3FD} Тон кожи".into()),
+                ("author".into(), "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466} Семья".into()),
+            ]);
             app.add_entry(&[
                 ("title".into(), "Просто книга".into()),
                 ("author".into(), "Автор Простой".into()),
             ]);
-            app.current_entry = Some(app.doc.cur().entries[0].borrow().id);
+            app.current_entry = Some(app.doc.cur().entries[1].borrow().id);
         }
         "crosspanel" => {
             // ЭТАП 35: the details panel of a book with a
@@ -322,6 +333,44 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             if let Some(g) = app.doc.link_groups.first() {
                 app.link_graph_group = Some(g.id);
             }
+        }
+        "graphmulti" => {
+            // ЭТАП 39: the graph of a CROSS-collection group — the
+            // panels show the home collection in parentheses on the
+            // SECOND line; the display-type combo sits after the zoom
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[("title".into(), "Книга одна".into())]);
+            app.add_entry(&[("title".into(), "Книга две".into())]);
+            let mut c = crate::data::collection::Collection::new(
+                crate::data::collection::CollectionType::ComicBook,
+            );
+            crate::collections::add_default_fields(&mut c);
+            c.title = "Комиксы".into();
+            app.doc.add_collection(c);
+            let cid = app.doc.alloc_entry_id();
+            let mut e = crate::data::entry::Entry::new(cid);
+            e.set_field("title", "Ран", true);
+            app.doc.collections[1].add_entry(e);
+            // add_collection above made the COMICS the active one; the
+            // link group below lives in the BOOKS (collection 0)
+            app.doc.active = 0;
+            app.update_entry(1, &[("related".into(), format!("1; 2; {}", cid))]);
+            app.open_dialog(crate::app::Dialog::LinkGroups);
+            if let Some(g) = app.doc.link_groups.first() {
+                app.link_graph_group = Some(g.id);
+            }
+        }
+        "graphfree" => {
+            // ЭТАП 39: the same cross-collection graph in the FREE
+            // mode — the panels are draggable, the reset button (the
+            // aligned-panels icon) shows next to the combo
+            app.shot_mode = "graphmulti".into();
+            crate::apply_shot_mode(app);
+            app.shot_mode = "graphfree".into();
+            app.link_graph_layout = 2;
         }
         "firstfield" => {
             // ЭТАП 36: a formerly EMPTY collection (the real
@@ -390,6 +439,9 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
         }
         "rating" => {
             // the editor with the interactive half-star rating picker
+            // AND the details panel + the table column with the SAME
+            // 3.5 value — both display modes must show 3.5 STARS
+            // (этап 39), not text
             app.new_collection(crate::data::collection::CollectionType::Book);
             // move the rating field right after the title
             if let Some(pos) = app
@@ -404,9 +456,15 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
             app.add_entry(&[
                 ("title".into(), "Книга с оценкой".into()),
-                ("rating".into(), "3".into()),
+                ("rating".into(), "3.5".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга без оценки".into()),
+                ("rating".into(), "5".into()),
             ]);
             app.begin_edit(1);
+            // the details panel shows the same half stars
+            app.current_entry = Some(1);
         }
         "fieldsdlg" => {
             // Поля коллекции + its child window Добавить поле
@@ -562,6 +620,26 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             ]);
             app.update_entry(1, &[("related".into(), "2; 3".into())]);
             app.current_entry = Some(1);
+        }
+        "settings" => {
+            // ЭТАП 39: the Settings dialog with the language AND the
+            // Breeze Dark / Breeze Light theme combo
+            app.open_dialog(crate::app::Dialog::Settings);
+        }
+        "printdlg" => {
+            // ЭТАП 39: the print preview — the header shows the
+            // collection name with the grouping in parentheses, no
+            // "Title" column header line
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            for k in 1..=6 {
+                app.add_entry(&[
+                    ("title".into(), format!("Книга {:02} о море", k)),
+                    ("author".into(), format!("Автор {}ов", k)),
+                    ("year".into(), format!("{}", 1990 + k)),
+                ]);
+            }
+            app.print_group_field = Some("author".into());
+            app.open_dialog(crate::app::Dialog::Print);
         }
         _ => {}
     }

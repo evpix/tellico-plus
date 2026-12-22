@@ -32,6 +32,9 @@ wayland-backend = { version = "0.3", features = ["dlopen"], optional = true }
 chrono = "0.4"
 serde_json = "1"
 arboard = "3"
+# grapheme clusters for emoji rendering (этап 39): an emoji + skin
+# tone modifier / VS16 / ZWJ sequence is ONE cluster, one glyph
+unicode-segmentation = "1"
 swash = { version = "0.2", default-features = false, features = ["scale", "render", "std"] }
 
 [features]

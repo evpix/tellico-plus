@@ -196,6 +196,18 @@ pub struct TellicoApp {
     pub link_graph_zoom: f32,
     /// the link-graph pan offset (этап 36)
     pub link_graph_pan: egui::Vec2,
+    /// the link-graph layout type (этап 39): 0 = horizontal chain,
+    /// 1 = vertical chain, 2 = free dragging of the panels
+    pub link_graph_layout: u8,
+    /// freely dragged panel positions of the free mode (этап 39):
+    /// (group id, member entry id) -> panel center in view units
+    pub link_graph_free: std::collections::HashMap<(i64, i64), egui::Pos2>,
+    /// groups whose SAVED free positions were parsed from the config
+    /// (once per open — avoids re-parsing every frame)
+    pub link_graph_cfg_loaded: std::collections::HashSet<i64>,
+    /// the panel being dragged in the free mode: (entry id, last
+    /// pointer position)
+    pub link_graph_drag: Option<(i64, egui::Pos2)>,
     /// per-LINK-FIELD custom display names typed in the entry editor
     /// («своё имя связи», этап 36): (field name, typed label)
     pub edit_link_labels: Vec<(String, String)>,
@@ -219,7 +231,6 @@ pub struct TellicoApp {
     pub new_field_name: Option<(String, String, i64, String, String, String)>,
     /// view mode: false = table, true = icon grid (entryiconview)
     pub view_icons: bool,
-    /// print options from the print dialog
     /// The chosen print GROUPING field (этап 38): None = no
     /// grouping. The print dialog combo sets it; the preview and the
     /// saved PDF both use it, and the choice stays for the session.
@@ -227,7 +238,6 @@ pub struct TellicoApp {
     /// The record the entries table should SCROLL to (этап 38) —
     /// set by a link click; consumed by draw_entries.
     pub scroll_to_entry: Option<crate::data::entry::EntryId>,
-    pub print_headers: bool,
     /// sort column and direction
     pub sort_col: String,
     pub sort_asc: bool,
@@ -317,6 +327,14 @@ impl TellicoApp {
             link_graph_group: None,
             link_graph_zoom: 1.0,
             link_graph_pan: egui::Vec2::ZERO,
+            link_graph_layout: match crate::config::get("graph_layout").as_str() {
+                "v" => 1,
+                "f" => 2,
+                _ => 0,
+            },
+            link_graph_free: Default::default(),
+            link_graph_cfg_loaded: Default::default(),
+            link_graph_drag: None,
             edit_link_labels: Vec::new(),
             report_rendered: false,
             report_img_format: "PNG".into(),
@@ -330,7 +348,6 @@ impl TellicoApp {
             view_icons: false,
             print_group_field: None,
             scroll_to_entry: None,
-            print_headers: true,
             sort_col: "title".into(),
             sort_asc: true,
             filter_rules: Vec::new(),
@@ -866,7 +883,6 @@ impl TellicoApp {
                     &self.doc,
                     p,
                     self.print_group_field.as_deref(),
-                    self.print_headers,
                 )
                 {
                     Ok(n) => self.status =
@@ -1325,6 +1341,60 @@ impl TellicoApp {
                 }
             }
         }
+    }
+
+    /// The member's plain name plus its home collection SEPARATELY
+    /// (этап 39) — the graph panel draws the collection in
+    /// parentheses on its own second line.
+    pub fn link_member_name_coll(&self, id: EntryId) -> (String, Option<String>) {
+        match self.doc.find_entry(id) {
+            None => (crate::i18n::tf("(запись {} не найдена)", &[&id]), None),
+            Some((ci, e)) => {
+                let title = e.borrow().field("title");
+                if self.doc.collections.len() > 1 {
+                    (title, Some(self.doc.collections[ci].title.clone()))
+                } else {
+                    (title, None)
+                }
+            }
+        }
+    }
+
+    /// Parse the SAVED free positions of a group from the config
+    /// ("graph_free:{gid}" = "eid:x,y;…") into the state map — once
+    /// per dialog open (этап 39).
+    pub fn link_graph_load_free(&mut self, gid: i64, members: &[i64]) {
+        if self.link_graph_cfg_loaded.contains(&gid) {
+            return;
+        }
+        self.link_graph_cfg_loaded.insert(gid);
+        let raw = crate::config::get(&format!("graph_free:{}", gid));
+        for part in raw.split(';') {
+            let Some((eid, xy)) = part.split_once(':') else { continue };
+            let Ok(eid) = eid.trim().parse::<i64>() else { continue };
+            if !members.contains(&eid) {
+                continue;
+            }
+            let Some((x, y)) = xy.split_once(',') else { continue };
+            if let (Ok(x), Ok(y)) = (x.trim().parse::<f32>(), y.trim().parse::<f32>()) {
+                self.link_graph_free.insert((gid, eid), egui::pos2(x, y));
+            }
+        }
+    }
+
+    /// Store the group's free panel positions into the config (the
+    /// arrangement survives a restart, этап 39).
+    pub fn link_graph_save_free(&self, gid: i64, members: &[i64]) {
+        let s = members
+            .iter()
+            .filter_map(|m| {
+                self.link_graph_free
+                    .get(&(gid, *m))
+                    .map(|p| format!("{}:{},{}", m, p.x, p.y))
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        crate::config::set(&format!("graph_free:{}", gid), &s);
     }
 
     /// The member title with the collection name in parentheses for

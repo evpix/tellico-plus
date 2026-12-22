@@ -346,6 +346,10 @@ struct PrintLine {
 /// tellico-printing.xsl): title, total, groups with entries.
 pub struct PrintReport {
     title: String,
+    /// the TITLE of the grouping field (этап 39) — the report header
+    /// shows «Коллекция (Группировка)» so a saved PDF says what the
+    /// list is grouped by
+    group_label: Option<String>,
     total: usize,
     /// (group name, entries as (title, subtitle))
     groups: Vec<(String, Vec<(String, String)>)>,
@@ -358,8 +362,17 @@ impl PrintReport {
     /// is gone.
     pub fn from_document(doc: &Document, group_field: Option<&str>) -> PrintReport {
         let coll = &doc.cur();
+        // этап 39: the grouping field's user-facing title, shown in
+        // parentheses next to the collection name in the header
+        let group_label = match group_field {
+            Some(gf) if !gf.is_empty() => coll
+                .field_by_name(gf)
+                .map(|f| Self::strip_emoji(&f.borrow().title)),
+            _ => None,
+        };
         let mut report = PrintReport {
             title: Self::strip_emoji(&coll.title),
+            group_label,
             total: coll.entry_count(),
             groups: Vec::new(),
         };
@@ -441,16 +454,23 @@ impl PrintReport {
     /// The report lines for the egui PREVIEW — the same model the
     /// PDF pages are built from (этап 35).
     pub fn preview_lines(&self) -> Vec<(String, bool, f64)> {
-        self.lines(true)
+        self.lines()
             .into_iter()
             .map(|l| (l.text, l.bold, l.size))
             .collect()
     }
 
-    fn lines(&self, include_headers: bool) -> Vec<PrintLine> {
+    fn lines(&self) -> Vec<PrintLine> {
         let mut lines = Vec::new();
+        // этап 39: the collection name carries the grouping in
+        // parentheses; the former separate "Title" column header is
+        // gone (removed from the preview and the saved PDF)
+        let title = match &self.group_label {
+            Some(g) => format!("{} ({})", self.title, g),
+            None => self.title.clone(),
+        };
         lines.push(PrintLine {
-            text: self.title.clone(),
+            text: title,
             bold: true,
             size: 16.0,
             gap_before: 0.0,
@@ -468,14 +488,6 @@ impl PrintReport {
                     bold: true,
                     size: 12.0,
                     gap_before: 10.0,
-                });
-            }
-            if include_headers {
-                lines.push(PrintLine {
-                    text: "Title".into(),
-                    bold: true,
-                    size: 9.0,
-                    gap_before: 4.0,
                 });
             }
             for (title, meta) in entries {
@@ -500,7 +512,7 @@ impl PrintReport {
 
     /// Lay out the report into A4 pages of content streams. With the
     /// embedded font each command carries a hex string of glyph ids.
-    fn pages(&self, include_headers: bool, font: Option<(&TtfFont, &TtfFont)>) -> Vec<String> {
+    fn pages(&self, font: Option<(&TtfFont, &TtfFont)>) -> Vec<String> {
         #[allow(dead_code)]
         const PAGE_W: f64 = 595.0; // A4 points
         const PAGE_H: f64 = 842.0;
@@ -510,7 +522,7 @@ impl PrintReport {
         let bottom = MARGIN;
         let mut pages: Vec<Vec<String>> = vec![Vec::new()];
         let mut y = top;
-        for line in self.lines(include_headers) {
+        for line in self.lines() {
             let lh = line.size + 2.0;
             let need = line.gap_before + lh;
             if y - need < bottom {
@@ -547,9 +559,9 @@ impl PrintReport {
     }
 
     /// Write the whole PDF file bytes.
-    pub fn to_pdf(&self, include_headers: bool) -> Vec<u8> {
+    pub fn to_pdf(&self) -> Vec<u8> {
         let fonts = load_print_fonts();
-        let pages = self.pages(include_headers, fonts.as_ref().map(|(r, b)| (r, b)));
+        let pages = self.pages(fonts.as_ref().map(|(r, b)| (r, b)));
         let n_pages = pages.len();
         // objects (1-based): 1 catalog, 2 pages, then fonts (4 objects
         // per face), then page+content pairs
@@ -714,18 +726,17 @@ pub fn export_pdf(
     doc: &Document,
     path: &std::path::Path,
     group_field: Option<&str>,
-    include_headers: bool,
 ) -> Result<usize, String> {
     let report = PrintReport::from_document(doc, group_field);
-    let bytes = report.to_pdf(include_headers);
-    let n = pages_count(&report, include_headers);
+    let bytes = report.to_pdf();
+    let n = pages_count(&report);
     std::fs::write(path, bytes)
         .map_err(|e| format!("could not write {}: {}", path.display(), e))?;
     Ok(n)
 }
 
-fn pages_count(report: &PrintReport, include_headers: bool) -> usize {
-    report.pages(include_headers, None).len()
+fn pages_count(report: &PrintReport) -> usize {
+    report.pages(None).len()
 }
 
 #[allow(dead_code)]
@@ -763,7 +774,7 @@ mod tests {
     #[test]
     fn pdf_bytes_valid() {
         let doc = doc_with_books();
-        let bytes = PrintReport::from_document(&doc, None).to_pdf(true);
+        let bytes = PrintReport::from_document(&doc, None).to_pdf();
         assert!(bytes.starts_with(b"%PDF-1.4"));
         assert!(bytes.ends_with(b"%%EOF\n"));
         let s = String::from_utf8_lossy(&bytes);
@@ -775,7 +786,7 @@ mod tests {
     fn pdf_file_written() {
         let doc = doc_with_books();
         let tmp = std::env::temp_dir().join("tellico-print-test.pdf");
-        let n = export_pdf(&doc, &tmp, None, true).unwrap();
+        let n = export_pdf(&doc, &tmp, None).unwrap();
         assert!(n >= 1);
         let data = std::fs::read(&tmp).unwrap();
         assert!(data.len() > 500);
@@ -812,7 +823,7 @@ mod tests {
             let doc = doc_with_books();
             let mut report = PrintReport::from_document(&doc, None);
             report.title = "Книга одна".into();
-            let bytes = report.to_pdf(true);
+            let bytes = report.to_pdf();
             let s = String::from_utf8_lossy(&bytes);
             // the embedded CIDFontType2 font + raw TrueType stream
             assert!(s.contains("/Subtype /CIDFontType2"), "CID font");
@@ -828,6 +839,37 @@ mod tests {
         }
     }
 
+    /// ЭТАП 39: the report header carries the grouping next to the
+    /// collection name in parentheses, and the "Title" column header
+    /// line is gone — the preview and the PDF say what is grouped by.
+    #[test]
+    fn grouped_header_label_and_no_title_line() {
+        let doc = doc_with_books();
+        let coll_title = doc.cur().title.clone();
+        let field_title = doc
+            .cur()
+            .field_by_name("author")
+            .map(|f| f.borrow().title.clone())
+            .unwrap_or_default();
+        // grouped: "Коллекция (Группировка)"
+        let report = PrintReport::from_document(&doc, Some("author"));
+        let lines = report.preview_lines();
+        assert_eq!(
+            lines[0].0,
+            format!("{} ({})", coll_title, field_title),
+            "the header carries the grouping in parentheses"
+        );
+        assert!(
+            lines.iter().all(|(t, _, _)| t != "Title"),
+            "the Title column header must not be printed anymore"
+        );
+        // ungrouped: just the collection name, no parentheses
+        let plain = PrintReport::from_document(&doc, None);
+        let lines = plain.preview_lines();
+        assert_eq!(lines[0].0, doc.cur().title);
+        assert!(lines.iter().all(|(t, _, _)| t != "Title"));
+    }
+
     #[test]
     fn dump_visual_pdf() {
         let mut doc = doc_with_books();
@@ -841,7 +883,7 @@ mod tests {
             doc.cur_mut().add_entry(e);
         }
         let report = PrintReport::from_document(&doc, None);
-        let _ = std::fs::write("/tmp/tellico-visual.pdf", report.to_pdf(true));
+        let _ = std::fs::write("/tmp/tellico-visual.pdf", report.to_pdf());
     }
 
     /// The WinAnsi fallback transliterates Russian instead of "?".

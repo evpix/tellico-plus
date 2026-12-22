@@ -1,39 +1,106 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Breeze Dark visual style for Tellico+ — matches the KDE Tellico
-//! screenshots: panel colors, accent #1d99f3, selection highlight.
+//! Breeze visual style for Tellico+ — matches the KDE Tellico
+//! screenshots: panel colors, accent, selection highlight.
+//! ЭТАП 39: TWO palettes — Breeze Dark (the default) and Breeze
+//! Light; the Settings dialog switches between them live.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui;
 
+/// The full palette of one Breeze theme.
+pub struct Pal {
+    /// main window / menu / toolbar background
+    pub bg_window: egui::Color32,
+    /// dialog window background
+    pub bg_panel: egui::Color32,
+    /// input fields, table cells
+    pub bg_field: egui::Color32,
+    pub accent: egui::Color32,
+    pub text: egui::Color32,
+    pub text_dim: egui::Color32,
+    pub selection: egui::Color32,
+    pub warning: egui::Color32,
+    #[allow(dead_code)]
+    pub negative: egui::Color32,
+}
+
 /// Breeze Dark palette (KDE color scheme values).
-pub const BG_WINDOW: egui::Color32 = egui::Color32::from_rgb(49, 54, 59); // #31363b
-pub const BG_PANEL: egui::Color32 = egui::Color32::from_rgb(42, 46, 50); // #2a2e32
-pub const BG_FIELD: egui::Color32 = egui::Color32::from_rgb(31, 34, 38); // #1f2226
-pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(29, 153, 243); // #1d99f3
-pub const TEXT: egui::Color32 = egui::Color32::from_rgb(233, 237, 240); // #e9edf0
-pub const TEXT_DIM: egui::Color32 = egui::Color32::from_rgb(130, 137, 144); // #828990
-pub const SELECTION: egui::Color32 = egui::Color32::from_rgb(42, 100, 166);
-#[allow(dead_code)]
-pub const WARNING: egui::Color32 = egui::Color32::from_rgb(246, 185, 61);
-#[allow(dead_code)]
-pub const NEGATIVE: egui::Color32 = egui::Color32::from_rgb(239, 107, 100);
+pub const DARK: Pal = Pal {
+    bg_window: egui::Color32::from_rgb(49, 54, 59),   // #31363b
+    bg_panel: egui::Color32::from_rgb(42, 46, 50),    // #2a2e32
+    bg_field: egui::Color32::from_rgb(31, 34, 38),    // #1f2226
+    accent: egui::Color32::from_rgb(29, 153, 243),    // #1d99f3
+    text: egui::Color32::from_rgb(233, 237, 240),     // #e9edf0
+    text_dim: egui::Color32::from_rgb(130, 137, 144), // #828990
+    selection: egui::Color32::from_rgb(42, 100, 166),
+    warning: egui::Color32::from_rgb(246, 185, 61),
+    negative: egui::Color32::from_rgb(239, 107, 100),
+};
+
+/// Breeze Light palette (KDE Breeze Light color scheme values).
+pub const LIGHT: Pal = Pal {
+    bg_window: egui::Color32::from_rgb(239, 240, 241), // #eff0f1
+    bg_panel: egui::Color32::from_rgb(252, 252, 252),  // #fcfcfc
+    bg_field: egui::Color32::from_rgb(252, 252, 252),  // #fcfcfc
+    accent: egui::Color32::from_rgb(61, 174, 233),     // #3daee9
+    text: egui::Color32::from_rgb(49, 54, 59),         // #31363b
+    text_dim: egui::Color32::from_rgb(127, 140, 155),  // #7f8c9b
+    selection: egui::Color32::from_rgb(61, 174, 233), // #3daee9
+    warning: egui::Color32::from_rgb(246, 185, 61),
+    negative: egui::Color32::from_rgb(218, 73, 58),    // #da4453
+};
+
+static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
+
+/// True when the Breeze Light theme is active.
+pub fn is_light() -> bool {
+    LIGHT_MODE.load(Ordering::Relaxed)
+}
+
+/// Switch the global theme flag (no style application — used at
+/// startup BEFORE any context exists; the Settings dialog also calls
+/// `apply` right after to restyle live).
+pub fn set_light_mode(light: bool) {
+    LIGHT_MODE.store(light, Ordering::Relaxed);
+}
+
+/// The palette of the ACTIVE theme (dark by default).
+pub fn pal() -> &'static Pal {
+    if is_light() {
+        &LIGHT
+    } else {
+        &DARK
+    }
+}
+
+/// Apply the ACTIVE Breeze theme to an egui context (dark by default;
+/// Breeze Light when the Settings dialog switched to it).
+pub fn apply(ctx: &egui::Context) {
+    if is_light() {
+        apply_light(ctx);
+    } else {
+        apply_dark(ctx);
+    }
+}
 
 /// Apply the Breeze Dark visuals to an egui context.
-pub fn apply(ctx: &egui::Context) {
+fn apply_dark(ctx: &egui::Context) {
     // egui 0.38: styles are per-theme; the app is always Breeze Dark
     ctx.set_theme(egui::ThemePreference::Dark);
     let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     let v = &mut style.visuals;
 
     // Breeze panel colors
-    v.panel_fill = BG_WINDOW;
-    v.window_fill = BG_PANEL;
-    v.faint_bg_color = BG_WINDOW;
-    v.extreme_bg_color = BG_FIELD;
+    v.panel_fill = DARK.bg_window;
+    v.window_fill = DARK.bg_panel;
+    v.faint_bg_color = DARK.bg_window;
+    v.extreme_bg_color = DARK.bg_field;
     v.code = egui::style::CodeVisuals {
-        bg_color: BG_FIELD,
+        bg_color: DARK.bg_field,
         ..v.code
     };
-    v.widgets = widget_styles();
+    v.widgets = widget_styles_dark();
     for wv in [
         &mut v.widgets.noninteractive,
         &mut v.widgets.inactive,
@@ -44,13 +111,13 @@ pub fn apply(ctx: &egui::Context) {
         wv.corner_radius = egui::CornerRadius::same(4);
     }
     v.selection = egui::style::Selection {
-        bg_fill: SELECTION,
+        bg_fill: DARK.selection,
         // the color of the SELECTED TEXT itself: white on the dark
         // blue selection background (was the accent blue — hard to
         // read)
         stroke: egui::Stroke::new(1.0, egui::Color32::WHITE),
     };
-    v.hyperlink_color = ACCENT;
+    v.hyperlink_color = DARK.accent;
     // этап 37: a UNIFORM 4px padding around every interface element
     // — above, below, left and right — so the main window looks
     // evenly spaced
@@ -61,25 +128,83 @@ pub fn apply(ctx: &egui::Context) {
     v.window_corner_radius = egui::CornerRadius::same(6);
     v.menu_corner_radius = egui::CornerRadius::same(6);
     // hover/active Breeze blue
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, DARK.accent);
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, DARK.accent);
     ctx.set_style_of(egui::Theme::Dark, style);
 }
 
-fn widget_styles() -> egui::style::Widgets {
+/// Apply the Breeze Light visuals to an egui context (этап 39).
+fn apply_light(ctx: &egui::Context) {
+    ctx.set_theme(egui::ThemePreference::Light);
+    let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
+    let v = &mut style.visuals;
+
+    v.panel_fill = LIGHT.bg_window;
+    v.window_fill = LIGHT.bg_panel;
+    v.faint_bg_color = LIGHT.bg_window;
+    v.extreme_bg_color = LIGHT.bg_field;
+    v.code = egui::style::CodeVisuals {
+        bg_color: LIGHT.bg_field,
+        ..v.code
+    };
+    v.widgets = widget_styles_light();
+    for wv in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        wv.corner_radius = egui::CornerRadius::same(4);
+    }
+    v.selection = egui::style::Selection {
+        bg_fill: LIGHT.selection,
+        // the SELECTED TEXT stays white on the blue selection
+        stroke: egui::Stroke::new(1.0, egui::Color32::WHITE),
+    };
+    v.hyperlink_color = LIGHT.accent;
+    // the same uniform 4px padding as the dark theme
+    style.spacing.item_spacing = egui::vec2(4.0, 4.0);
+    style.spacing.button_padding = egui::vec2(4.0, 4.0);
+    style.spacing.menu_margin = egui::Margin::same(4);
+    v.window_corner_radius = egui::CornerRadius::same(6);
+    v.menu_corner_radius = egui::CornerRadius::same(6);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, LIGHT.accent);
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, LIGHT.accent);
+    ctx.set_style_of(egui::Theme::Light, style);
+}
+
+fn widget_styles_dark() -> egui::style::Widgets {
     let mut w = egui::style::Widgets::dark();
     // Breeze buttons: transparent bg, light frame on hover
     let line = egui::Color32::from_rgb(63, 68, 74);
-    w.noninteractive.bg_fill = BG_WINDOW;
+    w.noninteractive.bg_fill = DARK.bg_window;
     w.noninteractive.bg_stroke = egui::Stroke::new(1.0, line);
-    w.inactive.bg_fill = BG_WINDOW;
+    w.inactive.bg_fill = DARK.bg_window;
     w.inactive.bg_stroke = egui::Stroke::new(1.0, line);
     w.hovered.bg_fill = egui::Color32::from_rgb(60, 66, 72);
-    w.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    w.hovered.bg_stroke = egui::Stroke::new(1.0, DARK.accent);
     w.active.bg_fill = egui::Color32::from_rgb(43, 122, 196);
-    w.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    w.open.bg_fill = BG_WINDOW;
-    w.open.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    w.active.bg_stroke = egui::Stroke::new(1.0, DARK.accent);
+    w.open.bg_fill = DARK.bg_window;
+    w.open.bg_stroke = egui::Stroke::new(1.0, DARK.accent);
+    w
+}
+
+fn widget_styles_light() -> egui::style::Widgets {
+    let mut w = egui::style::Widgets::light();
+    // Breeze Light buttons: light gray bg, gray frame, blue hover
+    let line = egui::Color32::from_rgb(194, 199, 206); // #c2c7ce
+    w.noninteractive.bg_fill = LIGHT.bg_window;
+    w.noninteractive.bg_stroke = egui::Stroke::new(1.0, line);
+    w.inactive.bg_fill = LIGHT.bg_window;
+    w.inactive.bg_stroke = egui::Stroke::new(1.0, line);
+    w.hovered.bg_fill = egui::Color32::from_rgb(227, 233, 238);
+    w.hovered.bg_stroke = egui::Stroke::new(1.0, LIGHT.accent);
+    w.active.bg_fill = egui::Color32::from_rgb(61, 174, 233);
+    w.active.bg_stroke = egui::Stroke::new(1.0, LIGHT.accent);
+    w.open.bg_fill = LIGHT.bg_window;
+    w.open.bg_stroke = egui::Stroke::new(1.0, LIGHT.accent);
     w
 }
 
@@ -87,17 +212,36 @@ fn widget_styles() -> egui::style::Widgets {
 mod tests {
     use super::*;
 
+    fn l(c: egui::Color32) -> u32 {
+        (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114) / 1000
+    }
+
     #[test]
-    fn palette_is_dark() {
+    fn palette_dark_is_dark() {
         // the three main backgrounds must be dark and field darkest
-        let l = |c: egui::Color32| {
-            (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114) / 1000
-        };
-        assert!(l(BG_WINDOW) < 80);
-        assert!(l(BG_PANEL) < 80);
-        assert!(l(BG_FIELD) < l(BG_WINDOW));
-        assert_eq!(ACCENT.r(), 29);
-        assert_eq!(ACCENT.g(), 153);
-        assert_eq!(ACCENT.b(), 243);
+        assert!(l(DARK.bg_window) < 80);
+        assert!(l(DARK.bg_panel) < 80);
+        assert!(l(DARK.bg_field) < l(DARK.bg_window));
+        assert_eq!(DARK.accent.r(), 29);
+        assert_eq!(DARK.accent.g(), 153);
+        assert_eq!(DARK.accent.b(), 243);
+        // pal() returns DARK while the light mode is off
+        set_light_mode(false);
+        assert!(!is_light());
+        assert_eq!(pal().bg_window, DARK.bg_window);
+    }
+
+    #[test]
+    fn palette_light_is_light() {
+        // the light backgrounds are bright, the text is dark
+        assert!(l(LIGHT.bg_window) > 200);
+        assert!(l(LIGHT.bg_panel) > 240);
+        assert!(l(LIGHT.text) < 80);
+        assert!(l(LIGHT.text_dim) < 200);
+        // the flag flips pal()
+        set_light_mode(true);
+        assert!(is_light());
+        assert_eq!(pal().bg_window, LIGHT.bg_window);
+        set_light_mode(false);
     }
 }

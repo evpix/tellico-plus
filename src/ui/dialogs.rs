@@ -8,7 +8,7 @@ use eframe::egui;
 use crate::i18n::{t, tf};
 use crate::app::{Dialog, TellicoApp};
 use crate::charts::{compute, ReportType};
-use crate::ui::TEXT;
+use crate::breeze::pal;
 
 impl TellicoApp {
     // ---------- Filter dialog (filterdialog.cpp) ----------
@@ -93,6 +93,10 @@ impl TellicoApp {
         let mut open = true;
         let mut do_render = false;
         egui::Window::new(t("Отчёт-диаграмма"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("chart-report"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(520.0)
@@ -220,7 +224,7 @@ impl TellicoApp {
                             let galley = ui.painter().layout_no_wrap(
                                 format!("{}", bar.value),
                                 egui::FontId::proportional(9.5),
-                                TEXT,
+                                pal().text,
                             );
                             ui.painter().galley(
                                 egui::pos2(
@@ -228,7 +232,7 @@ impl TellicoApp {
                                     inner.bottom() - h - galley.size().y - 2.0,
                                 ),
                                 galley,
-                                TEXT,
+                                pal().text,
                             );
                             // the label below, wrapped by the column
                             // width (a long group name fits)
@@ -304,6 +308,10 @@ impl TellicoApp {
         let mut open = true;
         let mut do_export = false;
         egui::Window::new(t("Экспорт"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("export-dialog"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -358,6 +366,10 @@ impl TellicoApp {
         let mut open = true;
         let mut request_pick: Option<crate::filedlg::FileDialogRequest> = None;
         egui::Window::new(t("Импорт"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("import-dialog"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .show(ctx, |ui| {
@@ -436,6 +448,10 @@ impl TellicoApp {
         // live language choice (applied immediately, saved on Save)
         let mut lang = crate::i18n::lang().to_string();
         egui::Window::new(t("Настройки"))
+            // этап 39: a STABLE id — the title changes with the interface
+            // language; a title-derived id made egui treat the window as
+            // NEW on every switch (the window jumped to a cascade slot)
+            .id(egui::Id::unique("settings-dialog"))
             .default_pos(self.dialog_pos())
             .open(&mut open)
             .default_width(460.0)
@@ -465,6 +481,33 @@ impl TellicoApp {
                     // through t() again on the next frame
                     if crate::i18n::lang() != lang {
                         crate::i18n::set_lang(&lang);
+                    }
+                });
+                ui.separator();
+                // этап 39: the theme switch — Breeze Dark / Breeze
+                // Light, applied live and saved into the config
+                ui.heading(t("Тема оформления"));
+                ui.horizontal(|ui| {
+                    ui.label(t("Тема:"));
+                    let light = crate::breeze::is_light();
+                    let mut pick = light;
+                    egui::ComboBox::from_id_salt("settings-theme")
+                        .selected_text(if light {
+                            t("Breeze Light")
+                        } else {
+                            t("Breeze Dark")
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, false, t("Breeze Dark"));
+                            ui.selectable_value(&mut pick, true, t("Breeze Light"));
+                        });
+                    if pick != light {
+                        // live switch, like the language
+                        crate::breeze::set_light_mode(pick);
+                        crate::config::set("theme", if pick { "light" } else { "dark" });
+                        crate::breeze::apply(ctx);
+                        // the icons must be re-rendered for the theme
+                        self.icon_cache.clear();
                     }
                 });
                 ui.separator();
