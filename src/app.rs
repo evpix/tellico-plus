@@ -174,6 +174,9 @@ pub struct TellicoApp {
     pub table_bufs: Vec<(String, String)>,
     /// edit id (0 = new)
     pub edit_id: EntryId,
+    /// ПКМ по строке записи в таблице: контекстное меню
+    /// «Редактировать»/«Удалить» конкретной записи
+    pub entry_menu: Option<(EntryId, egui::Pos2)>,
     /// lend buffer: borrower name
     pub lend_borrower: String,
     pub lend_due: String,
@@ -325,6 +328,7 @@ impl TellicoApp {
             edit_buf: Vec::new(),
             table_bufs: Vec::new(),
             edit_id: 0,
+            entry_menu: None,
             lend_borrower: String::new(),
             lend_due: String::new(),
             field_editor: Vec::new(),

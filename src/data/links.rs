@@ -503,9 +503,10 @@ pub fn collection_removed(doc: &mut Document, coll_idx: usize) {
     if doc.collections.is_empty() {
         return;
     }
-    if doc.active >= doc.collections.len() {
-        doc.active = doc.collections.len() - 1;
-    }
+    // ПЕРЕКЛЮЧЕНИЕ НА ПЕРВУЮ коллекцию списка: после удаления
+    // показываются записи ПЕРВОЙ оставшейся коллекции (раньше
+    // активной становилась ПОСЛЕДНЯЯ, т.е. len-1)
+    doc.active = 0;
 }
 
 #[cfg(test)]

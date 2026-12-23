@@ -98,13 +98,40 @@ pub fn apply(ctx: &egui::Context) {
         };
         s.visuals.table.header_stroke = egui::Stroke::new(1.0, line);
         s.visuals.table.column_stroke = egui::Stroke::new(1.0, line);
+        // ШАХМАТНЫЙ ФОН списка записей (как Krusader): ЧЁТНЫЕ строки
+        // чуть СВЕТЛЕЕ, нечётные — базовый фон; чередование через
+        // запись до конца списка, на всю ширину (пример из вложения
+        // example_background.png: 56/56/56 и 46/46/46)
+        s.visuals.table.striped = true;
+        s.visuals.table.stripe_fill = Some(if is_light() {
+            // светлая тема: полоса чуть ТЕМНЕЕ фона (пример 46 vs 56)
+            egui::Color32::from_rgb(244, 245, 247)
+        } else {
+            // тёмная тема: полоса чуть СВЕТЛЕЕ фона (56 vs 46 в примере)
+            egui::Color32::from_rgb(57, 62, 68)
+        });
+        // ВЫДЕЛЕНИЕ (hover/selected) НА ВСЮ ширину строки таблицы —
+        // заливка ЯВНАЯ и постоянная (не «растёт» с контентом):
+        // Breeze selection 61,174,253 с прозрачностью
+        let sel = egui::Color32::from_rgba_premultiplied(61, 174, 253, 96);
+        let hov = if is_light() {
+            egui::Color32::from_rgba_premultiplied(61, 174, 253, 28)
+        } else {
+            egui::Color32::from_rgba_premultiplied(61, 174, 253, 38)
+        };
+        s.visuals.table.hovered_row_fill = Some(hov);
+        s.visuals.table.selected_row_fill = Some(sel);
         // FLOATING с постоянной полупрозрачной полосой: трек
         // прозрачен (никогда не сливается с фоном), хендл — цвет
         // текста (foreground), всегда видим; при наведении
         // расширяется до полной ширины
         let mut scroll = egui::style::ScrollStyle::floating();
         scroll.bar_inner_margin = 0.0;
-        scroll.bar_outer_margin = 0.0;
+        // ОТСТУП 6px от края панели: между скроллбаром и ВЕРТИКАЛЬНЫМ
+        // РАЗДЕЛИТЕЛЕМ соседней панели (список записей ↔ панель
+        // просмотра записи) остаётся 6 пикселей; СИММЕТРИЧНО у
+        // панели «Группа» — все скроллбары в 6px от своих границ
+        scroll.bar_outer_margin = 6.0;
         scroll.floating_width = 3.0; // тонкая полоса в покое
         scroll.floating_allocated_width = 6.0;
         scroll.dormant_handle_opacity = 0.55;

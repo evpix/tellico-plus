@@ -65,6 +65,67 @@ impl TellicoApp {
 
     /// A small INLINE icon from the icon cache (
     /// PNG icon file next to a label.
+    /// ЗЕЛЁНАЯ галочка Breeze (перекраска векторной иконки
+    /// «checkmark» в зелёный, как у зелёной эмодзи-галочки ✅):
+    /// маркер «выбрано/связано» в окнах связей
+    fn green_checkmark(
+        &mut self,
+        ctx: &egui::Context,
+        h: f32,
+    ) -> Option<(egui::TextureHandle, egui::Vec2)> {
+        self.icon_cache.texture_sized_color(
+            ctx,
+            "checkmark",
+            h,
+            egui::Color32::from_rgb(46, 204, 113), // #2ecc73 emerald
+        )
+    }
+
+    /// СТРОКА СПИСКА НА ВСЮ ШИРИНУ с выделением: hover и selected
+    /// заливают ВСЮ доступную ширину панели (не ширину текста) и
+    /// НЕ растут со временем — rect фиксирован available_width.
+    /// Возвращает response selectable_label (клики).
+    fn full_width_selectable(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: bool,
+        text: &str,
+    ) -> egui::Response {
+        let w = ui.available_width();
+        let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+        // Заливка ПОД текстом: на всю ширину строки
+        let hovered = resp.hovered();
+        if selected {
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                egui::Color32::from_rgba_premultiplied(61, 174, 253, 96),
+            );
+        } else if hovered {
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                egui::Color32::from_rgba_premultiplied(61, 174, 253, 38),
+            );
+        } else {
+            // шахматка НЕ нужна вне таблицы (таблица красит своё)
+            ui.painter().rect_filled(rect, 0.0, egui::Color32::TRANSPARENT);
+        }
+        // текст ПОВЕРХ заливки, по левому краю
+        ui.put(
+            rect,
+            egui::Label::new(
+                egui::RichText::new(text)
+                    .color(pal().text)
+                    .strong(),
+            )
+            .selectable(false)
+            .truncate(),
+        );
+        resp
+    }
+
     fn ui_icon(&mut self, ui: &mut egui::Ui, name: &str, h: f32) {
         if let Some((tex, size)) = self.icon_cache.texture_sized(ui.ctx(), name, h) {
             ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.id(), size)));
@@ -144,6 +205,7 @@ impl TellicoApp {
         });
         self.draw_copy_menu(&ctx);
         self.draw_table_menu(&ctx);
+        self.draw_entry_menu(&ctx);
         // toolbar under the menu, like the KDE KToolBar — the SAME
         // fill as the menu bar (style panel_fill; Frame::new() alone
         // has no fill and let the black window background show
@@ -221,9 +283,7 @@ impl TellicoApp {
                 egui::Frame::new()
                     .fill(ui.style().visuals.panel_fill)
                     // right = 0: the entries table's scrollbar sits
-                    // flush against the details panel's separator (the
-                    // 4px margin showed as a 10-15px gap between the
-                    // scrollbar and the view panel)
+                    // flush against the details panel's separator
                     .inner_margin(egui::Margin {
                         left: 4,
                         right: 0,
@@ -556,6 +616,10 @@ impl TellicoApp {
         // the window closure (the closure holds &mut self through
         // .open(&mut self.link_pick_open))
         let link_icon = self.icon_cache.texture_sized(ctx, "tb-links", 16.0);
+        // ЗЕЛЁНАЯ галочка Breeze для уже-связанных записей —
+        // рендерится ДО окна (внутри .show-замыкания нельзя
+        // мутировать self.icon_cache: self уже занят .open())
+        let green_check = self.green_checkmark(ctx, 16.0);
         // the ids ALREADY linked in the field being edited (shown
         // with a ✅ mark and as selected in the list below)
         let already_linked: Vec<i64> = self
@@ -650,6 +714,9 @@ impl TellicoApp {
                 // the listed collection: the chosen one, or the
                 // active one when the file holds a single collection
                 let list_coll = self.link_pick_coll.unwrap_or(self.doc.active);
+                // ЗЕЛЁНАЯ галочка — уже отрендерена ДО окна
+                // (self.icon_cache внутри замыкания недоступен)
+                let check_tex = green_check.clone();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
@@ -667,7 +734,9 @@ impl TellicoApp {
                             continue;
                         }
                         // already-linked entries show as selected
-                        // with a ✅ checkmark
+                        // with a GREEN Breeze checkmark (was a ✅
+                        // emoji before): the icon is drawn BEFORE the
+                        // row text and painted green like the emoji
                         let linked = already_linked.contains(&id);
                         // an entry of ANOTHER collection carries its
                         // collection name in parentheses (
@@ -676,21 +745,29 @@ impl TellicoApp {
                         } else {
                             String::new()
                         };
-                        let row_text = if linked {
-                            format!("✅ #{} — {}{}", id, title, coll_mark)
+                        let row_text = format!("#{} — {}{}", id, title, coll_mark);
+                        let check = if linked {
+                            check_tex.clone()
                         } else {
-                            format!("#{} — {}{}", id, title, coll_mark)
+                            None
                         };
-                        if ui
-                            .selectable_label(
-                                linked,
-                                egui::RichText::new(&row_text).color(pal().text),
-                            )
-                            .clicked()
-                        {
-                            pick = Some(id);
-                            close = true;
-                        }
+                        ui.horizontal(|ui| {
+                            if let Some((tex, sz)) = check {
+                                ui.add_space(2.0);
+                                ui.image((tex.id(), sz));
+                                ui.add_space(2.0);
+                            }
+                            if ui
+                                .selectable_label(
+                                    linked,
+                                    egui::RichText::new(&row_text).color(pal().text),
+                                )
+                                .clicked()
+                            {
+                                pick = Some(id);
+                                close = true;
+                            }
+                        });
                     }
                 });
             });
@@ -940,6 +1017,9 @@ impl TellicoApp {
         let mut act_fields = false;
         let mut act_report = false;
         let mut act_links = false;
+        // «Коллекция» (тулбар): окно СОЗДАНИЯ коллекции в текущем
+        // файле (как пункт меню «Создать коллекцию»)
+        let mut act_add_coll = false;
         // wrap planning: the toolbar splits into four groups (actions,
         // entries, grouping combo, filter box+button). Groups that do
         // not fit move to the NEXT line as a whole — the filter box
@@ -969,8 +1049,12 @@ impl TellicoApp {
             t("Печать"),
             t("Отчёты"),
         ];
-        let l2 = [t("Запись"), t("Поля"), t("Связи")];
-        let l3 = [t("Группировать")];
+        // кнопка «Коллекция» (создание коллекции) добавлена после
+        // «Запись»; ВЫПАДАЮЩИЙ список «Группировать» справа от
+        // кнопки «Связи» УБРАН вместе с одним соседним вертикальным
+        // разделителем (группировка выбирается в левой панели
+        // «Группа» и в меню)
+        let l2 = [t("Запись"), t("Коллекция"), t("Поля"), t("Связи")];
         let l4 = [t("Поиск")];
         // first frame: static (conservative) estimates. Every later
         // frame: the widths MEASURED in the previous frame — the
@@ -980,7 +1064,9 @@ impl TellicoApp {
         let est = [
             est_w(ui, &l1.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
             est_w(ui, &l2.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
-            est_w(ui, &l3.iter().map(|s| s.as_str()).collect::<Vec<_>>()) + 170.0,
+            // группа 2 (комбо «Группировать») удалена — список
+            // группировки больше не стоит справа от кнопки «Связи»
+            0.0, // l3 больше не существует; группа 2 пуста
             // the filter box grows up to 190px + the Поиск button:
             // the estimate covers the WIDEST case so this group's row
             // never overflows (the box and the button stay together)
@@ -999,6 +1085,9 @@ impl TellicoApp {
         // the item spacing on both sides of it
         let gap = 6.0 + 2.0 * ui.style().spacing.item_spacing.x;
         for (gi, w) in gw.iter().enumerate() {
+            if *w <= 0.0 {
+                continue; // удалённая группа (комбо) не занимает места
+            }
             if cur > 0.0 && cur + w > avail {
                 rows.push(Vec::new());
                 cur = 0.0;
@@ -1059,9 +1148,14 @@ impl TellicoApp {
             if self.tool_clicked(ui, "tb-reports", &t("Отчёты")) {
                 act_report = true;
             } }
-            // Запись — add a new entry to the current collection
+            // Запись — add a new entry to the current collection;
+            // «Коллекция» right of it opens the CREATE-collection
+            // window (was reachable only through the menu before)
             1 => { if self.tool_clicked(ui, "tb-add-entry", &t("Запись")) {
                 act_add_entry = true;
+            }
+            if self.tool_clicked(ui, "tb-new-collection", &t("Коллекция")) {
+                act_add_coll = true;
             }
             // Поля + Связи right of it (
             // window, same as the «Коллекция» menu item
@@ -1071,40 +1165,10 @@ impl TellicoApp {
             if self.tool_clicked(ui, "tb-links", &t("Связи")) {
                 act_links = true;
             } }
-            // group-by combo
-            2 => {
-            // "Группировать" combo (group-by selector in the toolbar)
-            let groupable_any = self
-                .doc
-                .cur()
-                .fields
-                .iter()
-                .any(|f| f.borrow().allows_grouped());
-            if groupable_any {
-                let cur_title = self
-                    .doc
-                    .cur()
-                    .field_by_name(&self.group_field)
-                    .map(|f| f.borrow().title.clone())
-                    .unwrap_or_else(|| t("Группировать"));
-                egui::ComboBox::from_id_salt("tb-group")
-                    .selected_text(cur_title)
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for f in &self.doc.cur().fields {
-                            if f.borrow().allows_grouped() {
-                                let title = f.borrow().title.clone();
-                                let name = f.borrow().name.clone();
-                                ui.selectable_value(
-                                    &mut self.group_field,
-                                    name,
-                                    &format!("  {}  ", title),
-                                );
-                            }
-                        }
-                    });
-            }
-            }
+            // группа комбо «Группировать» УДАЛЕНА: выпадающий список
+            // справа от кнопки «Связи» больше не показывается
+            // (группировка задаётся в левой панели «Группа»)
+            2 => {}
             3 => {
             // Фильтр box + the Поиск button: typing does NOT touch the
             // entry list — the search runs only when the button (or
@@ -1154,8 +1218,7 @@ impl TellicoApp {
                     let _extra = (ui.style().spacing.item_spacing.x - base_sp).max(0.0);
                     let n_gaps = match gi {
                         0 => 4.0,
-                        1 => 3.0,
-                        2 => 1.0,
+                        1 => 4.0, // Запись, Коллекция, Поля, Связи
                         _ => 2.0,
                     };
                     measured[*gi] = (x1 - x0 - _extra * n_gaps).max(0.0);
@@ -1197,6 +1260,9 @@ impl TellicoApp {
         // apply deferred actions (borrow checker safe)
         if act_new_coll {
             self.open_dialog(Dialog::NewCollection);
+        }
+        if act_add_coll {
+            self.open_dialog(Dialog::AddCollection);
         }
         if act_open {
             self.request_file_dialog(crate::filedlg::FileDialogRequest::OpenCollection);
@@ -1422,23 +1488,61 @@ impl TellicoApp {
                     for (gname, entries) in groups {
                         let header = format!("{} ({})", gname, entries.len());
                         let wrapped = wrap_group_text(&header, wrap_w, ui);
-                        ui.collapsing(egui::RichText::new(wrapped).color(pal().text), |ui| {
-                            for e in &entries {
-                                let title = e.borrow().field("title");
-                                if ui.selectable_label(false, title).clicked() {
-                                    // like the table: a plain click selects ONE
-                                    // entry (the old code only changed the
-                                    // details view, leaving a stale selection)
-                                    let id = e.borrow().id;
-                                    let row = self
-                                        .sorted_visible()
-                                        .iter()
-                                        .position(|x| x.borrow().id == id)
-                                        .unwrap_or(0);
-                                    self.select_entry(id, row);
-                                }
-                            }
+                        // ЭМОДЗИ в заголовке группы — как в панели
+                        // просмотра записи: через emoji_rich (кэш с
+                        // Lanczos-предмасштабированием), не текстовым
+                        // глифом шрифта. Текст БЕЗ эмодзи ставим в
+                        // collapsing-хедер, эмодзи — рядом с ним
+                        let has_emoji = gname.chars().any(|c| {
+                            let u = c as u32;
+                            (0x1F000..=0x1FAFF).contains(&u)
+                                || (0x2600..=0x27BF).contains(&u)
+                                || (0x2B00..=0x2BFF).contains(&u)
                         });
+                        ui.collapsing(
+                            egui::RichText::new(&wrapped).color(pal().text),
+                            |ui| {
+                                for e in &entries {
+                                    let title = e.borrow().field("title");
+                                    // имя записи с эмодзи — тоже emoji_rich
+                                    // (как панель просмотра), не глиф шрифта
+                                    let title_has_emoji = title
+                                        .chars()
+                                        .any(|c| {
+                                            let u = c as u32;
+                                            (0x1F000..=0x1FAFF)
+                                                .contains(&u)
+                                                || (0x2600..=0x27BF)
+                                                    .contains(&u)
+                                                || (0x2B00..=0x2BFF)
+                                                    .contains(&u)
+                                        });
+                                    if title_has_emoji {
+                                        self.emoji_rich(ui, &title);
+                                    } else if ui
+                                        .selectable_label(false, &title)
+                                        .clicked()
+                                    {
+                                        // like the table: a plain click
+                                        // selects ONE entry (the old code
+                                        // only changed the details view,
+                                        // leaving a stale selection)
+                                        let id = e.borrow().id;
+                                        let row = self
+                                            .sorted_visible()
+                                            .iter()
+                                            .position(|x| x.borrow().id == id)
+                                            .unwrap_or(0);
+                                        self.select_entry(id, row);
+                                    }
+                                }
+                            },
+                        );
+                        // эмодзи-часть имени группы — ОТДЕЛЬНОЙ строкой
+                        // под хедером (сворачивание раскрывает записи)
+                        if has_emoji {
+                            self.emoji_rich(ui, &gname);
+                        }
                     }
                 });
         });
@@ -1556,13 +1660,26 @@ impl TellicoApp {
                 if w > 0.0 { w } else { base }
             })
             .collect();
-        // сумма не больше доступного: пропорциональное сжатие
+        // МИНИМАЛЬНАЯ ширина колонки — 4 СИМВОЛА текста: ширина
+        // четырёх символов шрифта Body (измеряем реально), не меньше
+        // 32px физически
+        let fid = egui::TextStyle::Body.resolve(ui.style());
+        let sym4 = ui.ctx().fonts_mut(|f| {
+            f.glyph_width(&fid, 'M') * 2.0 + f.glyph_width(&fid, 'n') * 2.0
+        });
+        let min_col_w = (sym4).max(32.0);
+        // сумма не больше доступного: РАВНОЦЕННОЕ пропорциональное
+        // сжатие (каждая колонка теряет ДОЛЮ своего размера) —
+        // НИ одна, включая ПОСЛЕДНЮЮ, не исчезает: минимум 4
+        // символа держит Column::range снизу
         {
             let sum = title_w + extra_w.iter().sum::<f32>();
             if sum > avail_w - 6.0 && sum > 0.0 {
                 let k = (avail_w - 6.0) / sum;
-                title_w *= k;
-                for w in extra_w.iter_mut() { *w = (*w).max(48.0) * k; }
+                title_w = (title_w * k).max(min_col_w);
+                for w in extra_w.iter_mut() {
+                    *w = (*w * k).max(min_col_w);
+                }
             }
         }
         use egui_extras::{Column, TableBuilder};
@@ -1595,9 +1712,20 @@ impl TellicoApp {
                 self.doc.cur().coll_type.to_int(),
                 extra.len()
             ))
-            .column(Column::initial(title_w).clip(true));
+            // range(min..): колонку нельзя сузить/сжать ниже
+            // 4 символов (минимум держит и ручной ресайз, и сжатие
+            // окна — ПОСЛЕДНЯЯ колонка никогда не исчезает)
+            .column(
+                Column::initial(title_w)
+                    .clip(true)
+                    .range(min_col_w..=f32::INFINITY),
+            );
         for w in &extra_w {
-            table = table.column(Column::initial(*w).clip(true));
+            table = table.column(
+                Column::initial(*w)
+                    .clip(true)
+                    .range(min_col_w..=f32::INFINITY),
+            );
         }
 
         // details panel) SCROLLS the table to the clicked record —
@@ -1679,13 +1807,21 @@ impl TellicoApp {
                     // the row index is needed for Shift-range selection
                     let list_ri_anchor = ri;
                     row.col(|ui| {
-                        if ui
-                            .selectable_label(
-                                selected,
-                                egui::RichText::new(&title).color(pal().text),
-                            )
-                            .clicked()
-                        {
+                        // ПКМ по строке: контекстное меню записи
+                        // («Редактировать» перед «Удалить»);
+                        // ЛКМ — обычный выбор записи
+                        let resp = ui.selectable_label(
+                            selected,
+                            egui::RichText::new(&title).color(pal().text),
+                        );
+                        if resp.secondary_clicked() {
+                            if let Some(pos) =
+                                ui.input(|i| i.pointer.latest_pos())
+                            {
+                                self.entry_menu = Some((id, pos));
+                            }
+                        }
+                        if resp.clicked() {
                             self.select_entry(id, list_ri_anchor.clone());
                         }
                     });
@@ -2113,6 +2249,75 @@ impl TellicoApp {
     /// The right-click menu on the entry table: a checkable list of
     /// every data field — a checked field shows as a table column
     /// (like the C++ column visibility menu on the header).
+    /// Контекстное меню ЗАПИСИ (ПКМ по строке в списке записей):
+    /// «Редактировать» (открывает редактирование этой записи —
+    /// она же остаётся выбранной и в списке связей редактора)
+    /// и «Удалить» (перед ней — редактирование стоит первым).
+    fn draw_entry_menu(&mut self, ctx: &egui::Context) {
+        let Some((entry_id, pos)) = self.entry_menu else {
+            return;
+        };
+        let id = egui::Id::unique("tellico-entry-menu");
+        let mut keep = true;
+        let mut do_edit = false;
+        let mut do_delete = false;
+        let ir = egui::Area::new(id)
+            .fixed_pos(pos + egui::vec2(2.0, 4.0))
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(150.0);
+                    ui.vertical_centered_justified(|ui| {
+                        // РЕДАКТИРОВАТЬ стоит ПЕРЕД «Удалить»: открывает
+                        // редактор записи; запись остаётся выбранной
+                        if ui.button(t("Редактировать")).clicked() {
+                            do_edit = true;
+                        }
+                        if ui.button(t("Удалить")).clicked() {
+                            do_delete = true;
+                        }
+                    });
+                });
+                ui.min_rect()
+            });
+        // закрытие: ЛКМ вне меню (сам открывший ПКМ не должен
+        // закрыть его в том же кадре) или уход курсора
+        let clicked_elsewhere =
+            ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
+        let menu_rect = ir.response.rect;
+        if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+            if !menu_rect.expand(6.0).contains(p) {
+                keep = false;
+            }
+        }
+        if clicked_elsewhere
+            && !menu_rect.contains(
+                ctx.input(|i| i.pointer.latest_pos()).unwrap_or(egui::Pos2::ZERO),
+            )
+        {
+            keep = false;
+        }
+        if do_edit {
+            // редактирование ЭТОЙ записи: begin_edit выделяет её
+            // (current_entry/selected) — в списке связей она
+            // отобразится выбранной (✓ зелёная галочка)
+            self.begin_edit(entry_id);
+            self.open_dialog(Dialog::EditEntry(entry_id));
+            keep = false;
+        }
+        if do_delete {
+            // удаление КОНКРЕТНОЙ записи (не всей выделенной группы):
+            self.selected.clear();
+            self.selected.insert(entry_id);
+            self.delete_selected();
+            keep = false;
+        }
+        if !keep {
+            self.entry_menu = None;
+        }
+    }
+
     fn draw_table_menu(&mut self, ctx: &egui::Context) {
         let Some(pos) = self.table_menu_pos else {
             return;
@@ -2669,6 +2874,9 @@ impl TellicoApp {
         let mut open = true;
         let mut open_group: Option<i64> = None;
         let mut open_graph: Option<i64> = None;
+        // ЗЕЛЁНАЯ breeze-галочка для ряда просматриваемой записи —
+        // рендер до .show (self занят замыканием окна)
+        let green_check_linklist = self.green_checkmark(ctx, 14.0);
         egui::Window::new(t("Список связей"))
 
             // language; a title-derived id made egui treat the window as
@@ -2727,12 +2935,32 @@ if graph_clicked {
                             // bold «•» leads every name and the home
                             // collection shows in parentheses for
                             // EVERY member (
+                            // the CURRENTLY VIEWED entry ends with a
+                            // GREEN Breeze checkmark AFTER its name and
+                            // parentheses (was a bare symbol before)
                             for m in &g.members {
                                 let label = format!(
                                     "  • {}",
                                     self.link_member_title_braced(*m)
                                 );
-                                if ui.selectable_label(false, &label).clicked() {
+                                let viewed = self.current_entry == Some(*m);
+                                let resp = ui
+                                    .horizontal(|ui| {
+                                        // строка на ВСЮЮ ширину с выделением
+                                        let resp = self
+                                            .full_width_selectable(ui, viewed, &label);
+                                        if viewed {
+                                            if let Some((tex, sz)) =
+                                                green_check_linklist.clone()
+                                            {
+                                                ui.add_space(2.0);
+                                                ui.image((tex.id(), sz));
+                                            }
+                                        }
+                                        resp
+                                    })
+                                    .inner;
+                                if resp.clicked() {
                                     // a member click shows THAT entry
                                     open_group = Some(-(*m));
                                 }
@@ -3623,6 +3851,9 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         let mut do_save = false;
         let do_delete = false;
         let mut do_new = false;
+        // ЗЕЛЁНАЯ breeze-галочка для ряда РЕДАКТИРУЕМОЙ записи в
+        // списке связей — рендер до окна (self занят .show)
+        let green_check = self.green_checkmark(ctx, 16.0);
         let window = egui::Window::new(if id == 0 {
                     t("Новая запись")
                 } else {
@@ -3960,13 +4191,20 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                             self.edit_link_labels.len() - 1
                                         }
                                     };
+                                    // ПОДСКАЗКА при наведении на поле ввода
+                                    // имени связи; сам hint-текст поля —
+                                    // БЕЗ многоточия «…» (троеточие
+                                    // убрано из подсказки поля)
                                     ui.add(
                                         egui::TextEdit::singleline(
                                             &mut self.edit_link_labels[lslot].1,
                                         )
                                         .desired_width(f32::INFINITY)
-                                        .hint_text(t("Имя связи…")),
-                                    );
+                                        .hint_text(t("Имя связи"))
+                                    )
+                                    .on_hover_text(t(
+                                        "Имя этой группы связей (необязательно)",
+                                    ));
                                 });
                                 // ширина списка = ДОСТУПНАЯ ширина формы
                                 // (available_width КАЖДЫЙ кадр — размер
@@ -3988,20 +4226,32 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                     self.link_member_title(*id, self.doc.active);
                                                 // the row's position number in
                                                 // brackets first, then the title
-                                                // («[1] Книга одна»); a manually
-                                                // added self-row keeps its ✓
+                                                // («[1] Книга одна»); the EDITED
+                                                // entry carries a GREEN Breeze
+                                                // checkmark at the END of the text
+                                                // — AFTER the name and the
+                                                // parentheses (was a bare ✓ char)
                                                 let is_self = *id == self.edit_id;
-                                                let text = if is_self {
-                                                    format!("[{}] {}  ✓", row + 1, title)
-                                                } else {
-                                                    format!("[{}] {}", row + 1, title)
-                                                };
-                                                let resp = ui.selectable_label(
-                                                    self.link_sel_row == Some(row),
-                                                    egui::RichText::new(&text)
-                                                        .color(pal().text)
-                                                        .strong(),
-                                                );
+                                                let text = format!("[{}] {}", row + 1, title);
+                                                let resp = ui
+                                                    .horizontal(|ui| {
+                                                        let resp = ui.selectable_label(
+                                                            self.link_sel_row == Some(row),
+                                                            egui::RichText::new(&text)
+                                                                .color(pal().text)
+                                                                .strong(),
+                                                        );
+                                                        if is_self {
+                                                            if let Some((tex, sz)) =
+                                                                green_check.clone()
+                                                            {
+                                                                ui.add_space(2.0);
+                                                                ui.image((tex.id(), sz));
+                                                            }
+                                                        }
+                                                        resp
+                                                    })
+                                                    .inner;
                                                 if resp.clicked() {
                                                     self.link_sel_row = Some(row);
                                                     // open the linked entry in the

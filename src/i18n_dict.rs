@@ -39,6 +39,8 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Запись", "Entry"),
         ("Коллекция:", "Collection:"),
         ("Имя связи…", "Link name…"),
+        ("Имя связи", "Link name"),
+        ("Имя этой группы связей (необязательно)", "Name of this link group (optional)"),
         ("Связи", "Links"),
         ("Связи", "Links"),
         ("Имя связи:", "Link name:"),

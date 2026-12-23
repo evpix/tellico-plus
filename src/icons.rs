@@ -184,7 +184,17 @@ pub fn render_svg(svg: &str, target_h: u32, color: &str) -> Option<(Vec<u8>, u32
     let img = image::DynamicImage::ImageRgba8(img);
     let img = img.resize_exact(target_h, target_h, image::imageops::FilterType::Lanczos3);
     let (w, h) = (img.width(), img.height());
-    let rgba = img.to_rgba8();
+    let mut rgba = img.to_rgba8();
+    // ВИДНОСТЬ иконок БЕЗ увеличения размера: тонкие 1px-штрихи
+    // Breeze теряют плотность при сглаживании — уплотняем альфу
+    // краёв (alpha*1.35, cap 255): контуры ЖИРНЕЕ и заметнее,
+    // габарит и размер иконки НЕ меняются
+    for px in rgba.pixels_mut() {
+        let a = px.0[3];
+        if a > 0 {
+            px.0[3] = (a as f32 * 1.35).min(255.0) as u8;
+        }
+    }
     Some((rgba.into_raw(), w, h))
 }
 
@@ -303,6 +313,46 @@ impl IconCache {
         );
         self.textures.insert(name.to_string(), handle.clone());
         Some(handle)
+    }
+
+    /// Иконка в ПРОИЗВОЛЬНОМ цвете (перекраска векторной Breeze-
+    /// иконки): например ЗЕЛЁНАЯ галочка «выбрано» в окнах связей
+    /// (та же роль, что зелёная галочка-эмодзи ✅). Возвращает
+    /// хендл и размер под запрошенную высоту.
+    pub fn texture_sized_color(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        height: f32,
+        color: egui::Color32,
+    ) -> Option<(TextureHandle, egui::Vec2)> {
+        // кэш-ключ с высотой И цветом
+        let key = format!(
+            "{}@{}c{:02x}{:02x}{:02x}",
+            name,
+            height.round() as i32,
+            color.r(),
+            color.g(),
+            color.b()
+        );
+        if let Some(t) = self.textures.get(&key) {
+            let size = t.resolution_vec2();
+            let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
+            return Some((t.clone(), egui::vec2(size.x * scale, height)));
+        }
+        let svg = vector_icon(name)?;
+        let hex = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+        let h = (height.round() as u32).max(1);
+        let (raw, iw, ih) = render_svg(svg, h, &hex)?;
+        let handle = ctx.load_texture(
+            key.clone(),
+            egui::ColorImage::from_rgba_unmultiplied([iw as usize, ih as usize], &raw),
+            egui::TextureOptions::default(),
+        );
+        self.textures.insert(key, handle.clone());
+        let size = handle.resolution_vec2();
+        let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
+        Some((handle, egui::vec2(size.x * scale, height)))
     }
 
     /// A small icon image widget: returns the handle and its size.
