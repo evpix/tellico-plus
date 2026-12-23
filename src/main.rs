@@ -406,6 +406,20 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.selected.clear();
             app.selected.insert(1);
         }
+        "linklistwin" => {
+            // окно «Список связей»: группы с членами; просматриваемая
+            // запись выделена на всю ширину с зелёной галочкой
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            for title in ["Книга одна", "Книга две", "Книга три"] {
+                app.add_entry(&[("title".into(), title.into())]);
+            }
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
+            app.current_entry = Some(1);
+            app.open_dialog(crate::app::Dialog::LinkGroups);
+        }
         "graphwin" => {
 
             app.new_collection(crate::data::collection::CollectionType::Book);

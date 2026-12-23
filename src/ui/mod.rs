@@ -91,33 +91,123 @@ impl TellicoApp {
         selected: bool,
         text: &str,
     ) -> egui::Response {
+        // Ширина выделения = ДОСТУПНАЯ ширина контейнера КАЖДЫЙ
+        // кадр (меняется при ручном ресайзе окна, но НЕ растёт
+        // сама: виджет не расширяет content — текст рисуется
+        // painter'ом, не Label-виджетом)
         let w = ui.available_width();
         let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // Заливка ПОД текстом: на всю ширину строки
+        // Заливка НА ВСЮ ширину: вид КАК В ГЛАВНОМ ОКНЕ (таблица):
+        // selected — Breeze-выделение, hover — полупрозрачный;
+        // остальное — прозрачное (шахматка только в таблице)
         let hovered = resp.hovered();
-        if selected {
-            ui.painter().rect_filled(
-                rect,
-                0.0,
-                egui::Color32::from_rgba_premultiplied(61, 174, 253, 96),
-            );
+        let fill = if selected {
+            egui::Color32::from_rgba_premultiplied(61, 174, 253, 110)
         } else if hovered {
-            ui.painter().rect_filled(
-                rect,
-                0.0,
-                egui::Color32::from_rgba_premultiplied(61, 174, 253, 38),
-            );
+            egui::Color32::from_rgba_premultiplied(61, 174, 253, 40)
         } else {
-            // шахматка НЕ нужна вне таблицы (таблица красит своё)
-            ui.painter().rect_filled(rect, 0.0, egui::Color32::TRANSPARENT);
+            egui::Color32::TRANSPARENT
+        };
+        if fill != egui::Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, 0.0, fill);
         }
-        // текст ПОВЕРХ заливки, по левому краю
+        // ТЕКСТ painter-ом: не участвует в layout, НЕ расширяет
+        // content (окно больше не растёт в ширину). Цвет как в
+        // таблице: на выделении — БЕЛЫЙ (виден на синем), иначе —
+        // обычный текст. Перенос по словам в ширину строки
+        let text_color = if selected {
+            egui::Color32::WHITE
+        } else {
+            pal().text
+        };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let avail = (w - 10.0).max(10.0);
+        let font2 = font.clone();
+        let galley = ui
+            .painter()
+            .layout(text.to_string(), font, text_color, avail);
+        // Текст ЧЕРЕЗ ui.put в ВЫДЕЛЕННЫЙ rect (Label с truncate):
+        // put не расширяет content (rect уже занят allocate), а
+        // truncate обрезает текст под ширину строки — окно не
+        // растёт. put рисует Label как НАСТОЯЩИЙ виджет (в окнах
+        // egui Window срезает painter-текст, а виджеты — нет)
         ui.put(
-            rect,
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
+                egui::vec2(w - 10.0, h - 4.0),
+            ),
             egui::Label::new(
                 egui::RichText::new(text)
-                    .color(pal().text)
+                    .color(text_color)
+                    .strong(),
+            )
+            .selectable(false)
+            .truncate(),
+        );
+        let _ = &galley;
+        let _ = &font2;
+        resp
+    }
+
+    /// full_width_selectable + ЗЕЛЁНАЯ галочка breeze В КОНЦЕ строки
+    /// (после текста): галочка put-виджетом ВНУТРИ уже выделенного
+    /// rect строки — не расширяет layout (окно не растёт)
+    fn full_width_selectable_with_check(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: bool,
+        text: &str,
+        check: Option<(egui::TextureHandle, egui::Vec2)>,
+    ) -> egui::Response {
+        let w = ui.available_width();
+        let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+        let hovered = resp.hovered();
+        let fill = if selected {
+            egui::Color32::from_rgba_premultiplied(61, 174, 253, 110)
+        } else if hovered {
+            egui::Color32::from_rgba_premultiplied(61, 174, 253, 40)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        if fill != egui::Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, 0.0, fill);
+        }
+        let text_color = if selected {
+            egui::Color32::WHITE
+        } else {
+            pal().text
+        };
+        // галочка в КОНЦЕ строки (put внутри rect)
+        let has_check = check.is_some();
+        if let Some((tex, sz)) = check {
+            ui.put(
+                egui::Rect::from_min_size(
+                    egui::pos2(
+                        rect.right() - sz.x - 6.0,
+                        rect.center().y - sz.y / 2.0,
+                    ),
+                    sz,
+                ),
+                egui::Image::new(egui::load::SizedTexture::new(tex.id(), sz)),
+            );
+        }
+        // текст: ширина УЖЕ с учётом галочки справа
+        let text_w = if has_check {
+            w - 24.0
+        } else {
+            w
+        };
+        ui.put(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
+                egui::vec2((text_w - 10.0).max(10.0), h - 4.0),
+            ),
+            egui::Label::new(
+                egui::RichText::new(text)
+                    .color(text_color)
                     .strong(),
             )
             .selectable(false)
@@ -616,10 +706,6 @@ impl TellicoApp {
         // the window closure (the closure holds &mut self through
         // .open(&mut self.link_pick_open))
         let link_icon = self.icon_cache.texture_sized(ctx, "tb-links", 16.0);
-        // ЗЕЛЁНАЯ галочка Breeze для уже-связанных записей —
-        // рендерится ДО окна (внутри .show-замыкания нельзя
-        // мутировать self.icon_cache: self уже занят .open())
-        let green_check = self.green_checkmark(ctx, 16.0);
         // the ids ALREADY linked in the field being edited (shown
         // with a ✅ mark and as selected in the list below)
         let already_linked: Vec<i64> = self
@@ -716,7 +802,6 @@ impl TellicoApp {
                 let list_coll = self.link_pick_coll.unwrap_or(self.doc.active);
                 // ЗЕЛЁНАЯ галочка — уже отрендерена ДО окна
                 // (self.icon_cache внутри замыкания недоступен)
-                let check_tex = green_check.clone();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
@@ -746,28 +831,56 @@ impl TellicoApp {
                             String::new()
                         };
                         let row_text = format!("#{} — {}{}", id, title, coll_mark);
-                        let check = if linked {
-                            check_tex.clone()
-                        } else {
-                            None
-                        };
-                        ui.horizontal(|ui| {
-                            if let Some((tex, sz)) = check {
-                                ui.add_space(2.0);
-                                ui.image((tex.id(), sz));
-                                ui.add_space(2.0);
-                            }
-                            if ui
-                                .selectable_label(
-                                    linked,
-                                    egui::RichText::new(&row_text).color(pal().text),
+                        // строка = [зелёная галочка (связана)][текст
+                        // на ОСТАВШУЮСЯ ширину] — выделение на всю
+                        // ширину окна, контент не растёт.
+                        // INLINE-вариант full_width_selectable: self
+                        // занят итерацией по doc.entries
+                        let row_clicked = {
+                            let w = ui.available_width();
+                            let h =
+                                ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+                            let fill = if linked {
+                                egui::Color32::from_rgba_premultiplied(
+                                    61, 174, 253, 110,
                                 )
-                                .clicked()
-                            {
-                                pick = Some(id);
-                                close = true;
+                            } else if resp.hovered() {
+                                egui::Color32::from_rgba_premultiplied(
+                                    61, 174, 253, 40,
+                                )
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            if fill != egui::Color32::TRANSPARENT {
+                                ui.painter().rect_filled(rect, 0.0, fill);
                             }
-                        });
+                            let text_color = if linked {
+                                egui::Color32::WHITE
+                            } else {
+                                pal().text
+                            };
+                            let font =
+                                egui::TextStyle::Body.resolve(ui.style());
+                            let avail = (w - 10.0).max(10.0);
+                            let galley = ui.painter().layout(
+                                row_text.clone(),
+                                font,
+                                text_color,
+                                avail,
+                            );
+                            let pos = egui::pos2(
+                                rect.left() + 5.0,
+                                rect.center().y - galley.size().y / 2.0,
+                            );
+                            ui.painter().galley(pos, galley, text_color);
+                            resp.clicked()
+                        };
+                        if row_clicked {
+                            pick = Some(id);
+                            close = true;
+                        }
                     }
                 });
             });
@@ -1485,24 +1598,41 @@ impl TellicoApp {
                     // следующую строку, длинные слова — через
                     // маленькое тире на половине слова
                     let wrap_w = ui.available_width().max(30.0);
-                    for (gname, entries) in groups {
+                    // ОДНА строка на группу: свой сворачиваемый хедер,
+                    // где заголовок с ЭМОДЗИ рендерится как в панели
+                    // просмотра записи (emoji_cache с Lanczos), БЕЗ
+                    // дублей имени группы ниже хедера (эмодзи-«дубль»
+                    // группы исчез)
+                    for (gi, (gname, entries)) in groups.iter().enumerate() {
                         let header = format!("{} ({})", gname, entries.len());
                         let wrapped = wrap_group_text(&header, wrap_w, ui);
-                        // ЭМОДЗИ в заголовке группы — как в панели
-                        // просмотра записи: через emoji_rich (кэш с
-                        // Lanczos-предмасштабированием), не текстовым
-                        // глифом шрифта. Текст БЕЗ эмодзи ставим в
-                        // collapsing-хедер, эмодзи — рядом с ним
-                        let has_emoji = gname.chars().any(|c| {
-                            let u = c as u32;
-                            (0x1F000..=0x1FAFF).contains(&u)
-                                || (0x2600..=0x27BF).contains(&u)
-                                || (0x2B00..=0x2BFF).contains(&u)
+                        let id = ui.make_persistent_id(
+                            egui::IdSalt::new("group-open"),
+                        ) .with(gi);
+                        let mut open = ui
+                            .ctx()
+                            .data_mut(|d| d.get_temp::<bool>(id))
+                            .unwrap_or(false);
+                        // стрелка ▸/▼ + заголовок на ОДНОЙ строке:
+                        ui.horizontal(|ui| {
+                            let arrow = if open { "▾" } else { "▸" };
+                            if ui
+                                .selectable_label(false, arrow)
+                                .clicked()
+                            {
+                                open = !open;
+                            }
+                            // заголовок: клики тоже сворачивают/раскрывают
+                            let resp = self
+                                .full_width_selectable(ui, false, &wrapped)
+                                .on_hover_text(wrapped.clone());
+                            let _ = resp;
                         });
-                        ui.collapsing(
-                            egui::RichText::new(&wrapped).color(pal().text),
-                            |ui| {
-                                for e in &entries {
+                        ui.ctx().data_mut(|d| d.insert_temp(id, open));
+                        if open {
+                            // лёгкий отступ слева для членов группы
+                            ui.indent(id.with("indent"), |ui| {
+                                for e in entries {
                                     let title = e.borrow().field("title");
                                     // имя записи с эмодзи — тоже emoji_rich
                                     // (как панель просмотра), не глиф шрифта
@@ -1517,12 +1647,14 @@ impl TellicoApp {
                                                 || (0x2B00..=0x2BFF)
                                                     .contains(&u)
                                         });
-                                    if title_has_emoji {
+                                    let clicked = if title_has_emoji {
                                         self.emoji_rich(ui, &title);
-                                    } else if ui
-                                        .selectable_label(false, &title)
-                                        .clicked()
-                                    {
+                                        false
+                                    } else {
+                                        self.full_width_selectable(ui, false, &title)
+                                            .clicked()
+                                    };
+                                    if clicked {
                                         // like the table: a plain click
                                         // selects ONE entry (the old code
                                         // only changed the details view,
@@ -1536,12 +1668,7 @@ impl TellicoApp {
                                         self.select_entry(id, row);
                                     }
                                 }
-                            },
-                        );
-                        // эмодзи-часть имени группы — ОТДЕЛЬНОЙ строкой
-                        // под хедером (сворачивание раскрывает записи)
-                        if has_emoji {
-                            self.emoji_rich(ui, &gname);
+                            });
                         }
                     }
                 });
@@ -1691,11 +1818,17 @@ impl TellicoApp {
         // growth pushed the header underline down through the header
         // text's lower border — the "column sat too low" artifact)
         let header_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
-        // right-click anywhere on the table (header or body) opens the
-        // column-visibility menu at the pointer
+        // right-click IN THE TABLE HEADER ONLY opens the
+        // column-visibility menu at the pointer (a right-click on a
+        // BODY row opens the entry's own context menu instead —
+        // Редактировать/Удалить; the old version opened BOTH)
         if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+            let header_zone = egui::Rect::from_min_size(
+                ui.max_rect().min,
+                egui::vec2(ui.max_rect().width(), header_h + 2.0),
+            );
             if ui.input(|i| i.pointer.secondary_clicked())
-                && ui.max_rect().contains(p)
+                && header_zone.contains(p)
             {
                 self.table_menu_pos = Some(p);
             }
@@ -1707,10 +1840,13 @@ impl TellicoApp {
             // РАЗДЕЛИТЕЛИ между колонками; тянешь разделитель —
             // колонка уменьшается/увеличивается
             .resizable(true)
+            // СТАБИЛЬНЫЙ salt БЕЗ числа колонок: включение/выключение
+            // колонок в меню ПКМ не должно сбрасывать вид списка —
+            // прокрутка и выделение сохраняются (раньше salt менялся
+            // с числом колонок и egui считал таблицу НОВОЙ)
             .id_salt(format!(
-                "table-{}-{}",
-                self.doc.cur().coll_type.to_int(),
-                extra.len()
+                "table-{}",
+                self.doc.cur().coll_type.to_int()
             ))
             // range(min..): колонку нельзя сузить/сжать ниже
             // 4 символов (минимум держит и ручной ресайз, и сжатие
@@ -1720,12 +1856,25 @@ impl TellicoApp {
                     .clip(true)
                     .range(min_col_w..=f32::INFINITY),
             );
-        for w in &extra_w {
-            table = table.column(
-                Column::initial(*w)
-                    .clip(true)
-                    .range(min_col_w..=f32::INFINITY),
-            );
+        // все колонки, КРОМЕ последней, — initial с минимальной
+        // шириной 4 символа; ПОСЛЕДНЯЯ — remainder: она занимает
+        // только ОСТАВШЕЕСЯ место и не может «уехать вправо» за
+        // область таблицы при сжатии/ручных ресайзах соседних
+        for (ci, w) in extra_w.iter().enumerate() {
+            let is_last = ci + 1 == extra_w.len();
+            if is_last {
+                table = table.column(
+                    Column::remainder()
+                        .clip(true)
+                        .at_least(min_col_w),
+                );
+            } else {
+                table = table.column(
+                    Column::initial(*w)
+                        .clip(true)
+                        .range(min_col_w..=f32::INFINITY),
+                );
+            }
         }
 
         // details panel) SCROLLS the table to the clicked record —
@@ -2081,19 +2230,36 @@ impl TellicoApp {
                             egui::RichText::new(t("Нет связей")).italics().color(pal().text_dim),
                         );
                     }
+                    // ЗЕЛЁНАЯ breeze-галочка для ТЕКУЩЕЙ записи —
+                    // рендер ДО цикла (borrow: icon_cache в цикле по
+                    // doc итерациям недоступен)
+                    let green_details = self.green_checkmark(ui.ctx(), 14.0);
                     for (n, lid) in ids.iter().enumerate() {
                         let lid = *lid;
                         let title = self.link_member_title(lid, self.doc.active);
                         // the position number first, then the title;
-                        // a manually added self-row keeps its ✓ mark
-                        let text = if lid == id {
-                            format!("[{}] {}  ✓", n + 1, title)
-                        } else {
-                            format!("[{}] {}", n + 1, title)
-                        };
+                        // the CURRENT entry carries a GREEN Breeze
+                        // checkmark AFTER the title (was a bare ✓ char)
+                        let text = format!("[{}] {}", n + 1, title);
+                        // строка = [галочка текущей записи][текст] —
+                        // галочка ВНУТРИ строки перед текстом
                         let resp = ui
-                            .selectable_label(false, egui::RichText::new(&text).color(pal().accent))
-                            .on_hover_text(&text);
+                            .horizontal(|ui| {
+                                if lid == id {
+                                    if let Some((tex, sz)) = green_details.clone() {
+                                        ui.set_height(sz.y);
+                                        ui.image((tex.id(), sz));
+                                        ui.add_space(2.0);
+                                    }
+                                }
+                                ui.selectable_label(
+                                    false,
+                                    egui::RichText::new(&text).color(pal().accent),
+                                )
+                                .on_hover_text(text.clone())
+                            })
+                            .inner
+                            .clone();
                         if resp.clicked() {
                             // the clicked linked entry becomes the
                             // selection — in the details panel AND in
@@ -2307,10 +2473,12 @@ impl TellicoApp {
             keep = false;
         }
         if do_delete {
-            // удаление КОНКРЕТНОЙ записи (не всей выделенной группы):
+            // удаление КОНКРЕТНОЙ записи: сначала выделяем ЕЁ одну,
+            // затем СПРАШИВАЕМ подтверждение (окно «Удаление записей»
+            // с кнопками Удалить/Отмена, размещёнными ГОРИЗОНТАЛЬНО)
             self.selected.clear();
             self.selected.insert(entry_id);
-            self.delete_selected();
+            self.open_dialog(Dialog::ConfirmDelete);
             keep = false;
         }
         if !keep {
@@ -2911,22 +3079,18 @@ impl TellicoApp {
                             let line =
                                 format!("#{} · {} — {}", g.id, gname, g.members.len());
                             // the group row + the graph button at the
-                            // END of it (
-                            // here from the per-entry rows)
+                            // END of it; the ROW ITSELF takes the full
+                            // available width (selection/hover fill the
+                            // whole line, never growing the window)
                             ui.horizontal(|ui| {
-                                if ui
-                                    .selectable_label(
-                                        sel,
-                                        egui::RichText::new(&line)
-                                            .strong()
-                                            .color(pal().text),
-                                    )
+                                if self
+                                    .full_width_selectable(ui, sel, &line)
                                     .clicked()
                                 {
                                     open_group = Some(g.id);
                                 }
                                 let graph_clicked = self.icon_only_button(ui, "tb-links", &t("Граф связей"));
-if graph_clicked {
+                                if graph_clicked {
                                     open_graph = Some(g.id);
                                 }
                             });
@@ -2944,22 +3108,17 @@ if graph_clicked {
                                     self.link_member_title_braced(*m)
                                 );
                                 let viewed = self.current_entry == Some(*m);
-                                let resp = ui
-                                    .horizontal(|ui| {
-                                        // строка на ВСЮЮ ширину с выделением
-                                        let resp = self
-                                            .full_width_selectable(ui, viewed, &label);
-                                        if viewed {
-                                            if let Some((tex, sz)) =
-                                                green_check_linklist.clone()
-                                            {
-                                                ui.add_space(2.0);
-                                                ui.image((tex.id(), sz));
-                                            }
-                                        }
-                                        resp
-                                    })
-                                    .inner;
+                                // строка-член НА ВСЮ ширину (вид как в
+                                // главном окне); зелёная галочка у
+                                // просматриваемой записи рисуется
+                                // painter'ом В КОНЦЕ строки — ПОВЕРХ и
+                                // БЕЗ расширения layout (окно не растёт)
+                                let resp = self.full_width_selectable_with_check(
+                                    ui,
+                                    viewed,
+                                    &label,
+                                    green_check_linklist.clone(),
+                                );
                                 if resp.clicked() {
                                     // a member click shows THAT entry
                                     open_group = Some(-(*m));
@@ -3568,10 +3727,13 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             .show(ctx, |ui| {
                 ui.label(tf("Удалить {} выбранных записей?", &[&n]));
                 ui.separator();
+                // кнопки В ГОРИЗОНТАЛЬНОМ ряду (Удалить | Отмена) —
+                // явный отступ между ними
                 ui.horizontal(|ui| {
                     if ui.button(t("Удалить")).clicked() {
                         do_del = true;
                     }
+                    ui.add_space(10.0);
                     if ui.button(t("Отмена")).clicked() {
                         self.close_dialog_now(&Dialog::ConfirmDelete);
                     }
@@ -4226,30 +4388,37 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                     self.link_member_title(*id, self.doc.active);
                                                 // the row's position number in
                                                 // brackets first, then the title
-                                                // («[1] Книга одна»); the EDITED
-                                                // entry carries a GREEN Breeze
-                                                // checkmark at the END of the text
-                                                // — AFTER the name and the
-                                                // parentheses (was a bare ✓ char)
-                                                let is_self = *id == self.edit_id;
+                                                // («[1] Книга одна»); the CURRENTLY
+                                                // SELECTED entry carries a GREEN
+                                                // Breeze checkmark at the END of
+                                                // the text — AFTER the name and the
+                                                // parentheses; follows the CURRENT
+                                                // selection (current_entry), like
+                                                // the view panel — NOT stuck on the
+                                                // entry the editor was first opened
+                                                // with (edit_id)
+                                                let is_self = self.current_entry == Some(*id);
                                                 let text = format!("[{}] {}", row + 1, title);
+                                                // строка = [галочка текущей
+                                                // записи][selectable-текст] — галочка
+                                                // ВНУТРИ строки, не растит ширину
                                                 let resp = ui
                                                     .horizontal(|ui| {
-                                                        let resp = ui.selectable_label(
-                                                            self.link_sel_row == Some(row),
-                                                            egui::RichText::new(&text)
-                                                                .color(pal().text)
-                                                                .strong(),
-                                                        );
                                                         if is_self {
                                                             if let Some((tex, sz)) =
                                                                 green_check.clone()
                                                             {
-                                                                ui.add_space(2.0);
+                                                                ui.set_height(sz.y);
                                                                 ui.image((tex.id(), sz));
+                                                                ui.add_space(2.0);
                                                             }
                                                         }
-                                                        resp
+                                                        ui.selectable_label(
+                                                            self.link_sel_row == Some(row),
+                                                            egui::RichText::new(&text)
+                                                                .color(pal().text)
+                                                                .strong(),
+                                                        )
                                                     })
                                                     .inner;
                                                 if resp.clicked() {

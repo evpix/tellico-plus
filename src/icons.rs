@@ -77,6 +77,9 @@ pub static ICONS: &[EmbeddedIcon] = &[
 /// Векторные Breeze-иконки (SVG, рендер resvg): заменяют ВСЕ
 /// генерированные PNG-иконки интерфейса и типы коллекций.
 pub static VECTOR_ICONS: &[VectorIcon] = &[
+    // «Коллекция» (тулбар): СТОПКА КНИГ — breeze
+    // document-multiple (две перекрывающиеся «книги», самый близкий
+    // к стопке книг в наборе Breeze; view-books в наборе нет)
     svg_icon!("tb-new-collection", "tb-new-collection"),
     svg_icon!("tb-open", "tb-open"),
     svg_icon!("tb-save", "tb-save"),
