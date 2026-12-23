@@ -88,6 +88,16 @@ pub fn apply(ctx: &egui::Context) {
     // светло-серый на тёмной теме, тёмный на светлой: отчётливо
     // виден (дефолтные цвета сливались с фоном в обеих темах)
     ctx.all_styles_mut(|s| {
+        // ГОРИЗОНТАЛЬНЫЙ РАЗДЕЛИТЕЛЬ ПОД КОЛОНКАМИ таблицы: линия
+        // под заголовком (header_stroke), всегда видимая —
+        // дефолтная в применённом стиле близка к нулю
+        let line = if is_light() {
+            egui::Color32::from_rgb(150, 155, 161) // Breeze светлая линия
+        } else {
+            egui::Color32::from_rgb(63, 68, 74) // Breeze тёмная линия
+        };
+        s.visuals.table.header_stroke = egui::Stroke::new(1.0, line);
+        s.visuals.table.column_stroke = egui::Stroke::new(1.0, line);
         // FLOATING с постоянной полупрозрачной полосой: трек
         // прозрачен (никогда не сливается с фоном), хендл — цвет
         // текста (foreground), всегда видим; при наведении

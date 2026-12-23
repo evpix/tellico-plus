@@ -467,20 +467,23 @@ impl TellicoApp {
                     ui.label(t("Язык:"));
                     egui::ComboBox::from_id_salt("settings-lang")
                         .selected_text(if lang == "ru" {
-                            t("Русский")
+                            "Русский".to_string()
                         } else {
-                            t("English")
+                            "English".to_string()
                         })
                         .show_ui(ui, |ui| {
+                            // названия ЯЗЫКОВ всегда на самом языке
+                            // (endonym): «Русский» и в русском, и в
+                            // английском интерфейсе (не «Russian»)
                             ui.selectable_value(
                                 &mut lang,
                                 "ru".to_string(),
-                                t("Русский"),
+                                "Русский",
                             );
                             ui.selectable_value(
                                 &mut lang,
                                 "en".to_string(),
-                                t("English"),
+                                "English",
                             );
                         });
                     // switching applies live — every label is drawn

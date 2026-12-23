@@ -1414,9 +1414,15 @@ impl TellicoApp {
                         self.selected.clear();
                     }
                     let groups = self.doc.cur().group_by_field(&self.group_field);
+                    // ширина панели «Группа» — для ПЕРЕНОСА текста:
+                    // заголовки групп переносятся по словам на
+                    // следующую строку, длинные слова — через
+                    // маленькое тире на половине слова
+                    let wrap_w = ui.available_width().max(30.0);
                     for (gname, entries) in groups {
                         let header = format!("{} ({})", gname, entries.len());
-                        ui.collapsing(egui::RichText::new(header).color(pal().text), |ui| {
+                        let wrapped = wrap_group_text(&header, wrap_w, ui);
+                        ui.collapsing(egui::RichText::new(wrapped).color(pal().text), |ui| {
                             for e in &entries {
                                 let title = e.borrow().field("title");
                                 if ui.selectable_label(false, title).clicked() {
@@ -1517,37 +1523,47 @@ impl TellicoApp {
         // field type: rating/date/number are narrow, choice/paragraph
         // wider, the title takes the remaining width (at least 180px)
         let avail_w = ui.available_width();
-        let type_w = |name: &str| -> f32 {
-            let ft = self
-                .doc
-                .cur()
-                .field_by_name(name)
-                .map(|f| f.borrow().field_type);
-            match ft {
-                Some(FieldType::Rating) => 64.0,
-                Some(FieldType::Number) => 72.0,
-                Some(FieldType::Bool) => 64.0,
-                Some(FieldType::Date) => 96.0,
-                Some(FieldType::Image) => 90.0,
-                Some(FieldType::Url) | Some(FieldType::Link) => 130.0,
-                Some(FieldType::Choice) => 120.0,
-                Some(FieldType::Para) => 170.0,
-                _ => 140.0,
-            }
+        // РАВНОЦЕННЫЕ колонки: каждая занимает РАВНУЮ долю доступной
+        // ширины (первая — Название, прочие — выбранные поля) и все
+        // вместе сжимаются, когда уменьшается окно. Сохранённая
+        // ручная настройка хранится ДОЛЕЙ (fraction) и тоже сжимается
+        // пропорционально окну.
+        let ncols = extra.len() + 1;
+        let base = ((avail_w - 10.0) / ncols as f32).max(60.0);
+        // сохранённые доли (ручные ресайзы) — конфиг «table_fw:{type}»:
+        // «name=f;name=f…» по одной на колонку; 0.0 = не задана
+        let fw_key = format!("table_fw:{}", self.doc.cur().coll_type.to_int());
+        let fw_cfg = crate::config::get(&fw_key);
+        let parse_fw = |cfg: &str| -> std::collections::HashMap<String, f32> {
+            cfg.split(';')
+                .filter_map(|p| p.split_once('='))
+                .map(|(n, v)| (n.to_string(), v.parse::<f32>().unwrap_or(0.0)))
+                .collect()
         };
-        let mut extra_w: Vec<f32> = extra.iter().map(|c| type_w(c)).collect();
-        // title gets what is left (min 180px); if the extras do not
-        // fit, they shrink proportionally
-        let mut title_w = avail_w - extra_w.iter().sum::<f32>() - 30.0;
-        if title_w < 180.0 {
-            let over = 180.0 - title_w;
-            let sum: f32 = extra_w.iter().sum();
-            if sum > 0.0 {
-                for w in extra_w.iter_mut() {
-                    *w = (*w - over * (*w / sum)).max(48.0);
-                }
+        let fws = parse_fw(&fw_cfg);
+        // доля -> ширина: ручная доля > 0 управляет; иначе base
+        let w_of = |name: &str| -> f32 {
+            fws.get(name).copied().unwrap_or(0.0).max(0.0) * avail_w
+        };
+        let mut title_w = {
+            let f = fws.get(":title").copied().unwrap_or(0.0);
+            if f > 0.0 { f * avail_w } else { base }
+        };
+        let mut extra_w: Vec<f32> = extra
+            .iter()
+            .map(|c| {
+                let w = w_of(c);
+                if w > 0.0 { w } else { base }
+            })
+            .collect();
+        // сумма не больше доступного: пропорциональное сжатие
+        {
+            let sum = title_w + extra_w.iter().sum::<f32>();
+            if sum > avail_w - 6.0 && sum > 0.0 {
+                let k = (avail_w - 6.0) / sum;
+                title_w *= k;
+                for w in extra_w.iter_mut() { *w = (*w).max(48.0) * k; }
             }
-            title_w = avail_w - extra_w.iter().sum::<f32>() - 30.0;
         }
         use egui_extras::{Column, TableBuilder};
         // the y where the table (and its header row) starts — a
@@ -1570,9 +1586,18 @@ impl TellicoApp {
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(title_w));
+            // РУЧНОЕ СУЖЕНИЕ КОЛОНОК: resizable рисует ВЕРТИКАЛЬНЫЕ
+            // РАЗДЕЛИТЕЛИ между колонками; тянешь разделитель —
+            // колонка уменьшается/увеличивается
+            .resizable(true)
+            .id_salt(format!(
+                "table-{}-{}",
+                self.doc.cur().coll_type.to_int(),
+                extra.len()
+            ))
+            .column(Column::initial(title_w).clip(true));
         for w in &extra_w {
-            table = table.column(Column::exact(*w));
+            table = table.column(Column::initial(*w).clip(true));
         }
 
         // details panel) SCROLLS the table to the clicked record —
@@ -3668,7 +3693,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                         // sits right of the label, BEFORE (above) the
                         // links list
                         if fb.field_type != FieldType::Link {
-                            ui.label(egui::RichText::new(label.clone()).strong());
+                            // подпись ЧУТЬ КРУПНЕЕ содержимого поля
+                            // (Name("fieldlabel") = field + 1pt)
+                            ui.label(
+                                egui::RichText::new(label.clone())
+                                    .strong()
+                                    .font(egui::FontId::proportional(
+                                        crate::textsize::field() + 1.0,
+                                    )),
+                            );
                         }
                         match fb.field_type {
                             FieldType::Para => {
@@ -5179,8 +5212,99 @@ fn field_title_ru(name: &str, fallback: &str) -> String {
     }
 }
 
+/// Перенос текста заголовка группы под ширину панели «Группа»:
+/// по словам на следующую строку; слово длиннее ширины ломается
+/// МАЛЕНЬКИМ ТИРЕ на середине (половина слова — перенос, как
+/// мягкий перенос в типографии).
+fn wrap_group_text(text: &str, max_w: f32, ui: &egui::Ui) -> String {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    wrap_with_measurer(text, max_w, &|s: &str| -> f32 {
+        ui.painter()
+            .layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
+/// Чистая логика переноса (для юнит-тестов): `measure` возвращает
+/// ширину строки в px.
+fn wrap_with_measurer(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    let hyphen_w = measure("-");
+    let mut out = String::new();
+    let mut line_w = 0.0;
+    let mut first_word_in_line = true;
+    for word in text.split(' ') {
+        let w = measure(word);
+        let sep_w = if first_word_in_line { 0.0 } else { measure(" ") };
+        if line_w + sep_w + w <= max_w || first_word_in_line {
+            if !first_word_in_line {
+                out.push(' ');
+                line_w += sep_w;
+            }
+            // слово одно шире строки: ломаем маленьким тире
+            // на половине
+            if w > max_w {
+                let mut rest: String = word.to_string();
+                while measure(&rest) > max_w && rest.chars().count() > 2 {
+                    // половина, вмещающаяся с тире
+                    let half = rest.chars().count() / 2;
+                    let mut cut = half.max(1);
+                    while cut > 0
+                        && measure(&rest.chars().take(cut + 1).collect::<String>()) + hyphen_w
+                            > max_w
+                    {
+                        cut -= 1;
+                    }
+                    let head: String = rest.chars().take(cut).collect();
+                    let tail: String = rest.chars().skip(cut).collect();
+                    out.push_str(&head);
+                    out.push('-');
+                    out.push('\n');
+                    rest = tail;
+                }
+                let rest_w = measure(&rest);
+                out.push_str(&rest);
+                line_w = rest_w;
+                first_word_in_line = false;
+                continue;
+            }
+            out.push_str(word);
+            line_w += w;
+            first_word_in_line = false;
+        } else {
+            out.push('\n');
+            out.push_str(word);
+            line_w = w;
+            first_word_in_line = false;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn group_text_wraps_by_words_and_hyphen() {
+        // перенос заголовков групп под ширину панели «Группа»:
+        // слова переносятся строками; длинное слово ломается
+        // маленьким тире на половине
+        let fake = |s: &str| -> f32 { s.chars().count() as f32 * 8.0 };
+        // «Научная фантастика (12)»: 8px/буква -> перенос при 90px
+        let w = wrap_with_measurer("Научная фантастика (12)", 90.0, &fake);
+        assert!(w.contains('\n'), "нет переноса: {:?}", w);
+        // ОЧЕНЬ длинное слово: перенос через тире на половине
+        let long = "Длинноенеименованиегруппыкниг";
+        let w2 = wrap_with_measurer(long, 60.0, &fake);
+        assert!(
+            w2.contains('-') && w2.contains('\n'),
+            "нет дефис-переноса: {:?}",
+            w2
+        );
+    }
+
+
     use super::*;
 
     ///

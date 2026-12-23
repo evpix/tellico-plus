@@ -44,8 +44,19 @@ fn main() -> eframe::Result<()> {
     // opens the given dialog on the first frame
     let shot = std::env::var("TELLICO_SHOT").unwrap_or_default();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 700.0])
+        viewport: {
+            // TELLICO_WIN_W/H: узкое окно для скриншот-проверок
+            // сжатия колонок и переносов в панели Группа
+            let w = std::env::var("TELLICO_WIN_W")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1100.0);
+            let h = std::env::var("TELLICO_WIN_H")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(700.0);
+            egui::ViewportBuilder::default().with_inner_size([w, h])
+        }
             .with_min_inner_size([700.0, 450.0])
             .with_icon(load_icon()),
         // glow = OpenGL backend; no wgpu/Vulkan anywhere
@@ -130,6 +141,32 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
         "about" => {
             // окно «О программе» (проверка языка текста)
             app.open_dialog(crate::app::Dialog::About);
+        }
+        "narrow" => {
+            // УЗКОЕ окно (700px): колонки таблицы сжаты равномерно,
+            // панель Группа узкая — заголовок длинной группы ПЕРЕНО-
+            // сится (по словам / через тире на половине слова)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("genre", "Жанр");
+            f.flags = crate::data::field::ALLOW_GROUPED;
+            app.doc.cur_mut().add_field(f);
+            for k in 1..=30 {
+                app.add_entry(&[
+                    ("title".into(), format!("Книга {:02}", k)),
+                    ("author".into(), "Автор".into()),
+                    ("year".into(), "2001".into()),
+                    ("rating".into(), "4".into()),
+                    (
+                        "genre".into(),
+                        if k % 3 == 0 {
+                            "Современная зарубежная литература".into()
+                        } else {
+                            "Длинныйжанрназваниекотороеневлезает".into()
+                        },
+                    ),
+                ]);
+            }
+            app.group_field = "genre".into();
         }
         "colmenu" => {
             // меню «Колонки таблицы» открыто (проверка разделителя)

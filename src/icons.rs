@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Embedded icons — the repo's icons/ directory compiled into the
-//! binary (the C++ version installed them as KDE resources; here
-//! include_bytes! carries every icon so the app is self-contained).
+//! Embedded icons: ВЕКТОРНЫЙ набор Breeze (icons-breeze/, SVG,
+//! рендер resvg) для всего интерфейса + РАСТРОВЫЕ PNG (icons/)
+//! только для логотипа, обложек-заглушек nocover_* и иконок
+//! fetch-источников (цветные логотипы сервисов).
 //!
 //! Usage mirrors the C++ IconManager: a name like "book" or
 //! "nocover_video" resolves to decoded image data + a texture handle.
@@ -46,18 +47,6 @@ macro_rules! svg_icon {
 pub static ICONS: &[EmbeddedIcon] = &[
     // collection type icons (C++ entrycollection icons)
     icon!("tellico", "tellico.png"),
-    icon!("book", "book.png"),
-    icon!("bibtex", "bibtex.png"),
-    icon!("album", "album.png"),
-    icon!("video", "video.png"),
-    icon!("comic", "comic.png"),
-    icon!("coin", "coin.png"),
-    icon!("stamp", "stamp.png"),
-    icon!("card", "card.png"),
-    icon!("game", "game.png"),
-    icon!("boardgame", "boardgame.png"),
-    icon!("wine", "wine.png"),
-    icon!("file", "file.png"),
     // "no cover" placeholders (C++ nocover_*)
     icon!("nocover_book", "nocover_book.png"),
     icon!("nocover_bibtex", "nocover_bibtex.png"),
@@ -67,18 +56,6 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("nocover_game", "nocover_game.png"),
     icon!("nocover_boardgame", "nocover_boardgame.png"),
     // rating stars (C++ ratingfieldwidget stars1..10)
-    icon!("stars1", "stars1.png"),
-    icon!("stars2", "stars2.png"),
-    icon!("stars3", "stars3.png"),
-    icon!("stars4", "stars4.png"),
-    icon!("stars5", "stars5.png"),
-    icon!("stars6", "stars6.png"),
-    icon!("stars7", "stars7.png"),
-    icon!("stars8", "stars8.png"),
-    icon!("stars9", "stars9.png"),
-    icon!("stars10", "stars10.png"),
-    icon!("star_on", "star_on.png"),
-    icon!("star_off", "star_off.png"),
     // fetch sources (C++ fetcher icons)
     icon!("alexandria", "alexandria.png"),
     icon!("amc", "amc.png"),
@@ -94,41 +71,7 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("referencer", "referencer.png"),
     icon!("script", "script.png"),
     // ui icons
-    icon!("checkmark", "checkmark.png"),
-    icon!("cite", "cite.png"),
-    icon!("person", "person.png"),
-    icon!("person_open", "person-open.png"),
     // generated Breeze-style toolbar icons (16x16, scripts/
-    // gen_toolbar_icons.py) — match the C++ KDE actions
-    icon!("tb-new-collection", "tb-new-collection.png"),
-    icon!("tb-open", "tb-open.png"),
-    icon!("tb-save", "tb-save.png"),
-    icon!("tb-print", "tb-print.png"),
-    icon!("tb-add-entry", "tb-add-entry.png"),
-    icon!("tb-fields", "tb-fields.png"),
-    icon!("tb-reports", "tb-reports.png"),
-    icon!("tb-links", "tb-links.png"),
-    icon!("ui-sparkle", "ui-sparkle.png"),
-    icon!("ui-person", "ui-person.png"),
-    icon!("tb-filter", "tb-filter.png"),
-    icon!("tb-group", "tb-group.png"),
-    icon!("tb-view-list", "tb-view-list.png"),
-    icon!("tb-view-icons", "tb-view-icons.png"),
-    icon!("tb-undo", "tb-undo.png"),
-    icon!("tb-redo", "tb-redo.png"),
-    icon!("tb-delete", "tb-delete.png"),
-    icon!("tb-check", "tb-check.png"),
-    icon!("tb-close", "tb-close.png"),
-    icon!("tb-help", "tb-help.png"),
-    icon!("tb-configure", "tb-configure.png"),
-    icon!("tb-find", "tb-find.png"),
-    icon!("tb-up", "tb-up.png"),
-    icon!("tb-down", "tb-down.png"),
-    icon!("tb-updown", "tb-updown.png"),
-    icon!("tb-defaults", "tb-defaults.png"),
-
-    // graph (scripts/gen_graph_grid_icon.py)
-    icon!("tb-graph-grid", "tb-graph-grid.png"),
 ];
 
 /// Векторные Breeze-иконки (SVG, рендер resvg): заменяют ВСЕ
@@ -197,6 +140,7 @@ pub static VECTOR_ICONS: &[VectorIcon] = &[
     svg_icon!("stars10", "stars10"),
 ];
 
+
 /// The icon bytes for a name.
 pub fn icon_bytes(name: &str) -> Option<&'static [u8]> {
     ICONS.iter().find(|i| i.name == name).map(|i| i.data)
@@ -208,15 +152,30 @@ pub fn vector_icon(name: &str) -> Option<&'static str> {
     VECTOR_ICONS.iter().find(|i| i.name == name).map(|i| i.svg)
 }
 
+/// Цвет монохромной Breeze-иконки для АКТИВНОЙ темы: белый в
+/// тёмной, тёмный текст Breeze в светлой (иконки «окрашены в
+/// тёмный цвет в светлой теме, в белый в тёмной»).
+pub fn icon_theme_color() -> &'static str {
+    if crate::breeze::is_light() {
+        "#31363b" // Breeze text (тёмный)
+    } else {
+        "#ffffff" // белый
+    }
+}
+
 /// Рендер SVG в RGBA-пиксели (resvg). Рисуем в 4x-масштабе и
 /// уменьшаем image'ом — сглаженные края на любом размере.
-pub fn render_svg(svg: &str, target_h: u32) -> Option<(Vec<u8>, u32, u32)> {
+/// `color` подставляется вместо currentColor монохромной иконки.
+pub fn render_svg(svg: &str, target_h: u32, color: &str) -> Option<(Vec<u8>, u32, u32)> {
     use resvg::tiny_skia;
+    // currentColor (CSS-переменная) usvg не раскрывает — подставим
+    // цвет темы литералом перед парсингом
+    let svg = svg.replace("currentColor", color);
     // масштаб: 22px viewBox -> target_h*4 (суперсэмплинг)
     let scale = target_h as f32 * 4.0 / 22.0;
     let opts = resvg::usvg::Options::default();
     let resolvers = resvg::usvg::Resolvers::default();
-    let tree = resvg::usvg::Tree::from_str(svg, &opts, &resolvers).ok()?;
+    let tree = resvg::usvg::Tree::from_str(&svg, &opts, &resolvers).ok()?;
     let mut px = tiny_skia::Pixmap::new((22.0 * scale).ceil() as u32, (22.0 * scale).ceil() as u32)?;
     let ts = tiny_skia::Transform::from_scale(scale, scale);
     resvg::render(&tree, ts, &mut px.as_mut());
@@ -288,15 +247,34 @@ pub struct IconCache {
 impl IconCache {
     /// Get (or create) the texture for an icon name. Векторный
     /// Breeze-набор имеет приоритет; PNG остаются только для
-    /// обложек/nocover (фото-плейсхолдеры) и логотипа.
+    /// обложек/nocover (фото-плейсхолдеры) и логотипа. Цвет
+    /// монохромной Breeze-иконки = ЦВЕТ ТЕМЫ: белый в тёмной,
+    /// тёмный (Breeze Dark text) в светлой — «currentColor»
+    /// подставляется в SVG перед рендером.
     pub fn texture(&mut self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
+        self.texture_sized_base(ctx, name, None)
+    }
+
+    /// Векторная иконка под конкретную высоту: рендер сразу в
+    /// физические пиксели высоты (4x-SSAA + LANCZOS) — без
+    /// последующей дробной GPU-масштабации.
+    fn texture_sized_base(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        requested_h: Option<u32>,
+    ) -> Option<TextureHandle> {
         if let Some(t) = self.textures.get(name) {
             return Some(t.clone());
         }
         if let Some(svg) = vector_icon(name) {
-            // 4-кратный суперсэмплинг рендерится под ВЫСОТУ 64px и
-            // затем image::imageops сглаживает вниз
-            let (raw, iw, ih) = render_svg(svg, 64)?;
+            // 4-кратный суперсэмплинг рендерится под ЗАПРОШЕННУЮ
+            // высоту h и затем image::imageops сглаживает вниз —
+            // иконка попадает в свои физические пиксели 1:1 (никакой
+            // дробной GPU-масштабации текстуры = чёткие края без
+            // лесенки и без смазывания)
+            let h = requested_h.unwrap_or(64);
+            let (raw, iw, ih) = render_svg(svg, h, icon_theme_color())?;
             let handle = ctx.load_texture(
                 format!("icon-{}", name),
                 egui::ColorImage::from_rgba_unmultiplied(
@@ -328,12 +306,37 @@ impl IconCache {
     }
 
     /// A small icon image widget: returns the handle and its size.
+    /// Векторная иконка рендерится ПРЯМО под запрошенную высоту
+    /// (целые физические пиксели — чётко, без лесенки и смазывания);
+    /// растровые (nocover/логотип) масштабируются как раньше.
     pub fn texture_sized(
         &mut self,
         ctx: &egui::Context,
         name: &str,
         height: f32,
     ) -> Option<(TextureHandle, egui::Vec2)> {
+        if vector_icon(name).is_some() {
+            // отдельная запись кэша на каждую высоту
+            let key = format!("{}@{}", name, height.round() as i32);
+            if let Some(t) = self.textures.get(&key) {
+                let size = t.resolution_vec2();
+                let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
+                return Some((t.clone(), egui::vec2(size.x * scale, height)));
+            }
+            let svg = vector_icon(name)?;
+            let h = (height.round() as u32).max(1);
+            let (raw, iw, ih) = render_svg(svg, h, icon_theme_color())?;
+            let handle = ctx.load_texture(
+                key.clone(),
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [iw as usize, ih as usize], &raw),
+                egui::TextureOptions::default(),
+            );
+            self.textures.insert(key, handle.clone());
+            let size = handle.resolution_vec2();
+            let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
+            return Some((handle, egui::vec2(size.x * scale, height)));
+        }
         let t = self.texture(ctx, name)?;
         let size = t.resolution_vec2();
         let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
@@ -410,11 +413,19 @@ mod tests {
 
     #[test]
     fn icon_lookup() {
-        assert!(icon_bytes("book").is_some());
+        // растровые: заглушки и fetch-логотипы
+        assert!(icon_bytes("nocover_book").is_some());
+        assert!(icon_bytes("goodreads").is_some());
         assert!(icon_bytes("does-not-exist").is_none());
-        assert!(has_icon("stars10"));
-        assert!(!has_icon("stars11"));
         assert!(icon_bytes("nocover_video").unwrap().len() > 100);
+        // векторные: интерфейс, коллекции, звёзды
+        assert!(vector_icon("book").is_some());
+        assert!(vector_icon("tb-open").is_some());
+        assert!(vector_icon("stars10").is_some());
+        assert!(vector_icon("does-not-exist").is_none());
+        assert!(!vector_icon("stars11").is_some());
+        // ПРИОРИТЕТ вектора: book есть и в PNG, и в SVG — на
+        // экране будет ВЕКТОР (texture() идёт в vector_icon первым)
     }
 
     #[test]
@@ -430,8 +441,9 @@ mod tests {
 
     #[test]
     fn icon_count() {
-        // 47 icons listed of 67 files: the window-app icons and the
-        // remaining sources are addressed separately
-        assert!(ICONS.len() >= 40);
+        // PNG остался ТОЛЬКО для nocover-заглушек, fetch-логотипов и
+        // логотипа приложения; весь интерфейс — ВЕКТОРНЫЙ Breeze
+        assert!(ICONS.len() == 21);
+        assert!(VECTOR_ICONS.len() == 59);
     }
 }
