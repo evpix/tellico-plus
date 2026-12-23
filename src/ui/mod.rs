@@ -1810,21 +1810,29 @@ impl TellicoApp {
             // the panel edge), and the entry content scrolls in the
             // space ABOVE it — nothing ever overlaps or slides under
             // the button
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                // from the panel's bottom edge upward:
-                ui.add_space(4.0);
-                if let Some(eid) = id_for_dock {
-                    if ui.button(t("Изменить")).clicked() {
-                        // through open_dialog: replaces the single editor
-                        // window (a dirty one asks about unsaved changes)
-                        self.open_dialog(Dialog::EditEntry(eid));
-                    }
+            // СНАЧАЛА контент: обычный top-down порядок (поля
+            // сверху вниз, как до регрессии — bottom_up переворачивал
+            // порядок полей и прижимал их вправо, а поле-ссылка
+            // налезало на соседние); скролл занимает место ВЫШЕ кнопки
+            let btn_reserve = 34.0; // высота кнопки + разделитель
+            let max_h = (ui.available_height() - btn_reserve).max(60.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false; 2])
+                .max_height(max_h)
+                .show(ui, |ui| {
+                    self.draw_details_scroll(ui);
+                });
+            // ПОТОМ кнопка — прижата к нижнему краю, полностью видима;
+            // nothing ever slides under it (она после скролла, а
+            // скролл ограничен max_height)
+            ui.add_space(4.0);
+            if let Some(eid) = id_for_dock {
+                if ui.button(t("Изменить")).clicked() {
+                    // through open_dialog: replaces the single editor
+                    // window (a dirty one asks about unsaved changes)
+                    self.open_dialog(Dialog::EditEntry(eid));
                 }
-                ui.separator();
-                // the remaining height (everything above the button)
-                // is the scrollable entry content
-                self.draw_details_scroll(ui);
-            });
+            }
         });
     }
 
@@ -1857,10 +1865,9 @@ impl TellicoApp {
                     return;
                 }
             };
-            // the scrollable content area of the panel
-            egui::ScrollArea::vertical()
-                .auto_shrink([false; 2])
-                .show(ui, |ui| {
+            // содержимое панели — напрямую (внешний ScrollArea в
+            // draw_details уже прокручивает; двойной скролл убран)
+            {
             // cover image if the collection has an image field
             let img_field = self
                 .doc
@@ -2037,7 +2044,7 @@ impl TellicoApp {
             if let Some(m) = mdate {
                 ui.label(egui::RichText::new(tf("Изменено: {}", &[&m])).color(pal().text_dim));
             }
-            }); // end of the scrollable area
+            } // end of the content block
         }
     }
 
@@ -2109,7 +2116,17 @@ impl TellicoApp {
                                 .small()
                                 .color(pal().text_dim),
                         );
-                        ui.separator();
+                        // горизонтальный разделитель ПОД заголовком:
+                        // на всю ширину меню, явная линия (стандартный
+                        // separator в меню малозаметен)
+                        let w = ui.available_width();
+                        let y = ui.cursor().bottom() + 3.0;
+                        ui.add_space(6.0);
+                        ui.painter().hline(
+                            0.0..=w,
+                            y,
+                            egui::Stroke::new(1.0, pal().text_dim),
+                        );
                         for f in &self.doc.cur().fields {
                             let fb = f.borrow();
                             // the title column is always there; the
@@ -3180,6 +3197,10 @@ if graph_clicked {
             .id(egui::Id::unique("about"))
             .default_pos(self.dialog_pos())
             .pivot(egui::Align2::CENTER_CENTER)
+            // фикс: без явного размера egui сжал окно до одного
+            // заголовка (контент не влез); задать рамер, вмещающий
+            // логотип + текст + кнопку
+            .default_size(egui::vec2(360.0, 360.0))
             .open(&mut open)
             .show(ctx, |ui| {
                 if let Some(logo) = self.logo() {
@@ -3191,11 +3212,13 @@ if graph_clicked {
                 ui.label(t("Приложение для управления коллекциями, свободное и простое."));
                 ui.label(t("Rust + egui порт приложения KDE Tellico."));
                 ui.separator();
+                // копирайт и лицензия — ЕДИНЫМ языком интерфейса:
+                // при русском — русский текст, при английском —
+                // словарный EN-перевод (без смешения языков)
                 ui.label(
-                    egui::RichText::new(
-                        "Tellico оригинал: © Robby Stephenson (один из авторов)\
-                         и разработчики KDE.\nЛицензия: GPL-2.0-or-later.",
-                    )
+                    egui::RichText::new(t(
+                        "Tellico оригинал: © Robby Stephenson и разработчики KDE.\nЛицензия: GPL-2.0-or-later.",
+                    ))
                     .small()
                     .color(pal().text_dim),
                 );
@@ -3912,33 +3935,17 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         .hint_text(t("Имя связи…")),
                                     );
                                 });
-                                // the list spans the FULL form width but
-                                // NEVER grows wider than the form: the
-                                // available width caps the group, so a very
-                                // long linked title truncates instead of
-                                // stretching the whole editor window
-                                let full_w = ui.available_width();
+                                // ширина списка = ДОСТУПНАЯ ширина формы
+                                // (available_width КАЖДЫЙ кадр — размер
+                                // меняется только при ручном ресайзе окна,
+                                // не «постоянно растёт»); высота растёт на
+                                // высоту добавленных строк — БЕЗ внутренней
+                                // прокрутки: все строки видимы, а сама
+                                // форма редактора скроллится целиком
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    // the FULL width like the Имя связи
-                                    // input above — and never WIDER
-                                    ui.set_min_width(full_w);
-                                    ui.set_max_width(full_w);
+                                    ui.set_min_width(ui.available_width());
                                     {
-                                        // the list shows at most five rows
-                                        // and scrolls INSIDE its group —
-                                        // the editor window no longer
-                                        // stretches with the link count
-                                        // (the old all-rows rendering grew
-                                        // the window every time)
-                                        let list_h = (ids.len() as f32)
-                                            .min(5.0)
-                                            .max(1.0)
-                                            * (ui.text_style_height(&egui::TextStyle::Body) + 8.0);
-                                        egui::ScrollArea::vertical()
-                                            .auto_shrink([false, true])
-                                            .max_height(list_h)
-                                            .show(ui, |ui| {
-ui.vertical(|ui| {
+                                        ui.vertical(|ui| {
                                             for (row, id) in ids.iter().enumerate() {
                                                 // a member from ANOTHER collection
                                                 // carries its collection name in
@@ -3982,8 +3989,7 @@ ui.vertical(|ui| {
                                                     );
                                                 });
                                             }
-                                            });
-                                            });
+                                        });
                                     }
                                 });
                                 // the buttons run UNDER the links list in

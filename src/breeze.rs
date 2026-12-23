@@ -77,24 +77,31 @@ pub fn pal() -> &'static Pal {
 /// Apply the ACTIVE Breeze theme to an egui context (dark by default;
 /// Breeze Light when the Settings dialog switched to it).
 pub fn apply(ctx: &egui::Context) {
-    // the scroll bar hugs the panel edge: no gap between the entries
-    // scrollbar and the details-panel separator (the default 4px
-    // inner margin read as a 10-15px gap on screen)
-    ctx.all_styles_mut(|s| {
-        // a SOLID scroll bar: allocated at the panel's right edge
-        // (the default FLOATING bar leaves a 10-15px gap between the
-        // entries scrollbar and the details panel, and its thin
-        // non-hover look reads as a stray line)
-        let mut scroll = egui::style::ScrollStyle::solid();
-        scroll.bar_inner_margin = 0.0;
-        scroll.bar_outer_margin = 0.0;
-        s.spacing.scroll = scroll;
-    });
     if is_light() {
         apply_light(ctx);
     } else {
         apply_dark(ctx);
     }
+    // В САМОМ КОНЦЕ — ПОСЛЕ apply_dark/light (их set_theme/set_style_of
+    // может перезаписать стиль): скроллбар прилегает к краю панели
+    // (без 10-15px зазора), а ХЕНДЛ красится цветом текста —
+    // светло-серый на тёмной теме, тёмный на светлой: отчётливо
+    // виден (дефолтные цвета сливались с фоном в обеих темах)
+    ctx.all_styles_mut(|s| {
+        // FLOATING с постоянной полупрозрачной полосой: трек
+        // прозрачен (никогда не сливается с фоном), хендл — цвет
+        // текста (foreground), всегда видим; при наведении
+        // расширяется до полной ширины
+        let mut scroll = egui::style::ScrollStyle::floating();
+        scroll.bar_inner_margin = 0.0;
+        scroll.bar_outer_margin = 0.0;
+        scroll.floating_width = 3.0; // тонкая полоса в покое
+        scroll.floating_allocated_width = 6.0;
+        scroll.dormant_handle_opacity = 0.55;
+        scroll.dormant_background_opacity = 0.0;
+        scroll.foreground_color = true;
+        s.spacing.scroll = scroll;
+    });
 }
 
 /// Apply the Breeze Dark visuals to an egui context.

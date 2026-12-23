@@ -127,6 +127,35 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ]);
             }
         }
+        "about" => {
+            // окно «О программе» (проверка языка текста)
+            app.open_dialog(crate::app::Dialog::About);
+        }
+        "colmenu" => {
+            // меню «Колонки таблицы» открыто (проверка разделителя)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[("title".into(), "Книга".into()), ("author".into(), "Автор".into()),
+                ("year".into(), "2001".into()), ("rating".into(), "4".into())]);
+            app.table_menu_pos = Some(egui::pos2(300.0, 200.0));
+        }
+        "viewlink" => {
+            // просмотр записи со связями: панель «Детали» рисует
+            // поле-ссылку аккуратными строками, без налезания
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[
+                ("title".into(), "Книга одна".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга две".into()),
+                ("author".into(), "Автор Двое".into()),
+            ]);
+            app.update_entry(1, &[("related".into(), "1; 2".into())]);
+            app.current_entry = Some(1);
+        }
         "full30" => {
             // 30 entries + a selected entry: the entries table
             // SCROLLS while the details panel is open (scrollbar gap

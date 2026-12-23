@@ -170,6 +170,7 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
         ("Заполните поля записи и нажмите «Сохранить запись».", "Fill in the entry fields and press «Save Entry»."),
         ("Приложение для управления коллекциями, свободное и простое", "A free and simple application for managing collections"),
         ("Приложение для управления коллекциями, свободное и простое.", "A free and simple application for managing collections."),
+        ("Tellico оригинал: © Robby Stephenson и разработчики KDE.\nЛицензия: GPL-2.0-or-later.", "Tellico original: © Robby Stephenson and the KDE developers.\nLicense: GPL-2.0-or-later."),
         ("Rust + egui порт приложения KDE Tellico.", "A Rust + egui port of the KDE Tellico application."),
         ("Колонки таблицы", "Table columns"),
         ("Подзаголовок", "Subtitle"),

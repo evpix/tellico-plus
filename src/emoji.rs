@@ -298,59 +298,15 @@ fn downscale_lanczos(
     if h <= target_h * 2 || h == 0 || w == 0 {
         return (w, h, data);
     }
-    // no image crate dependency gymnastics: nearest-and-average
-    // box filter pass, TWO iterations approximate a Lanczos well
-    let ratio = h / (target_h * 2).max(1);
-    let (mut cw, mut ch) = (w, h);
-    let mut cur = data;
-    let mut step = ratio;
-    // one or two box-filter passes
-    while ch > target_h * 2 {
-        let factor = ((ch / (target_h * 2)).max(2)).min(4);
-        let (nw, nh, nd) = box_downscale(cw, ch, cur, factor);
-        cw = nw;
-        ch = nh;
-        cur = nd;
-        let _ = step;
-        step = 0;
-        if ch <= target_h * 2 {
-            break;
-        }
-    }
-    (cw, ch, cur)
+    // НАСТОЯЩИЙ LANCZOS3 (image crate): чёткие детали и
+    // сглаженные края без лесенки и без смазывания — старый
+    // box-filter в 2 прохода терял детали (emoji «смазанные»)
+    let target_w = ((w as f64) * (target_h as f64) * 2.0 / (h as f64)).max(1.0) as u32;
+    let img = image::RgbaImage::from_raw(w as u32, h as u32, data)
+        .unwrap_or_else(|| image::RgbaImage::new(1, 1));
+    let img = image::DynamicImage::ImageRgba8(img)
+        .resize_exact(target_w, (target_h as u32) * 2, image::imageops::FilterType::Lanczos3);
+    let rgba = img.to_rgba8();
+    (rgba.width() as usize, rgba.height() as usize, rgba.into_raw())
 }
 
-/// One box-filter downscale pass by an integer factor.
-fn box_downscale(
-    w: usize,
-    h: usize,
-    data: Vec<u8>,
-    f: usize,
-) -> (usize, usize, Vec<u8>) {
-    let nw = w / f;
-    let nh = h / f;
-    let mut out = vec![0u8; nw * nh * 4];
-    for y in 0..nh {
-        for x in 0..nw {
-            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
-            for dy in 0..f {
-                for dx in 0..f {
-                    let sx = x * f + dx;
-                    let sy = y * f + dy;
-                    let i = (sy * w + sx) * 4;
-                    r += data[i] as u32;
-                    g += data[i + 1] as u32;
-                    b += data[i + 2] as u32;
-                    a += data[i + 3] as u32;
-                    n += 1;
-                }
-            }
-            let o = (y * nw + x) * 4;
-            out[o] = (r / n) as u8;
-            out[o + 1] = (g / n) as u8;
-            out[o + 2] = (b / n) as u8;
-            out[o + 3] = (a / n) as u8;
-        }
-    }
-    (nw, nh, out)
-}

@@ -510,6 +510,29 @@ pub fn collection_removed(doc: &mut Document, coll_idx: usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_member_group_lists_both() {
+        // панель «Детали»: у записи 1 с raw "1; 2" группа содержит
+        // ОБЕ записи — рисуются две строки, без налезания
+        let mut doc = crate::data::document::Document::new(
+            crate::data::collection::CollectionType::Book,
+        );
+        let mut f = crate::data::field::Field::new("related", "Связи");
+        f.field_type = crate::data::field::FieldType::Link;
+        doc.cur_mut().add_field(f);
+        let mut e1 = crate::data::entry::Entry::new(1);
+        e1.set_field("title", "Книга одна", false);
+        doc.cur_mut().add_entry(e1);
+        let mut e2 = crate::data::entry::Entry::new(2);
+        e2.set_field("title", "Книга две", false);
+        doc.cur_mut().add_entry(e2);
+        // simulate update_entry: raw set + apply(None)
+        doc.cur_mut().entries[0].borrow_mut().set_field("related", "1; 2", true);
+        apply(&mut doc, 1, &[], None);
+        let ids = member_ids(&doc, 1, "related");
+        assert_eq!(ids, vec![1, 2], "members = {:?}", ids);
+    }
+
     use super::*;
     use crate::collections::add_default_fields;
     use crate::data::collection::{Collection, CollectionType};

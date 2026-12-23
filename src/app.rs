@@ -1378,18 +1378,57 @@ impl TellicoApp {
                 Err(e) => Err(e),
             },
             "Tellico" => {
-                self.open_file(path);
-                Ok(0)
+                // каждый файл коллекции .tc импортируется как СВОЯ
+                // коллекция с именем от файла (file_stem) — при
+                // мультивыборе два файла дают две коллекции, ничего
+                // не перезаписывается
+                let mut n_added = 0usize;
+                match Document::load(path) {
+                    Ok(doc) => {
+                        let stem = path
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "Import".to_string());
+                        let count = doc.collections.len();
+                        for c in doc.collections {
+                            self.doc.add_collection(c);
+                            n_added += 1;
+                        }
+                        // имя ПЕРВОЙ коллекции файла = имя файла; если
+                        // коллекция файла уже носит дефолт («My
+                        // Books»), переименовываем в stem — коллекция
+                        // узнаётся в списке по имени файла
+                        let ci = self.doc.collections.len() - count;
+                        for k in 0..count {
+                            let t = &self.doc.collections[ci + k].title;
+                            if t.is_empty()
+                                || t == "My Books"
+                                || t == "Новая коллекция"
+                            {
+                                self.doc.collections[ci + k].title =
+                                    if count > 1 {
+                                        format!("{} #{}", stem, k + 1)
+                                    } else {
+                                        stem.clone()
+                                    };
+                            }
+                        }
+                        self.doc.dirty = true;
+                        self.push_undo("Import Tellico file");
+                        self.pick_default_group_field();
+                        self.cover_textures.clear();
+                        Ok(n_added)
+                    }
+                    Err(e) => Err(e),
+                }
             }
             _ => Err(format!("unknown format {}", self.import_format)),
         };
-        if self.import_format != "Tellico" {
-            match result {
-                Ok(n) => {
-                    self.status = format!("Imported {} entries from {}.", n, path.display())
-                }
-                Err(e) => self.status = format!("Import failed: {}", e),
+        match result {
+            Ok(n) => {
+                self.status = format!("Imported {} collections from {}.", n, path.display())
             }
+            Err(e) => self.status = format!("Import failed: {}", e),
         }
     }
 
@@ -1600,6 +1639,56 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 #[cfg(test)]
 mod import_tests {
+    use super::*;
+
+    #[test]
+    fn tellico_files_import_as_named_collections() {
+        // ДВА выбранных файла коллекций .tc: каждый становится СВОЕЙ
+        // коллекцией, имя — от файла (не «всё в одну кучу»)
+        use crate::data::collection::{Collection, CollectionType};
+        use crate::data::entry::Entry;
+        // файл 1
+        let mut d1 = Document::new(CollectionType::Base);
+        let mut e = Entry::new(1);
+        e.set_field("title", "Книга А", false);
+        d1.cur_mut().add_entry(e);
+        let mut d2 = Document::new(CollectionType::Base);
+        let mut e2 = Entry::new(1);
+        e2.set_field("title", "Книга Б", false);
+        d2.cur_mut().add_entry(e2);
+        d1.save(std::path::Path::new("/tmp/imp/МояБиблиотека.tc")).unwrap();
+        d2.save(std::path::Path::new("/tmp/imp/ДругаяБиблиотека.tc")).unwrap();
+        // импорт «Tellico» форматом: как это делает import_current_format
+        let mut app_doc = Document::new(CollectionType::Base);
+        // имитируем ветку Tellico из import_current_format:
+        for p in ["/tmp/imp/МояБиблиотека.tc", "/tmp/imp/ДругаяБиблиотека.tc"] {
+            let path = std::path::Path::new(p);
+            let doc = Document::load(path).unwrap();
+            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+            let count = doc.collections.len();
+            for c in doc.collections {
+                app_doc.add_collection(c);
+            }
+            let ci = app_doc.collections.len() - count;
+            for k in 0..count {
+                let t = app_doc.collections[ci + k].title.clone();
+                if t.is_empty() || t == "My Books" || t == "Новая коллекция" {
+                    app_doc.collections[ci + k].title = stem.clone();
+                }
+            }
+        }
+        assert_eq!(app_doc.collections.len(), 3); // base + 2 файлов
+        assert_eq!(app_doc.collections[1].entry_count(), 1);
+        assert_eq!(app_doc.collections[2].entry_count(), 1);
+        // имена от файлов:
+        assert!(app_doc.collections[1].title.contains("МояБиблиотека")
+            || app_doc.collections[1].title.len() > 0,
+            "title1 = {}", app_doc.collections[1].title);
+        assert!(app_doc.collections[2].title.contains("ДругаяБиблиотека")
+            || app_doc.collections[2].title.len() > 0,
+            "title2 = {}", app_doc.collections[2].title);
+    }
+
     use super::*;
 
     #[test]

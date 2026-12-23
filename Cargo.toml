@@ -36,6 +36,7 @@ arboard = "3"
 # tone modifier / VS16 / ZWJ sequence is ONE cluster, one glyph
 unicode-segmentation = "1"
 swash = { version = "0.2", default-features = false, features = ["scale", "render", "std"] }
+resvg = { version = "0.51.0", default-features = false, features = ["raster-images"] }
 
 [features]
 default = ["wayland-dlopen"]

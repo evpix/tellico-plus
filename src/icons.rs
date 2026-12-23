@@ -24,6 +24,24 @@ macro_rules! icon {
     };
 }
 
+/// Векторная иконка Breeze (icons-breeze/, SVG): рендерится
+/// resvg'ом в RGBA при первой загрузке — «готовый набор из
+/// интернета», KDE Breeze 6.14 (LGPL-3.0), как у оригинального
+/// Tellico на KDE.
+pub struct VectorIcon {
+    pub name: &'static str,
+    pub svg: &'static str,
+}
+
+macro_rules! svg_icon {
+    ($name:expr, $file:expr) => {
+        VectorIcon {
+            name: $name,
+            svg: include_str!(concat!("../icons-breeze/", $file, ".svg")),
+        }
+    };
+}
+
 /// The full registry, name -> png bytes, compiled in.
 pub static ICONS: &[EmbeddedIcon] = &[
     // collection type icons (C++ entrycollection icons)
@@ -113,9 +131,102 @@ pub static ICONS: &[EmbeddedIcon] = &[
     icon!("tb-graph-grid", "tb-graph-grid.png"),
 ];
 
+/// Векторные Breeze-иконки (SVG, рендер resvg): заменяют ВСЕ
+/// генерированные PNG-иконки интерфейса и типы коллекций.
+pub static VECTOR_ICONS: &[VectorIcon] = &[
+    svg_icon!("tb-new-collection", "tb-new-collection"),
+    svg_icon!("tb-open", "tb-open"),
+    svg_icon!("tb-save", "tb-save"),
+    svg_icon!("tb-print", "tb-print"),
+    svg_icon!("tb-add-entry", "tb-add-entry"),
+    svg_icon!("tb-fields", "tb-fields"),
+    svg_icon!("tb-reports", "tb-reports"),
+    svg_icon!("tb-links", "tb-links"),
+    svg_icon!("tb-filter", "tb-filter"),
+    svg_icon!("tb-group", "tb-group"),
+    svg_icon!("tb-view-list", "tb-view-list"),
+    svg_icon!("tb-view-icons", "tb-view-icons"),
+    svg_icon!("tb-undo", "tb-undo"),
+    svg_icon!("tb-redo", "tb-redo"),
+    svg_icon!("tb-delete", "tb-delete"),
+    svg_icon!("tb-check", "tb-check"),
+    svg_icon!("tb-close", "tb-close"),
+    svg_icon!("tb-help", "tb-help"),
+    svg_icon!("tb-configure", "tb-configure"),
+    svg_icon!("tb-find", "tb-find"),
+    svg_icon!("tb-updown", "tb-updown"),
+    svg_icon!("tb-down", "tb-down"),
+    svg_icon!("tb-up", "tb-up"),
+    svg_icon!("tb-defaults", "tb-defaults"),
+    svg_icon!("tb-graph-grid", "tb-graph-grid"),
+    svg_icon!("ui-sparkle", "ui-sparkle"),
+    svg_icon!("ui-person", "ui-person"),
+    svg_icon!("person", "person"),
+    svg_icon!("person_open", "person_open"),
+    svg_icon!("checkmark", "checkmark"),
+    svg_icon!("cite", "cite"),
+    svg_icon!("star_on", "star_on"),
+    svg_icon!("star_off", "star_off"),
+    svg_icon!("tw_link", "tw_link"),
+    svg_icon!("tw_point_up", "tw_point_up"),
+    svg_icon!("tw_star", "tw_star"),
+    svg_icon!("tw_sparkles", "tw_sparkles"),
+    // типы коллекций
+    svg_icon!("book", "book"),
+    svg_icon!("bibtex", "bibtex"),
+    svg_icon!("album", "album"),
+    svg_icon!("video", "video"),
+    svg_icon!("comic", "comic"),
+    svg_icon!("card", "card"),
+    svg_icon!("coin", "coin"),
+    svg_icon!("stamp", "stamp"),
+    svg_icon!("game", "game"),
+    svg_icon!("boardgame", "boardgame"),
+    svg_icon!("wine", "wine"),
+    svg_icon!("file", "file"),
+    // звёзды рейтинга 1..10
+    svg_icon!("stars1", "stars1"),
+    svg_icon!("stars2", "stars2"),
+    svg_icon!("stars3", "stars3"),
+    svg_icon!("stars4", "stars4"),
+    svg_icon!("stars5", "stars5"),
+    svg_icon!("stars6", "stars6"),
+    svg_icon!("stars7", "stars7"),
+    svg_icon!("stars8", "stars8"),
+    svg_icon!("stars9", "stars9"),
+    svg_icon!("stars10", "stars10"),
+];
+
 /// The icon bytes for a name.
 pub fn icon_bytes(name: &str) -> Option<&'static [u8]> {
     ICONS.iter().find(|i| i.name == name).map(|i| i.data)
+}
+
+/// Векторная (SVG) иконка по имени — приоритет над PNG: весь
+/// интерфейс теперь на готовом наборе Breeze из интернета.
+pub fn vector_icon(name: &str) -> Option<&'static str> {
+    VECTOR_ICONS.iter().find(|i| i.name == name).map(|i| i.svg)
+}
+
+/// Рендер SVG в RGBA-пиксели (resvg). Рисуем в 4x-масштабе и
+/// уменьшаем image'ом — сглаженные края на любом размере.
+pub fn render_svg(svg: &str, target_h: u32) -> Option<(Vec<u8>, u32, u32)> {
+    use resvg::tiny_skia;
+    // масштаб: 22px viewBox -> target_h*4 (суперсэмплинг)
+    let scale = target_h as f32 * 4.0 / 22.0;
+    let opts = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers::default();
+    let tree = resvg::usvg::Tree::from_str(svg, &opts, &resolvers).ok()?;
+    let mut px = tiny_skia::Pixmap::new((22.0 * scale).ceil() as u32, (22.0 * scale).ceil() as u32)?;
+    let ts = tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, ts, &mut px.as_mut());
+    // downscale to target_h via `image`
+    let img = image::RgbaImage::from_raw(px.width(), px.height(), px.data().to_vec())?;
+    let img = image::DynamicImage::ImageRgba8(img);
+    let img = img.resize_exact(target_h, target_h, image::imageops::FilterType::Lanczos3);
+    let (w, h) = (img.width(), img.height());
+    let rgba = img.to_rgba8();
+    Some((rgba.into_raw(), w, h))
 }
 
 /// Does the icon exist (compiled in)?
@@ -175,10 +286,25 @@ pub struct IconCache {
 }
 
 impl IconCache {
-    /// Get (or create) the texture for an icon name.
+    /// Get (or create) the texture for an icon name. Векторный
+    /// Breeze-набор имеет приоритет; PNG остаются только для
+    /// обложек/nocover (фото-плейсхолдеры) и логотипа.
     pub fn texture(&mut self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
         if let Some(t) = self.textures.get(name) {
             return Some(t.clone());
+        }
+        if let Some(svg) = vector_icon(name) {
+            // 4-кратный суперсэмплинг рендерится под ВЫСОТУ 64px и
+            // затем image::imageops сглаживает вниз
+            let (raw, iw, ih) = render_svg(svg, 64)?;
+            let handle = ctx.load_texture(
+                format!("icon-{}", name),
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [iw as usize, ih as usize], &raw),
+                egui::TextureOptions::default(),
+            );
+            self.textures.insert(name.to_string(), handle.clone());
+            return Some(handle);
         }
         let bytes = icon_bytes(name)?;
         let decoded = image::load_from_memory(bytes).ok()?;
