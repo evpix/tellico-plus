@@ -127,6 +127,24 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ]);
             }
         }
+        "full30" => {
+            // 30 entries + a selected entry: the entries table
+            // SCROLLS while the details panel is open (scrollbar gap
+            // measurement)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            for k in 1..=30 {
+                app.add_entry(&[
+                    ("title".into(), format!("Книга {:02} о программировании", k)),
+                    (
+                        "author".into(),
+                        format!("Автор {}{}", "АБВГДЕЖЗИК".chars().nth(k % 10).unwrap(), "ов"),
+                    ),
+                    ("year".into(), format!("{}", 1990 + (k * 7) % 35)),
+                    ("rating".into(), format!("{}", (k % 5) + 1)),
+                ]);
+            }
+            app.current_entry = Some(app.doc.cur().entries[2].borrow().id);
+        }
         "addfield" => {
             // the Add Field dialog on top of Поля коллекции (the
             // buttons must actually close it)

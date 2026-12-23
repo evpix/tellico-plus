@@ -77,6 +77,19 @@ pub fn pal() -> &'static Pal {
 /// Apply the ACTIVE Breeze theme to an egui context (dark by default;
 /// Breeze Light when the Settings dialog switched to it).
 pub fn apply(ctx: &egui::Context) {
+    // the scroll bar hugs the panel edge: no gap between the entries
+    // scrollbar and the details-panel separator (the default 4px
+    // inner margin read as a 10-15px gap on screen)
+    ctx.all_styles_mut(|s| {
+        // a SOLID scroll bar: allocated at the panel's right edge
+        // (the default FLOATING bar leaves a 10-15px gap between the
+        // entries scrollbar and the details panel, and its thin
+        // non-hover look reads as a stray line)
+        let mut scroll = egui::style::ScrollStyle::solid();
+        scroll.bar_inner_margin = 0.0;
+        scroll.bar_outer_margin = 0.0;
+        s.spacing.scroll = scroll;
+    });
     if is_light() {
         apply_light(ctx);
     } else {

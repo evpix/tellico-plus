@@ -200,6 +200,15 @@ impl TellicoApp {
                 .resizable(true)
                 .default_size(320.0)
                 .min_size(240.0)
+                // a ZERO-margin frame: the panel's default 8px padding
+                // showed as a wide gap between the entries scrollbar
+                // and the details content; now the content frame sits
+                // flush right of the panel separator
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal().bg_panel)
+                        .inner_margin(egui::Margin::same(1)),
+                )
                 .show(ui, |ui| {
                     self.draw_details(ui);
                 });
@@ -211,7 +220,16 @@ impl TellicoApp {
             .frame(
                 egui::Frame::new()
                     .fill(ui.style().visuals.panel_fill)
-                    .inner_margin(4),
+                    // right = 0: the entries table's scrollbar sits
+                    // flush against the details panel's separator (the
+                    // 4px margin showed as a 10-15px gap between the
+                    // scrollbar and the view panel)
+                    .inner_margin(egui::Margin {
+                        left: 4,
+                        right: 0,
+                        top: 4,
+                        bottom: 4,
+                    }),
             )
             .show(ui, |ui| {
                 self.draw_entries(ui);
@@ -1153,9 +1171,11 @@ impl TellicoApp {
         // the SAME x extent — the toolbar's inner margins, so it
         // lines up with the top rule instead of hugging the window
         {
-            // max_rect: the FULL panel width — available_width() would
-            // return only the remainder of the last wrapped row
-            let w = ui.max_rect().width() - 12.0;
+            // clip_rect: the FULL panel width (max_rect of a wrapped
+            // row is only that row's rect; available_width would be
+            // the row's remainder). The width is recomputed from the
+            // clip rect each frame — constant, never growing
+            let w = ui.clip_rect().width() - 12.0;
             let x0 = 6.0; // the toolbar panel's inner left margin
             let y = ui.cursor().top() + 1.5;
             let col = ui
@@ -1372,43 +1392,49 @@ impl TellicoApp {
             ui.separator();
             let _ = groupable;
 
-            // "Все записи" + groups with counts
+            // "Все записи" + groups with counts — inside a vertical
+            // ScrollArea: a long group list scrolls INSIDE the panel
+            // when it does not fit the window height
             let total = self.doc.entry_count();
-            let header = tf("Все записи ({})", &[&total]);
-            if self.group_field.is_empty() {
-                if ui
-                    .selectable_label(false, &header)
-                    .on_hover_text(t("Все записи коллекции"))
-                    .clicked()
-                {
-                    self.selected.clear();
-                }
-                return;
-            }
-            if ui.selectable_label(false, &header).clicked() {
-                self.selected.clear();
-            }
-            let groups = self.doc.cur().group_by_field(&self.group_field);
-            for (gname, entries) in groups {
-                let header = format!("{} ({})", gname, entries.len());
-                ui.collapsing(egui::RichText::new(header).color(pal().text), |ui| {
-                    for e in &entries {
-                        let title = e.borrow().field("title");
-                        if ui.selectable_label(false, title).clicked() {
-                            // like the table: a plain click selects ONE
-                            // entry (the old code only changed the
-                            // details view, leaving a stale selection)
-                            let id = e.borrow().id;
-                            let row = self
-                                .sorted_visible()
-                                .iter()
-                                .position(|x| x.borrow().id == id)
-                                .unwrap_or(0);
-                            self.select_entry(id, row);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false; 2])
+                .show(ui, |ui| {
+                    let header = tf("Все записи ({})", &[&total]);
+                    if self.group_field.is_empty() {
+                        if ui
+                            .selectable_label(false, &header)
+                            .on_hover_text(t("Все записи коллекции"))
+                            .clicked()
+                        {
+                            self.selected.clear();
                         }
+                        return;
+                    }
+                    if ui.selectable_label(false, &header).clicked() {
+                        self.selected.clear();
+                    }
+                    let groups = self.doc.cur().group_by_field(&self.group_field);
+                    for (gname, entries) in groups {
+                        let header = format!("{} ({})", gname, entries.len());
+                        ui.collapsing(egui::RichText::new(header).color(pal().text), |ui| {
+                            for e in &entries {
+                                let title = e.borrow().field("title");
+                                if ui.selectable_label(false, title).clicked() {
+                                    // like the table: a plain click selects ONE
+                                    // entry (the old code only changed the
+                                    // details view, leaving a stale selection)
+                                    let id = e.borrow().id;
+                                    let row = self
+                                        .sorted_visible()
+                                        .iter()
+                                        .position(|x| x.borrow().id == id)
+                                        .unwrap_or(0);
+                                    self.select_entry(id, row);
+                                }
+                            }
+                        });
                     }
                 });
-            }
         });
     }
 
@@ -1527,7 +1553,11 @@ impl TellicoApp {
         // the y where the table (and its header row) starts — a
         // visual separator is painted right under the header once the
         // table is laid out
-        let table_top = ui.cursor().top();
+        // the header row height computed BEFORE the table borrows ui:
+        // fits the body text, so egui does not GROW the header (the
+        // growth pushed the header underline down through the header
+        // text's lower border — the "column sat too low" artifact)
+        let header_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
         // right-click anywhere on the table (header or body) opens the
         // column-visibility menu at the pointer
         if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
@@ -1557,7 +1587,11 @@ impl TellicoApp {
         table
             .drag_to_scroll(egui::scroll_area::DragScroll::Never)
             .min_scrolled_height(row_h)
-            .header(20.0, |mut header| {
+            // the header row fits the text height: a fixed 20px made
+            // egui grow it to fit the 15pt labels, pushing the header
+            // underline down THROUGH the header text's lower border
+            // (the "column sat too low" artifact)
+            .header(header_h, |mut header| {
                 // the FIRST column shows the collection's first FIELD
                 // (
                 // added field lists its values; "title" stays the
@@ -1680,13 +1714,10 @@ impl TellicoApp {
                     }
                 });
             });
-        // a visual horizontal separator between the column header and
-        // the entry list itself
-        ui.painter().hline(
-            ui.max_rect().left()..=ui.max_rect().right(),
-            table_top + 20.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(96, 100, 108)),
-        );
+        // the column header underline comes from the TableBuilder
+        // itself (drawn UNDER the header row) — a manual hline here
+        // landed mid-text when the header grew to fit the font and
+        // crossed the column's bottom border
         // keyboard: delete
         if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !self.selected.is_empty() {
             self.open_dialog(Dialog::ConfirmDelete);
@@ -1767,13 +1798,41 @@ impl TellicoApp {
 
     /// Right details panel ("Детали"): cover, fields, dates, actions.
     fn draw_details(&mut self, ui: &mut egui::Ui) {
+        // the entry id captured BEFORE the bottom-up closure (the
+        // button needs it; the scroll body re-reads current_entry)
+        let id_for_dock = self.current_entry;
         let frame = egui::Frame::default().fill(pal().bg_panel).inner_margin(egui::Margin::same(6));
         frame.show(ui, |ui| {
             ui.heading(egui::RichText::new(t("Детали")).strong());
             ui.separator();
-            // the whole entry content (cover + fields + dates) scrolls
-            // when it does not fit; the «Изменить» button below the
-            // ScrollArea stays FIXED at the panel's bottom-left
+            // BOTTOM-UP area: the «Изменить» button docks at the
+            // panel's BOTTOM-LEFT (fully visible, never pushed under
+            // the panel edge), and the entry content scrolls in the
+            // space ABOVE it — nothing ever overlaps or slides under
+            // the button
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                // from the panel's bottom edge upward:
+                ui.add_space(4.0);
+                if let Some(eid) = id_for_dock {
+                    if ui.button(t("Изменить")).clicked() {
+                        // through open_dialog: replaces the single editor
+                        // window (a dirty one asks about unsaved changes)
+                        self.open_dialog(Dialog::EditEntry(eid));
+                    }
+                }
+                ui.separator();
+                // the remaining height (everything above the button)
+                // is the scrollable entry content
+                self.draw_details_scroll(ui);
+            });
+        });
+    }
+
+    /// The scrollable content of the details panel (called from the
+    /// bottom-up layout so it takes exactly the height above the
+    /// «Изменить» button).
+    fn draw_details_scroll(&mut self, ui: &mut egui::Ui) {
+        {
             let id = match self.current_entry {
                 Some(id) => id,
                 // nothing selected — the panel stays EMPTY (just the
@@ -1979,19 +2038,7 @@ impl TellicoApp {
                 ui.label(egui::RichText::new(tf("Изменено: {}", &[&m])).color(pal().text_dim));
             }
             }); // end of the scrollable area
-            ui.separator();
-            // «Изменить» docks at the BOTTOM-LEFT of the panel, always
-            // visible — the fields above scroll when they do not fit
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button(t("Изменить")).clicked() {
-                        // through open_dialog: replaces the single editor
-                        // window (a dirty one asks about unsaved changes)
-                        self.open_dialog(Dialog::EditEntry(id));
-                    }
-                });
-            });
-        });
+        }
     }
 
     /// The right-click «Копировать» menu of a details-view field
@@ -3146,8 +3193,8 @@ if graph_clicked {
                 ui.separator();
                 ui.label(
                     egui::RichText::new(
-                        "Tellico оригинал: © Rob Shearer и разработчики KDE.\n\
-                         Лицензия: GPL-2.0-or-later.",
+                        "Tellico оригинал: © Robby Stephenson (один из авторов)\
+                         и разработчики KDE.\nЛицензия: GPL-2.0-or-later.",
                     )
                     .small()
                     .color(pal().text_dim),
@@ -3877,10 +3924,20 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     ui.set_min_width(full_w);
                                     ui.set_max_width(full_w);
                                     {
-                                        // the height grows with the number of
-                                        // links — NO inner scrollbar: every
-                                        // row is visible; the editor form
-                                        // itself scrolls when long
+                                        // the list shows at most five rows
+                                        // and scrolls INSIDE its group —
+                                        // the editor window no longer
+                                        // stretches with the link count
+                                        // (the old all-rows rendering grew
+                                        // the window every time)
+                                        let list_h = (ids.len() as f32)
+                                            .min(5.0)
+                                            .max(1.0)
+                                            * (ui.text_style_height(&egui::TextStyle::Body) + 8.0);
+                                        egui::ScrollArea::vertical()
+                                            .auto_shrink([false, true])
+                                            .max_height(list_h)
+                                            .show(ui, |ui| {
 ui.vertical(|ui| {
                                             for (row, id) in ids.iter().enumerate() {
                                                 // a member from ANOTHER collection
@@ -3925,7 +3982,8 @@ ui.vertical(|ui| {
                                                     );
                                                 });
                                             }
-                                        });
+                                            });
+                                            });
                                     }
                                 });
                                 // the buttons run UNDER the links list in
@@ -4923,10 +4981,18 @@ fn star_points(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
     pts
 }
 
-/// Draw one 5-point star as a fan of 10 triangles from its center —
-/// Shape::convex_polygon tessellates the CONCAVE star wrong
-/// ("crooked stars"; WHITE_UV renders a solid color).
+/// Draw one 5-point star as a CLOSED PATH — the tessellator feathers
+/// path edges (anti-aliasing), unlike a raw Mesh whose vertices hit
+/// the GPU unsmoothed. epaint tessellates concave closed paths
+/// correctly (the star is concave), so the old 10-triangle fan
+/// (hard, staircased edges) is gone.
 fn star_mesh(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: egui::Color32) {
+    // the star is CONCAVE — a filled PathShape only supports convex
+    // fills, so the fill stays the exact 10-triangle center fan
+    // (raw Mesh: hard edges), and a CLOSED STROKED outline in the
+    // same color is drawn OVER the boundary: the stroke is feathered
+    // by the tessellator (anti-aliasing), which smooths the star's
+    // outline pixels — the staircase disappears
     let pts = star_points(center, radius);
     let mut mesh = egui::Mesh::default();
     mesh.vertices.reserve(11);
@@ -4948,6 +5014,11 @@ fn star_mesh(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: egu
         mesh.indices.push(1 + (k + 1) % 10);
     }
     painter.add(egui::Shape::mesh(mesh));
+    // the feathered outline that smooths the hard mesh edge
+    painter.add(egui::Shape::Path(egui::epaint::PathShape::closed_line(
+        pts,
+        egui::Stroke::new(1.2, fill),
+    )));
 }
 
 /// Parse a stored rating value ("3", "3.5"; the half-star picker

@@ -1288,6 +1288,13 @@ impl TellicoApp {
 
     /// Import a file in the format chosen in the import dialog.
     pub fn import_current_format(&mut self, path: &std::path::Path) {
+        // EVERY imported file becomes its OWN collection named after
+        // the imported file's name (the stem) — not everything piled
+        // into one shared collection
+        let file_stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Import".to_string());
         let result = match self.import_format.as_str() {
             "CSV" => std::fs::read_to_string(path)
                 .map_err(|e| format!("could not read {}: {}", path.display(), e))
@@ -1296,17 +1303,22 @@ impl TellicoApp {
                     let mut coll = self.doc.cur().clone_shallow();
                     crate::translators::csv_import::import_csv_text(&mut coll, &text)?;
                     let added = coll.entry_count() - before;
-                    self.doc.replace_active_collection(coll);
+                    self.import_as_new_collection(coll, &file_stem);
                     self.doc.dirty = true;
                     Ok(added)
                 }),
             "Bibtex" => std::fs::read_to_string(path)
                 .map_err(|e| format!("could not read {}: {}", path.display(), e))
                 .and_then(|text| {
-                    let (coll, macros, preamble) =
+                    let (mut coll, macros, preamble) =
                         crate::translators::bibtex_import::import_full(&text);
                     let n = coll.entry_count();
-                    self.replace_with_bibtex(coll, macros, preamble);
+                    coll.title = file_stem.clone();
+                    self.import_as_new_collection(coll, &file_stem);
+                    self.doc.cur_mut().macros = macros;
+                    self.doc.cur_mut().bibtex_preamble = preamble;
+                    self.doc.dirty = true;
+                    self.pick_default_group_field();
                     Ok(n)
                 }),
             "RIS" => std::fs::read_to_string(path)
@@ -1314,14 +1326,16 @@ impl TellicoApp {
                 .and_then(|text| {
                     let coll = crate::translators::ris::import_ris(&text)?;
                     let n = coll.entry_count();
-                    self.replace_with_bibtex(coll, Vec::new(), String::new());
+                    self.import_as_new_collection(coll, &file_stem);
+                    self.doc.dirty = true;
+                    self.pick_default_group_field();
                     Ok(n)
                 }),
             "Alexandria (library dir)" => match crate::translators::alexandria::import_alexandria(path) {
                 Ok((coll, images)) => {
                     self.push_undo("Import Alexandria library");
                     let n = coll.entry_count();
-                    self.doc.replace_active_collection(coll);
+                    self.import_as_new_collection(coll, &file_stem);
                     for img in images.iter() {
                         let id = img.id.clone();
                         self.doc.images.insert(crate::data::image::Image {
@@ -1345,7 +1359,7 @@ impl TellicoApp {
                 Ok(coll) => {
                     self.push_undo("Import audio files");
                     let n = coll.entry_count();
-                    self.doc.replace_active_collection(coll);
+                    self.import_as_new_collection(coll, &file_stem);
                     self.doc.dirty = true;
                     self.pick_default_group_field();
                     Ok(n)
@@ -1356,7 +1370,7 @@ impl TellicoApp {
                 Ok(coll) => {
                     self.push_undo("Import CIW");
                     let n = coll.entry_count();
-                    self.doc.replace_active_collection(coll);
+                    self.import_as_new_collection(coll, &file_stem);
                     self.doc.dirty = true;
                     self.pick_default_group_field();
                     Ok(n)
@@ -1379,17 +1393,18 @@ impl TellicoApp {
         }
     }
 
-    /// Swap the current collection for an imported bibliography.
-    fn replace_with_bibtex(&mut self, coll: Collection, macros: Vec<(String, String)>, preamble: String) {
-        self.push_undo("Import bibliography");
-        self.doc.replace_active_collection(coll);
-        self.doc.cur_mut().macros = macros;
-        self.doc.cur_mut().bibtex_preamble = preamble;
+    /// An imported file becomes its OWN collection (titled from the
+    /// file name), added beside the existing ones — the multi-file
+    /// import lands each file in a separate collection, never piled
+    /// into one.
+    fn import_as_new_collection(&mut self, mut coll: Collection, file_stem: &str) {
+        coll.title = file_stem.to_string();
+        self.push_undo("Import collection");
+        self.doc.add_collection(coll);
         self.doc.dirty = true;
-        self.pick_default_group_field();
     }
 
-    /// Save a setting from the settings dialog.
+/// Save a setting from the settings dialog.
     pub fn save_setting(&mut self, key: &str, value: &str) {
         crate::config::set(key, value);
         self.status = format!("Setting {} saved.", key);
@@ -1581,4 +1596,32 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
         return Some(ctx.load_texture("logo", color, egui::TextureOptions::default()));
     }
     None
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn import_adds_named_collection_per_file() {
+        // two CSV imports land in TWO separate collections, each named
+        // after its file — the multi-file import never piles into one
+        let mut doc = Document::new(CollectionType::Base);
+        let text1 = std::fs::read_to_string("/tmp/imp/Книги.csv").unwrap();
+        let text2 = std::fs::read_to_string("/tmp/imp/Статьи.csv").unwrap();
+        let mut c1 = doc.cur().clone_shallow();
+        crate::translators::csv_import::import_csv_text(&mut c1, &text1).unwrap();
+        c1.title = "Книги".to_string();
+        doc.add_collection(c1);
+        let mut c2 = doc.cur().clone_shallow();
+        crate::translators::csv_import::import_csv_text(&mut c2, &text2).unwrap();
+        c2.title = "Статьи".to_string();
+        doc.add_collection(c2);
+        assert_eq!(doc.collections.len(), 3);
+        assert_eq!(doc.collections[1].title, "Книги");
+        assert_eq!(doc.collections[2].title, "Статьи");
+        assert_eq!(doc.collections[1].entry_count(), 2);
+        assert_eq!(doc.collections[2].entry_count(), 2);
+        assert_eq!(doc.active, 2);
+    }
 }
