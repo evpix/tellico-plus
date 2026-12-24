@@ -10,9 +10,7 @@ use eframe::egui;
 use crate::i18n::{t, tf};
 
 use crate::app::{Dialog, TellicoApp};
-use crate::breeze::{
-    pal, BREEZE_HOV_FILL, BREEZE_HOV_STROKE, BREEZE_SEL_FILL,
-};
+use crate::breeze::pal;
 use crate::data::collection::{Collection, CollectionType};
 use crate::data::field::FieldType;
 
@@ -144,36 +142,23 @@ impl TellicoApp {
         let w = ui.available_width();
         let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // ВИД ВЫДЕЛЕНИЯ ПО ЭТАЛОНУ (скриншот 19_07):
-        // selected — СПЛОШНОЙ фон Breeze (61,174,253@96) с тонкой
-        // рамкой bg; hover — КАРТОЧКА: рамка 2px выделительным
-        // Breeze-blue + серый полупрозрачный фон (61,174,253@38),
-        // БЕЗ сплошной синей заливки (см. Breeze-палитру)
+        // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из списка записей ГЛАВНОГО ОКНА
+        // (таблица egui_extras layout.rs): РОВНО те же цвета из
+        // visuals.table.* (в breeze::apply заданы selected=
+        // 61,174,253@96, hovered=61,174,253@38 тёмная тема /
+        // @28 светлая) — заливка НА ВСЮ ширину строки БЕЗ рамок и
+        // обводок; берём их ИЗ СТИЛЯ, а не хардкодом: если тема
+        // меняется — списки меняются вместе с таблицей
         let hovered = resp.hovered();
         let sel_fill = if selected {
-            Some(BREEZE_SEL_FILL)
+            Some(ui.visuals().table_selected_row_fill())
         } else if hovered {
-            Some(BREEZE_HOV_FILL)
+            Some(ui.visuals().table_hovered_row_fill())
         } else {
             None
         };
         if let Some(f) = sel_fill {
             ui.painter().rect_filled(rect, 0.0, f);
-        }
-        if selected {
-            ui.painter().rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(1.0, pal().bg_window),
-                egui::StrokeKind::Inside,
-            );
-        } else if hovered {
-            ui.painter().rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(2.0, BREEZE_HOV_STROKE),
-                egui::StrokeKind::Inside,
-            );
         }
         // ТЕКСТ: pal().text, ЛЕВОЕ выравнивание (ui.put центриро-
         // вал — в панели групп строки стояли по центру), rect уже
@@ -282,16 +267,18 @@ impl TellicoApp {
         let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
         let (rect, resp) =
             ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+        // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из таблицы главного окна:
+        // visuals.table.selected_row_fill / hovered_row_fill
         let hovered = resp.hovered();
         let fill = if selected {
-            egui::Color32::from_rgba_premultiplied(61, 174, 253, 96)
+            Some(ui.visuals().table_selected_row_fill())
         } else if hovered {
-            egui::Color32::from_rgba_premultiplied(61, 174, 253, 38)
+            Some(ui.visuals().table_hovered_row_fill())
         } else {
-            egui::Color32::TRANSPARENT
+            None
         };
-        if fill != egui::Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 0.0, fill);
+        if let Some(f) = fill {
+            ui.painter().rect_filled(rect, 0.0, f);
         }
         Self::put_left_label(
             ui,
@@ -316,33 +303,20 @@ impl TellicoApp {
         let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
         let (rect, resp) =
             ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // ВИД ВЫДЕЛЕНИЯ ПО ЭТАЛОНУ — тот же, что full_width_selectable
-        // (selected: сплошной @96 + рамка; hover: рамка 2px + @38-фон)
+        // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из списка записей ГЛАВНОГО ОКНА:
+        // visuals.table.selected_row_fill / hovered_row_fill (те же
+        // 61,174,253@96/@38, что таблица), заливка на всю ширину
+        // строки, БЕЗ рамок — идентично full_width_selectable
         let hovered = resp.hovered();
         let sel_fill = if selected {
-            Some(BREEZE_SEL_FILL)
+            Some(ui.visuals().table_selected_row_fill())
         } else if hovered {
-            Some(BREEZE_HOV_FILL)
+            Some(ui.visuals().table_hovered_row_fill())
         } else {
             None
         };
         if let Some(f) = sel_fill {
             ui.painter().rect_filled(rect, 0.0, f);
-        }
-        if selected {
-            ui.painter().rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(1.0, pal().bg_window),
-                egui::StrokeKind::Inside,
-            );
-        } else if hovered {
-            ui.painter().rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(2.0, BREEZE_HOV_STROKE),
-                egui::StrokeKind::Inside,
-            );
         }
         let text_color = pal().text;
         // галочка СРАЗУ В КОНЦЕ ТЕКСТА (после названия записи):
@@ -998,34 +972,19 @@ impl TellicoApp {
                                 ui.text_style_height(&egui::TextStyle::Body) + 8.0;
                             let (rect, resp) =
                                 ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-                            // вид ПО ЭТАЛОНУ: linked (selected) —
-                            // СПЛОШНОЙ @96 + тонкая рамка; hover —
-                            // карточка: @38-фон + рамка 2px
-                            // BREEZE_HOV_STROKE
+                            // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из списка
+                            // записей главного окна (visuals.table.*:
+                            // selected 61,174,253@96, hovered @38),
+                            // заливка на всю ширину, БЕЗ рамок
                             let fill = if linked {
-                                Some(BREEZE_SEL_FILL)
+                                Some(ui.visuals().table_selected_row_fill())
                             } else if resp.hovered() {
-                                Some(BREEZE_HOV_FILL)
+                                Some(ui.visuals().table_hovered_row_fill())
                             } else {
                                 None
                             };
                             if let Some(f) = fill {
                                 ui.painter().rect_filled(rect, 0.0, f);
-                            }
-                            if linked {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    0.0,
-                                    egui::Stroke::new(1.0, pal().bg_window),
-                                    egui::StrokeKind::Inside,
-                                );
-                            } else if resp.hovered() {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    0.0,
-                                    egui::Stroke::new(2.0, BREEZE_HOV_STROKE),
-                                    egui::StrokeKind::Inside,
-                                );
                             }
                             // текст как в таблице: pal().text на
                             // любой заливке (единый вид выделения)
@@ -1749,29 +1708,16 @@ impl TellicoApp {
             ui.separator();
             let _ = groupable;
 
-            // "Все записи" + groups with counts — inside a vertical
-            // ScrollArea: a long group list scrolls INSIDE the panel
-            // when it does not fit the window height
-            let total = self.doc.entry_count();
+            // ТОЛЬКО список групп (БЕЗ строки «Все записи (N)»:
+            // общее количество уже показано в статусе главного окна
+            // справа снизу) — внутри вертикального ScrollArea: длинный
+            // список групп прокручивается внутри панели, когда не
+            // влезает в высоту окна
             egui::ScrollArea::vertical()
                 .auto_shrink([false; 2])
                 .show(ui, |ui| {
-                    let header = tf("Все записи ({})", &[&total]);
                     if self.group_field.is_empty() {
-                        if self
-                            .full_width_selectable(ui, false, &header)
-                            .on_hover_text(t("Все записи коллекции"))
-                            .clicked()
-                        {
-                            self.selected.clear();
-                        }
                         return;
-                    }
-                    if self
-                        .full_width_selectable(ui, false, &header)
-                        .clicked()
-                    {
-                        self.selected.clear();
                     }
                     let groups = self.doc.cur().group_by_field(&self.group_field);
                     // ширина панели «Группа» — для ПЕРЕНОСА текста:
@@ -2236,14 +2182,13 @@ impl TellicoApp {
                     }
                 });
             });
-        // СВОИ RESIZE-РАЗДЕЛИТЕЛИ: границы колонок считаем по НАШИМ
-        // ширинам (поле table_col_widths — оно же подаётся в
-        // Column::initial, поэтому граница vline СОВПАДАЕТ с реальной
-        // границей egui-колонки; «вторых» разделителей нет); drag
-        // меняет колонку i, разницу РАВНОЦЕННО делят остальные extra
-        // (первая — независимо), минимум 4 символа никому не даёт
-        // исчезнуть. Поле обновляется ЗДЕСЬ => на след. кадр и
-        // initial, и vline согласованы
+        // СВОИ RESIZE-Ручки: ЕДИНИСТВЕННЫЙ видимый разделитель рисует
+        // САМА таблица egui (visuals.table.column_stroke = Breeze
+        // 63,68,74 — «тусклые серые»); МЫ рисунк НЕ дублируем (наш
+        // прошлый vline text_dim был «вторым светлым»), только
+        // interact-зона: drag границы меняет колонку i, разницу
+        // РАВНОЦЕННО делят остальные extra (первая — независимо),
+        // минимум 4 символа никому не даёт исчезнуть
         {
             let n_extra = extra.len();
             let n_all = n_extra + 1;
@@ -2272,7 +2217,6 @@ impl TellicoApp {
                 b
             };
             let table_bot = ui.cursor().top().max(table_top + 10.0);
-            let paint = ui.painter();
             for (i, &bx) in bounds.iter().enumerate().take(n_all - 1) {
                 let id = ui.scope_id().with(("col-resize", i));
                 let resp = ui.interact(
@@ -2318,12 +2262,9 @@ impl TellicoApp {
                         }
                     }
                 }
-                // разделитель: тонкая линия РОВНО на границе колонки
-                paint.vline(
-                    bx,
-                    egui::Rangef::new(table_top, table_bot),
-                    egui::Stroke::new(1.0, pal().text_dim),
-                );
+                // разделитель НЕ рисуем: он уже есть от egui
+                // (column_stroke); тут только зона взаимодействия
+                let _ = bx;
             }
             self.table_col_widths = Some(widths);
         }

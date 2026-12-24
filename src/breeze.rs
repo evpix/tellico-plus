@@ -66,19 +66,6 @@ pub fn set_light_mode(light: bool) {
 }
 
 /// The palette of the ACTIVE theme (dark by default).
-/// СПЛОШНОЙ фон выделенной строки (эталон 19_07):
-/// 61,174,253 @ 96 — на bg (49,54,59) даёт (42,100,166)
-pub const BREEZE_SEL_FILL: egui::Color32 =
-    egui::Color32::from_rgba_premultiplied(61, 174, 253, 96);
-
-/// Фон строки под НАВЕДЕНИЕМ (эталон): 61,174,253 @ 38 —
-/// на bg (49,54,59) даёт серый (64,64,64), «прозрачная» карточка
-pub const BREEZE_HOV_FILL: egui::Color32 =
-    egui::Color32::from_rgba_premultiplied(61, 174, 253, 38);
-
-/// Рамка hover-карточки (эталон): яркий Breeze-blue 29,153,243
-pub const BREEZE_HOV_STROKE: egui::Color32 = egui::Color32::from_rgb(29, 153, 243);
-
 pub fn pal() -> &'static Pal {
     if is_light() {
         &LIGHT

@@ -772,6 +772,15 @@ impl TellicoApp {
         let active_before = self.doc.active;
         crate::data::links::collection_removed(&mut self.doc, idx);
         self.after_collection_switch(active_before);
+        // ГРУППЫ: если удалили АКТИВНУЮ коллекцию, active остаётся
+        // ТЕМ ЖЕ индексом (занимает её место) — after_collection_
+        // switch выходит по раннему возврату, group_field НЕ
+        // пересчитался и панель групп оставалась ПУСТОЙ (группы
+        // «не появляются») до ручного переключения. Если удалили
+        // НЕ активную — пользовательский выбор групп не трогаем
+        if idx == active_before {
+            self.pick_default_group_field();
+        }
         self.status = crate::i18n::tf(
             "Коллекция «{}» удалена. Связи с ней убраны.",
             &[&name],
@@ -1688,22 +1697,30 @@ impl TellicoApp {
         let mut list = self.visible_entries();
         let sort_col = self.sort_col.clone();
         let asc = self.sort_asc;
+        // СОРТИРОВКА БЕЗ ЭМОДЗИ: эмодзи в начале значения («🔥 Книга»)
+        // не участвует в порядке — ключ = значение без эмодзи-
+        // символов, с первого значимого символа (название «🔥 Книга»
+        // сортируется по «книга»), регистр не влияет, устойчивость
+        // по id
+        let key = |v: &str| -> String {
+            // trim ПОСЛЕ strip_emoji: после удаления эмодзи из
+            // начала может остаться ведущий пробел — он бы
+            // сортировался раньше любой буквы
+            crate::print::PrintReport::strip_emoji(v.trim())
+                .trim()
+                .to_lowercase()
+        };
         if sort_col == "title" {
-            // СОРТИРОВКА ОТ ПЕРВОГО СИМВОЛА названия: ключ — ПОЛНОЕ
-            // название (раньше срезался артикль «The/A/El/La…» —
-            // сравнение шло со ВТОРОГО слова, порядок выглядел
-            // «не с первого символа»); регистр не влияет, устойчивость
-            // по id
             list.sort_by(|a, b| {
-                let ka = a.borrow().field("title").trim().to_lowercase();
-                let kb = b.borrow().field("title").trim().to_lowercase();
+                let ka = key(&a.borrow().field("title"));
+                let kb = key(&b.borrow().field("title"));
                 ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
             });
         } else {
             list.sort_by(|a, b| {
-                let va = a.borrow().field(&sort_col);
-                let vb = b.borrow().field(&sort_col);
-                va.cmp(&vb).then(a.borrow().id.cmp(&b.borrow().id))
+                let ka = key(&a.borrow().field(&sort_col));
+                let kb = key(&b.borrow().field(&sort_col));
+                ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
             });
         }
         if !asc {
@@ -1782,6 +1799,34 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 #[cfg(test)]
 mod import_tests {
     #[test]
+    fn sort_ignores_emoji_in_titles() {
+        // ЭМОДЗИ НЕ УЧАСТВУЕТ в сортировке: «🔥 Книга» сортируется
+        // по «книга», как будто эмодзи нет вообще
+        use super::*;
+        let mut app = TellicoApp::new_for_test();
+        app.add_entry(&[("title".into(), "Литература".into())]);
+        app.add_entry(&[("title".into(), "\u{1F525} Книга огня".into())]);
+        app.add_entry(&[("title".into(), "Архитектура".into())]);
+        // эмодзи-«ведьма» между прочими: «Жезл» между «Книга» и «Лит»
+        app.add_entry(&[("title".into(), "Жезл".into())]);
+        let titles: Vec<String> = app
+            .sorted_visible()
+            .iter()
+            .map(|e| e.borrow().field("title"))
+            .collect();
+        // порядок: Архитектура, Жезл, 🔥Книга (по «книга»), Литература
+        assert_eq!(
+            titles,
+            vec![
+                "Архитектура".to_string(),
+                "Жезл".to_string(),
+                "\u{1F525} Книга огня".to_string(),
+                "Литература".to_string(),
+            ]
+        );
+    }
+
+    #[test]
     fn delete_collection_switches_groups_to_next() {
         // УДАЛЕНИЕ активной коллекции: активной становится СЛЕДУЮ-
         // ЩАЯ по списку, СПИСОК ЗАПИСЕЙ и ПАНЕЛЬ ГРУПП показывают
@@ -1815,6 +1860,9 @@ mod import_tests {
             .collect();
         assert_eq!(titles, vec!["recC".to_string()]);
         // группа_поле пересчитано ДЛЯ НОВОЙ коллекции (не пустое):
+        // РАНЬШЕ при удалении АКТИВНОЙ (active остаётся тем же
+        // индексом) after_collection_switch выходил ранним
+        // возвратом и группы НЕ появлялись до ручного переключения
         assert!(!app.group_field.is_empty(), "группы новой коллекции");
         // панели «Группа» рисует группы НОВОЙ коллекции:
         let groups = app.doc.cur().group_by_field(&app.group_field);
