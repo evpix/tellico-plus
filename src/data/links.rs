@@ -503,10 +503,11 @@ pub fn collection_removed(doc: &mut Document, coll_idx: usize) {
     if doc.collections.is_empty() {
         return;
     }
-    // ПЕРЕКЛЮЧЕНИЕ НА ПЕРВУЮ коллекцию списка: после удаления
-    // показываются записи ПЕРВОЙ оставшейся коллекции (раньше
-    // активной становилась ПОСЛЕДНЯЯ, т.е. len-1)
-    doc.active = 0;
+    // ПЕРЕКЛЮЧЕНИЕ НА СЛЕДУЮЩУЮ ПО СПИСКУ: удалён i-я — активной
+    // становится ЗАНИМАЮЩАЯ ЕЁ МЕСТО (бывший следующий; был
+    // «первой»/«последней» — списки показывали НЕ ту коллекцию).
+    // Удалена последняя — активная = предпоследняя (новая последняя)
+    doc.active = coll_idx.min(doc.collections.len() - 1);
 }
 
 #[cfg(test)]
@@ -969,6 +970,33 @@ mod tests {
             link_fields(&doc.collections[ci]).contains(&lf),
             "the foreign collection gained the link field"
         );
+    }
+
+    /// удалённая коллекция заменяется СЛЕДУЮЩЕЙ по списку: активной
+    /// становится та, что заняла её место (или бывшая последняя,
+    /// если удаляли хвостовую); записи показываются ЕЁ — не «первой»
+    #[test]
+    fn collection_removed_activates_next_in_list() {
+        let mut doc = book_collection();
+        let ci1 = add_comics(&mut doc, "Комиксы 1");
+        let ci2 = add_comics(&mut doc, "Комиксы 2");
+        let ci3 = add_comics(&mut doc, "Комиксы 3");
+        assert_eq!((doc.collections.len(), ci1, ci2, ci3), (4, 1, 2, 3));
+        doc.active = 0;
+        // удаляем ВТОРУЮ (Комиксы 1): активной должна стать та,
+        // что встала на её индекс (бывшая «Комиксы 2»)
+        collection_removed(&mut doc, 1);
+        assert_eq!(doc.active, 1, "активна ЗАНИМАЮЩАЯ МЕСТО коллекция");
+        assert_eq!(
+            doc.collections[doc.active].title, "Комиксы 2",
+            "показываются записи переключённой коллекции"
+        );
+        // удаляем ХВОСТОВУЮ (последнюю): активной становится
+        // ПРЕДПОСЛЕДНЯЯ (новая последняя)
+        let last = doc.collections.len() - 1;
+        collection_removed(&mut doc, last);
+        assert_eq!(doc.active, doc.collections.len() - 1);
+        assert_eq!(doc.collections[doc.active].title, "Комиксы 2");
     }
 
     ///

@@ -231,6 +231,9 @@ pub struct TellicoApp {
     pub link_pick_coll: Option<usize>,
     /// id chosen in the link picker, applied to the open Link editor
     pub link_field_add_id: Option<i64>,
+    /// ширины колонок таблицы (управляемый собственный ресайз:
+    /// равноценная подстройка остальных при перетаскивании одной)
+    pub table_col_widths: Option<Vec<f32>>,
     /// name of the Link field whose editor is open (picker target)
     pub link_edit_field: Option<String>,
     /// pre-save link values of the edited entry: (entry id, field, ids)
@@ -357,6 +360,7 @@ impl TellicoApp {
             link_pick_query: String::new(),
             link_pick_coll: None,
             link_field_add_id: None,
+            table_col_widths: None,
             link_edit_field: None,
             last_link_snapshot: Vec::new(),
 
@@ -582,7 +586,12 @@ impl TellicoApp {
         self.selected.clear();
         self.current_entry = None;
         self.pick_default_group_field();
-        self.cover_textures.clear();
+        // cover-кэш НЕ чистится: ключи — уникальные image_id того
+        // же документа; смена АКТИВНОЙ коллекции не меняет байты
+        // изображений, а полная очистка заставляла перегружать
+        // обложки (мегапиксельный decode) — короткий фриз при
+        // переключении/удалении коллекции; кэш сбрасывается при
+        // смене ДОКУМЕНТА (new_file/open_file/import)
     }
 
     // ---------- operations on the document ----------
@@ -1608,9 +1617,30 @@ impl TellicoApp {
             return Some(t.clone());
         }
         let img = self.doc.images.get(image_id)?;
-        // decode via the image crate (png/jpeg/gif/bmp)
+        // decode via the image crate (png/jpeg/gif/bmp) and DOWNSCALE
+        // to a display size right away: full-size megapixel covers
+        // decode+upload slowly (the UI froze for a moment on a
+        // collection switch / delete — the cache was cleared and
+        // every cover re-decoded at FULL resolution); the capped
+        // texture is visually identical at panel scale
         let decoded = image::load_from_memory(&img.data).ok()?;
-        let rgba = decoded.to_rgba8();
+        const MAX_SIDE: u32 = 512;
+        let (ow, oh) = (decoded.width(), decoded.height());
+        let (tw, th) = if ow.max(oh) > MAX_SIDE {
+            let k = MAX_SIDE as f32 / ow.max(oh) as f32;
+            (
+                ((ow as f32 * k).round() as u32).max(1),
+                ((oh as f32 * k).round() as u32).max(1),
+            )
+        } else {
+            (ow, oh)
+        };
+        let resized = if (tw, th) != (ow, oh) {
+            decoded.resize_exact(tw, th, image::imageops::FilterType::Triangle)
+        } else {
+            decoded
+        };
+        let rgba = resized.to_rgba8();
         let (w, h) = (rgba.width() as usize, rgba.height() as usize);
         let color = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
         let handle = ctx.load_texture(image_id, color, egui::TextureOptions::default());

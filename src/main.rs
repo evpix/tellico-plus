@@ -211,6 +211,28 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
             app.current_entry = Some(app.doc.cur().entries[2].borrow().id);
         }
+        "longview" => {
+            // ДЛИННАЯ запись: панель просмотра скроллится — хендл
+            // плавающего скролла виден ВЕСЬ (проверка зазора 6px от
+            // края панели и что полоса не «оторвана» при ресайзе)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut para = String::new();
+            for k in 1..=40 {
+                para.push_str(&format!(
+                    "Абзац {}: длинный текст о программировании и коллекциях,                      который заполняет панель просмотра записи до скролла. ",
+                    k
+                ));
+            }
+            app.add_entry(&[
+                ("title".into(), "Толстая книга о тестировании скроллбара".into()),
+                ("author".into(), "Автор Длинный".into()),
+                ("year".into(), "2024".into()),
+                ("rating".into(), "5".into()),
+                ("genre".into(), "Техническая литература".into()),
+                ("comments".into(), para),
+            ]);
+            app.current_entry = Some(app.doc.cur().entries[0].borrow().id);
+        }
         "addfield" => {
             // the Add Field dialog on top of Поля коллекции (the
             // buttons must actually close it)

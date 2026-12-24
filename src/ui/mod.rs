@@ -77,13 +77,41 @@ impl TellicoApp {
             ctx,
             "checkmark",
             h,
-            egui::Color32::from_rgb(46, 204, 113), // #2ecc73 emerald
+            // Заметнее и светлее: #3ddc97 — светло-зелёный
+            // (ярче emerald #2ecc73: штрих иконки толще читается
+            // на тёмном фоне, зелёный не «гаснет» в полутоне)
+            egui::Color32::from_rgb(61, 220, 151), // #3ddc97
         )
     }
 
     /// СТРОКА СПИСКА НА ВСЮ ШИРИНУ с выделением: hover и selected
     /// заливают ВСЮ доступную ширину панели (не ширину текста) и
     /// НЕ растут со временем — rect фиксирован available_width.
+    /// put С ЛЕВЫМ ВЫРАВНИВАНИЕМ: ui.put использует centered_and_
+    /// justified — текст строк «уплывал» в центр панели; для строк
+    /// списков нужно ЛЕВОЕ выравнивание (как в таблице)
+    fn put_left_label(
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        text: &str,
+        color: egui::Color32,
+    ) {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text).color(color).strong(),
+                    )
+                    .selectable(false)
+                    .truncate(),
+                );
+            },
+        );
+    }
+
     /// Возвращает response selectable_label (клики).
     fn full_width_selectable(
         &mut self,
@@ -115,25 +143,19 @@ impl TellicoApp {
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 0.0, fill);
         }
-        // ТЕКСТ: цвет КАК В ГЛАВНОМ ОКНЕ (таблица): selected-строка
-        // — обычный pal().text НА СИНЕЙ заливке @110 (яркое
-        // «светлое» выделение с белым текстом сливалось — теперь
-        // вид единый с таблицей), не selected — pal().text.
-        // Label через ui.put в уже занятом rect: put не расширяет
-        // content (окно не растёт), truncate обрезает по ширине
-        let text_color = pal().text;
-        ui.put(
+        // ТЕКСТ: цвет КАК В ГЛАВНОМ ОКНЕ (таблица): pal().text на
+        // любой заливке; Label через put_left_label (ЛЕВОЕ
+        // выравнивание: ui.put центрирует текст — в панели групп
+        // строки стояли по центру), в уже занятом rect — content
+        // не расширяется, truncate обрезает по ширине
+        Self::put_left_label(
+            ui,
             egui::Rect::from_min_size(
                 egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
                 egui::vec2(w - 10.0, h - 4.0),
             ),
-            egui::Label::new(
-                egui::RichText::new(text)
-                    .color(text_color)
-                    .strong(),
-            )
-            .selectable(false)
-            .truncate(),
+            text,
+            pal().text,
         );
         resp
     }
@@ -167,19 +189,14 @@ impl TellicoApp {
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 0.0, fill);
         }
-        let text_color = pal().text;
-        ui.put(
+        Self::put_left_label(
+            ui,
             egui::Rect::from_min_size(
                 egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
                 egui::vec2((w - 10.0).max(10.0), h - 4.0),
             ),
-            egui::Label::new(
-                egui::RichText::new(text)
-                    .color(text_color)
-                    .strong(),
-            )
-            .selectable(false)
-            .truncate(),
+            text,
+            pal().text,
         );
         resp
     }
@@ -225,12 +242,20 @@ impl TellicoApp {
         if let Some((tex, sz)) = check {
             let cx = (rect.left() + 5.0 + text_w + 4.0)
                 .min(rect.right() - sz.x - 2.0);
-            ui.put(
-                egui::Rect::from_min_size(
-                    egui::pos2(cx, rect.center().y - sz.y / 2.0),
-                    sz,
-                ),
-                egui::Image::new(egui::load::SizedTexture::new(tex.id(), sz)),
+            // Image через scope_builder с ЛЕВЫМ layout: put
+            // центрирует и выравнивает иконку по justify
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_size(
+                        egui::pos2(cx, rect.center().y - sz.y / 2.0),
+                        sz,
+                    ))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                        tex.id(), sz,
+                    )));
+                },
             );
         }
         let pos = egui::pos2(rect.left() + 5.0, rect.top() + 2.0);
@@ -1549,13 +1574,13 @@ impl TellicoApp {
     /// Left "Группа" panel: the group selector as a header combo and
     /// the tree of groups with entry counts, like groupview.cpp.
     fn draw_groups(&mut self, ui: &mut egui::Ui) {
-        // отступы панели: слева/сверху/снизу 6px, СПРАВА 2px —
-        // суммарный видимый зазор между СКРОЛЛБАРОМ и границей
-        // панели (разделителем) держится ≤ 6px (внутр. отступ 2 +
-        // outer_margin скролла 2 + ширина полосы)
+        // отступы панели: слева/сверху/снизу 6px, СПРАВА 0 — хендл
+        // плавающего скролла (clip.max - outer 6) ложится ровно в
+        // 6px от ВИДИМОГО края панели групп, не «наполовину за
+        // край» и не с двойным зазором
         let frame = egui::Frame::default().fill(pal().bg_panel).inner_margin(egui::Margin {
             left: 6,
-            right: 2,
+            right: 0,
             top: 6,
             bottom: 6,
         });
@@ -1610,8 +1635,8 @@ impl TellicoApp {
                 .show(ui, |ui| {
                     let header = tf("Все записи ({})", &[&total]);
                     if self.group_field.is_empty() {
-                        if ui
-                            .selectable_label(false, &header)
+                        if self
+                            .full_width_selectable(ui, false, &header)
                             .on_hover_text(t("Все записи коллекции"))
                             .clicked()
                         {
@@ -1619,7 +1644,10 @@ impl TellicoApp {
                         }
                         return;
                     }
-                    if ui.selectable_label(false, &header).clicked() {
+                    if self
+                        .full_width_selectable(ui, false, &header)
+                        .clicked()
+                    {
                         self.selected.clear();
                     }
                     let groups = self.doc.cur().group_by_field(&self.group_field);
@@ -1865,13 +1893,21 @@ impl TellicoApp {
                 self.table_menu_pos = p;
             }
         }
+        // x-граница колонок: таблица рисуется от текущего cursor.x;
+        // сохраняем для своих resize-разделителей (рисуются ПОСЛЕ
+        // .body, поверх строк) — egui-механика колонок осталась
+        // initial-ширинам, границы воспроизводимы сами
+        let table_x0 = ui.cursor().left();
+        let table_top = ui.cursor().top();
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            // РУЧНОЕ СУЖЕНИЕ КОЛОНОК: resizable рисует ВЕРТИКАЛЬНЫЕ
-            // РАЗДЕЛИТЕЛИ между колонками; тянешь разделитель —
-            // колонка уменьшается/увеличивается
-            .resizable(true)
+            // РУЧНОЕ СУЖЕНИЕ КОЛОНОК — СВОИМИ разделителями ниже
+            // (resizable egui менял только ОДНУ колонку, последняя
+            // «remainder» поглощала остаток и могла исчезать;
+            // собственный drag пересчитывает колонки РАВНОЦЕННО:
+            // первая — независимо, остальные делят остаток)
+            .resizable(false)
             // СТАБИЛЬНЫЙ salt БЕЗ числа колонок: включение/выключение
             // колонок в меню ПКМ не должно сбрасывать вид списка —
             // прокрутка и выделение сохраняются (раньше salt менялся
@@ -1888,25 +1924,16 @@ impl TellicoApp {
                     .clip(true)
                     .range(min_col_w..=f32::INFINITY),
             );
-        // все колонки, КРОМЕ последней, — initial с минимальной
-        // шириной 4 символа; ПОСЛЕДНЯЯ — remainder: она занимает
-        // только ОСТАВШЕЕСЯ место и не может «уехать вправо» за
-        // область таблицы при сжатии/ручных ресайзах соседних
-        for (ci, w) in extra_w.iter().enumerate() {
-            let is_last = ci + 1 == extra_w.len();
-            if is_last {
-                table = table.column(
-                    Column::remainder()
-                        .clip(true)
-                        .at_least(min_col_w),
-                );
-            } else {
-                table = table.column(
-                    Column::initial(*w)
-                        .clip(true)
-                        .range(min_col_w..=f32::INFINITY),
-                );
-            }
+        // ВСЕ колонки initial с МИНИМУМОМ 4 символа: никакая (в
+        // том числе последняя/правая) не «remainder» — остаток не
+        // уходит в одну колонку, а ДЕЛИТСЯ между остальными при
+        // ресайзе; полный размер держит сумма с clamp по avail
+        for w in extra_w.iter() {
+            table = table.column(
+                Column::initial(*w)
+                    .clip(true)
+                    .range(min_col_w..=f32::INFINITY),
+            );
         }
 
         // details panel) SCROLLS the table to the clicked record —
@@ -2056,6 +2083,122 @@ impl TellicoApp {
                     }
                 });
             });
+        // СВОИ RESIZE-РАЗДЕЛИТЕЛИ между колонками: рисуются поверх
+        // таблицы (vline на каждой границе колонок); drag разделите-
+        // ля меняет ширину колонки i, а разницу РАВНОЦЕННО делят
+        // ОСТАЛЬНЫЕ extra-колонки (кроме ПЕРВОЙ — «Название»
+        // ресайзится независимо); минимум 4 символа не даёт НИ ОДНОЙ
+        // колонке (включая последнюю/правую) исчезнуть. Ширины
+        // живут в НАШЕМ поле (не в egui TableState): каждый кадр
+        // подаются как initial => полностью управляемая подстройка
+        {
+            let n_extra = extra.len();
+            let n_all = n_extra + 1;
+            // текущие ширины из нащего поля (fallback = расчёт этого
+            // кадра: базовые title_w/extra_w)
+            let mut widths: Vec<f32> = self
+                .table_col_widths
+                .clone()
+                .unwrap_or_else(|| {
+                    let mut v = vec![title_w];
+                    v.extend(extra_w.iter().copied());
+                    v
+                });
+            if widths.len() != n_all {
+                widths = {
+                    let mut v = vec![title_w];
+                    v.extend(extra_w.iter().copied());
+                    v
+                };
+            }
+            // СУММА = доступная ширина: последняя растягивается/сжима-
+            // ется до остатка, но не ниже минимума (полное скрытие
+            // ПРАВОЙ колонки запрещено)
+            let sum: f32 = widths.iter().sum();
+            let target = avail_w - 6.0;
+            if (sum - target).abs() > 0.5 && n_all > 1 {
+                let free = target - (min_col_w * (n_all - 1) as f32);
+                let last = (widths[n_all - 1] + (target - sum))
+                    .max(min_col_w)
+                    .min(free.max(min_col_w));
+                widths[n_all - 1] = last;
+            }
+            // границы колонок по накопленным ширинам
+            let bounds: Vec<f32> = {
+                let mut acc = table_x0;
+                let mut b = Vec::with_capacity(n_all);
+                for w in &widths {
+                    acc += *w;
+                    b.push(acc);
+                }
+                b
+            };
+            let table_bot = ui.cursor().top().max(table_top + 10.0);
+            let paint = ui.painter();
+            for (i, &bx) in bounds.iter().enumerate().take(n_all - 1) {
+                let id = ui.scope_id().with(("col-resize", i));
+                let resp = ui.interact(
+                    egui::Rect::from_min_max(
+                        egui::pos2(bx - 4.0, table_top),
+                        egui::pos2(bx + 4.0, table_bot),
+                    ),
+                    id,
+                    egui::Sense::click_and_drag(),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+                }
+                if resp.dragged() {
+                    if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                        let prev = if i == 0 { widths[0] } else {
+                            bounds[i] - bounds[i - 1]
+                        };
+                        let new_w = (p.x - if i == 0 { table_x0 } else { bounds[i - 1] })
+                            .max(min_col_w);
+                        let d = new_w - prev;
+                        widths[i] = new_w;
+                        // РАВНОЦЕННАЯ подстройка: если тянут НЕ-первую
+                        // колонку, разницу делят остальные extra (не
+                        // первая, не текущая); первая колонка
+                        // ИЗМЕНЯЕТСЯ НЕЗАВИСИМО
+                        if i != 0 && n_all > 2 {
+                            let donors: Vec<usize> =
+                                (1..n_all).filter(|j| *j != i).collect();
+                            let pool: f32 = donors
+                                .iter()
+                                .map(|&j| widths[j].max(min_col_w))
+                                .sum();
+                            for &j in &donors {
+                                let share =
+                                    (widths[j].max(min_col_w) / pool) * d;
+                                widths[j] = (widths[j] - share).max(min_col_w);
+                            }
+                        } else if i == 0 && n_all > 2 {
+                            // первая тянет только соседние extra:
+                            // разницу делят все extra равноценно
+                            let donors: Vec<usize> = (1..n_all).collect();
+                            let pool: f32 = donors
+                                .iter()
+                                .map(|&j| widths[j].max(min_col_w))
+                                .sum();
+                            for &j in &donors {
+                                let share =
+                                    (widths[j].max(min_col_w) / pool) * d;
+                                widths[j] = (widths[j] - share).max(min_col_w);
+                            }
+                        }
+                    }
+                }
+                // разделитель виден всегда: тонкая линия
+                paint.vline(
+                    bx,
+                    egui::Rangef::new(table_top, table_bot),
+                    egui::Stroke::new(1.0, pal().text_dim),
+                );
+            }
+            // сохранить на следующий кадр
+            self.table_col_widths = Some(widths);
+        }
         // the column header underline comes from the TableBuilder
         // itself (drawn UNDER the header row) — a manual hline here
         // landed mid-text when the header grew to fit the font and
@@ -2143,7 +2286,15 @@ impl TellicoApp {
         // the entry id captured BEFORE the bottom-up closure (the
         // button needs it; the scroll body re-reads current_entry)
         let id_for_dock = self.current_entry;
-        let frame = egui::Frame::default().fill(pal().bg_panel).inner_margin(egui::Margin::same(6));
+        // отступы панели: слева/сверху/снизу 6px, СПРАВА 0 — хендл
+        // плавающего скролла рисуется у clip.max - outer_margin(6),
+        // т.е. ровно в 6px от ВИДИМОГО края панели (bg), не в 12
+        let frame = egui::Frame::default().fill(pal().bg_panel).inner_margin(egui::Margin {
+            left: 6,
+            right: 0,
+            top: 6,
+            bottom: 6,
+        });
         frame.show(ui, |ui| {
             ui.heading(egui::RichText::new(t("Детали")).strong());
             ui.separator();
@@ -2273,28 +2424,19 @@ impl TellicoApp {
                         // the CURRENT entry carries a GREEN Breeze
                         // checkmark AFTER the title (was a bare ✓ char)
                         let text = format!("[{}] {}", n + 1, title);
-                        // строка = [текст][галочка текущей записи
-                        // СПРАВА, ПОСЛЕ названия] — как в редакторе
-                        // записи (иконка после названия, не перед ним)
-                        let resp = ui
-                            .horizontal(|ui| {
-                                let r = ui
-                                    .selectable_label(
-                                        false,
-                                        egui::RichText::new(&text).color(pal().accent),
-                                    )
-                                    .on_hover_text(text.clone());
-                                if lid == id {
-                                    if let Some((tex, sz)) = green_details.clone() {
-                                        ui.add_space(2.0);
-                                        ui.set_height(sz.y);
-                                        ui.image((tex.id(), sz));
-                                    }
-                                }
-                                r
-                            })
-                            .inner
-                            .clone();
+                        // строка = ВЫДЕЛЕНИЕ КАК В СПИСКЕ ЗАПИСЕЙ
+                        // (@96/@38 на всю ширину) + галочка текущей
+                        // записи СПРАВА, ПОСЛЕ названия — как в
+                        // редакторе записи; helper рисует и текст
+                        // (ЛЕВО), и галочку в конце текста
+                        let resp = self
+                            .full_width_selectable_with_check(
+                                ui,
+                                false,
+                                &text,
+                                if lid == id { green_details.clone() } else { None },
+                            )
+                            .on_hover_text(text.clone());
                         if resp.clicked() {
                             // the clicked linked entry becomes the
                             // selection — in the details panel AND in
@@ -3005,26 +3147,41 @@ impl TellicoApp {
                 ui.label(t("Выберите коллекцию для удаления:"));
                 ui.separator();
                 let mut sel: Option<usize> = None;
-                for (i, c) in self.doc.collections.iter().enumerate() {
-                    let hits = self
-                        .doc
-                        .link_groups
-                        .iter()
-                        .any(|g| {
-                            g.members.iter().any(|m| {
-                                self.doc.collection_of(*m) == Some(i)
-                            })
-                        });
-                    // the given NAME only, and «связи» reads better
-                    // than «связей» (
-                    let line = format!(
-                        "{} ({}), связи: {}",
-                        c.title,
-                        c.entry_count(),
-                        if hits { t("есть") } else { t("нет") }
-                    );
-                    if ui
-                        .selectable_label(picked == Some(i), &line)
+                // строки-коллекции собираются ВНЕ цикла заимствования
+                // (full_width_selectable требует &mut self, а
+                // self.doc.collections уже заимствован): список
+                // строк и флаги выбора готовим заранее
+                let lines: Vec<(usize, String)> = self
+                    .doc
+                    .collections
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let hits = self
+                            .doc
+                            .link_groups
+                            .iter()
+                            .any(|g| {
+                                g.members.iter().any(|m| {
+                                    self.doc.collection_of(*m) == Some(i)
+                                })
+                            });
+                        // the given NAME only, and «связи» reads
+                        // better than «связей» (
+                        (
+                            i,
+                            format!(
+                                "{} ({}), связи: {}",
+                                c.title,
+                                c.entry_count(),
+                                if hits { t("есть") } else { t("нет") }
+                            ),
+                        )
+                    })
+                    .collect();
+                for (i, line) in lines {
+                    if self
+                        .full_width_selectable(ui, picked == Some(i), &line)
                         .clicked()
                     {
                         sel = Some(i);
@@ -4443,29 +4600,22 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 // строка = [selectable-текст]
                                                 // [галочка текущей записи СПРАВА,
                                                 // ПОСЛЕ названия] — как в окне
-                                                // просмотра записи; horizontal
-                                                // без full-width allocate не
-                                                // растит окно (текст короткий)
-                                                let resp = ui
-                                                    .horizontal(|ui| {
-                                                        let r = ui.selectable_label(
-                                                            self.link_sel_row == Some(row),
-                                                            egui::RichText::new(&text)
-                                                                .color(pal().text)
-                                                                .strong(),
-                                                        );
+                                                // просмотра записи; ВЫДЕЛЕНИЕ
+                                                // как в списке записей (@96/@38
+                                                // во всю ширину строки), галочка
+                                                // ставится helper'ом в КОНЕЦ
+                                                // ТЕКСТА — окно не растёт
+                                                let resp = self
+                                                    .full_width_selectable_with_check(
+                                                        ui,
+                                                        self.link_sel_row == Some(row),
+                                                        &text,
                                                         if is_self {
-                                                            if let Some((tex, sz)) =
-                                                                green_check.clone()
-                                                            {
-                                                                ui.add_space(2.0);
-                                                                ui.set_height(sz.y);
-                                                                ui.image((tex.id(), sz));
-                                                            }
-                                                        }
-                                                        r
-                                                    })
-                                                    .inner;
+                                                            green_check.clone()
+                                                        } else {
+                                                            None
+                                                        },
+                                                    );
                                                 if resp.clicked() {
                                                     self.link_sel_row = Some(row);
                                                     // open the linked entry in the
