@@ -383,6 +383,109 @@ impl TellicoApp {
         app
     }
 
+
+    /// КОНСТРУКТОР ДЛЯ ТЕСТОВ: без egui Context (logo None, стили
+    /// не применяются — тестируется логика, не рендер)
+    pub fn new_for_test() -> TellicoApp {
+        let app = TellicoApp {
+            doc: Document::new(CollectionType::Base),
+            dialog: Dialog::None,
+            dialog_extra: Vec::new(),
+            dialog_slot: 0,
+            dialog_z: Vec::new(),
+            warn_close: None,
+            fields_snapshot: Vec::new(),
+            fields_backup: Vec::new(),
+            edit_snapshot: Vec::new(),
+            warn_new_after: false,
+            warn_open_after: None,
+            shot_mode: String::new(),
+            frame_count: 0,
+            emoji_cache: crate::emoji::EmojiCache::new(),
+            file_dialog: None,
+            last_ctx: None,
+            last_screen_rect: egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1100.0, 700.0),
+            ),
+            selection_anchor: None,
+            modifiers_now: egui::Modifiers::default(),
+            fields_dlg_pos: None,
+            fields_dlg_rect: None,
+            selected: HashSet::new(),
+            current_entry: None,
+            filter_text: String::new(),
+            filter_draft: String::new(),
+            group_field: String::new(),
+            toolbar_gw: [0.0; 4],
+            copy_menu: None,
+            table_menu_pos: None,
+            select_all_pending: false,
+            close_confirmed: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            status: String::from("Готово."),
+            logo_texture: None,
+            cover_textures: std::collections::HashMap::new(),
+            icon_cache: crate::icons::IconCache::default(),
+            recent_files: Vec::new(),
+            edit_buf: Vec::new(),
+            table_bufs: Vec::new(),
+            edit_id: 0,
+            entry_menu: None,
+            lend_borrower: String::new(),
+            lend_due: String::new(),
+            field_editor: Vec::new(),
+            field_sel: None,
+            link_sel_row: None,
+            link_pick_open: false,
+            new_coll_name: String::new(),
+            rename_coll_pick: 0,
+            rename_coll_name: String::new(),
+            delete_coll_pick: None,
+            link_groups_sel: None,
+            link_graph_group: None,
+            link_graph_zoom: 1.0,
+            link_graph_pan: egui::Vec2::ZERO,
+            link_graph_layout: match crate::config::get("graph_layout").as_str() {
+                "v" => 1,
+                "f" => 2,
+                _ => 0,
+            },
+            link_graph_free: Default::default(),
+            link_graph_cfg_loaded: Default::default(),
+            link_graph_drag: None,
+            edit_link_labels: Vec::new(),
+            report_rendered: false,
+            report_img_format: "PNG".into(),
+            link_pick_query: String::new(),
+            link_pick_coll: None,
+            link_field_add_id: None,
+            table_col_widths: None,
+            link_edit_field: None,
+            last_link_snapshot: Vec::new(),
+
+            new_field_name: None,
+            view_icons: false,
+            print_group_field: None,
+            scroll_to_entry: None,
+            sort_col: "title".into(),
+            sort_asc: true,
+            filter_rules: Vec::new(),
+            filter_match_all: true,
+            active_filter: None,
+            report_kind: crate::charts::ReportType::GroupSummary,
+            report_field: String::new(),
+            export_format: "CSV".into(),
+            import_format: "CSV".into(),
+        };
+
+        // group by the first groupable field
+        let mut app = app;
+        app.pick_default_group_field();
+        app
+    }
+
     /// Snapshot the entry's link values before editing (kept for the
     /// LinkSync API;
     /// state — apply no longer reads the snapshot).
@@ -1586,9 +1689,14 @@ impl TellicoApp {
         let sort_col = self.sort_col.clone();
         let asc = self.sort_asc;
         if sort_col == "title" {
+            // СОРТИРОВКА ОТ ПЕРВОГО СИМВОЛА названия: ключ — ПОЛНОЕ
+            // название (раньше срезался артикль «The/A/El/La…» —
+            // сравнение шло со ВТОРОГО слова, порядок выглядел
+            // «не с первого символа»); регистр не влияет, устойчивость
+            // по id
             list.sort_by(|a, b| {
-                let ka = crate::data::field_format::sort_key_title(&a.borrow().field("title"));
-                let kb = crate::data::field_format::sort_key_title(&b.borrow().field("title"));
+                let ka = a.borrow().field("title").trim().to_lowercase();
+                let kb = b.borrow().field("title").trim().to_lowercase();
                 ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
             });
         } else {
@@ -1673,6 +1781,47 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 #[cfg(test)]
 mod import_tests {
+    #[test]
+    fn delete_collection_switches_groups_to_next() {
+        // УДАЛЕНИЕ активной коллекции: активной становится СЛЕДУЮ-
+        // ЩАЯ по списку, СПИСОК ЗАПИСЕЙ и ПАНЕЛЬ ГРУПП показывают
+        // ЕЁ записи и ЕЁ поле группировки (group_field), не «первую»
+        use super::*;
+        let mut app = TellicoApp::new_for_test();
+        // ТРИ коллекции В ОДНОМ файле (new_collection создаёт
+        // новый ФАЙЛ, поэтому — create_collection_in_file):
+        // 0-я «A», 1-я «B», 2-я «C»
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        app.rename_collection(0, "A");
+        app.create_collection_in_file(crate::data::collection::CollectionType::Book, "B");
+        app.create_collection_in_file(crate::data::collection::CollectionType::Book, "C");
+        assert_eq!(app.doc.collections.len(), 3);
+        // по записи в каждую (add_entry пишет в АКТИВНУЮ)
+        app.switch_collection(0);
+        app.add_entry(&[("title".into(), "recA".into())]);
+        app.switch_collection(1);
+        app.add_entry(&[("title".into(), "recB".into())]);
+        app.switch_collection(2);
+        app.add_entry(&[("title".into(), "recC".into())]);
+        // удаляем АКТИВНУЮ (1): активной должна стать ЗАНИМАЮЩАЯ
+        // место (бывшая 2-я, «C») — НЕ первая!
+        app.remove_collection_at(1);
+        assert_eq!(app.doc.active, 1, "активна следующая по списку");
+        // записи показываются ИМЕННО из переключённой коллекции:
+        let titles: Vec<String> = app
+            .sorted_visible()
+            .iter()
+            .map(|e| e.borrow().field("title"))
+            .collect();
+        assert_eq!(titles, vec!["recC".to_string()]);
+        // группа_поле пересчитано ДЛЯ НОВОЙ коллекции (не пустое):
+        assert!(!app.group_field.is_empty(), "группы новой коллекции");
+        // панели «Группа» рисует группы НОВОЙ коллекции:
+        let groups = app.doc.cur().group_by_field(&app.group_field);
+        assert!(!groups.is_empty(), "есть группы переключённой коллекции");
+    }
+
+
     use super::*;
 
     #[test]

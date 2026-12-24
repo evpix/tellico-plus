@@ -10,7 +10,9 @@ use eframe::egui;
 use crate::i18n::{t, tf};
 
 use crate::app::{Dialog, TellicoApp};
-use crate::breeze::pal;
+use crate::breeze::{
+    pal, BREEZE_HOV_FILL, BREEZE_HOV_STROKE, BREEZE_SEL_FILL,
+};
 use crate::data::collection::{Collection, CollectionType};
 use crate::data::field::FieldType;
 
@@ -73,20 +75,36 @@ impl TellicoApp {
         ctx: &egui::Context,
         h: f32,
     ) -> Option<(egui::TextureHandle, egui::Vec2)> {
-        self.icon_cache.texture_sized_color(
+        self.icon_cache.texture_sized_color_dilated(
             ctx,
             "checkmark",
             h,
-            // Заметнее и светлее: #3ddc97 — светло-зелёный
-            // (ярче emerald #2ecc73: штрих иконки толще читается
-            // на тёмном фоне, зелёный не «гаснет» в полутоне)
-            egui::Color32::from_rgb(61, 220, 151), // #3ddc97
+            // ЗАМЕТНАЯ галочка: #48e5a0 — яркий светлый зелёный
+            // (эмодзи-✅-уровень насыщенности) + ДИЛАТ штриха
+            // (~2px вместо 1px): на тёмном фоне не «тусклая»
+            egui::Color32::from_rgb(72, 229, 160), // #48e5a0
         )
     }
 
     /// СТРОКА СПИСКА НА ВСЮ ШИРИНУ с выделением: hover и selected
     /// заливают ВСЮ доступную ширину панели (не ширину текста) и
     /// НЕ растут со временем — rect фиксирован available_width.
+    /// ГАЛОЧКА painter'ом: толстый ✓ из двух штрихов ЯРКИМ зелёным
+    /// #48e5a0 — рисуется напрямую (тонкий svg-штрих после
+    /// сглаживания оставался полупрозрачным и тусклым на тёмном
+    /// фоне); штрих 2.2px читается заметным при любой высоте
+    fn draw_check(ui: &egui::Ui, x0: f32, cy: f32, h: f32) {
+        let green = egui::Color32::from_rgb(72, 229, 160);
+        let stroke = egui::Stroke::new((h * 0.16).max(2.0), green);
+        // геометрия ✓: короткая нисходящая + длинная восходящая
+        let a = egui::pos2(x0 + h * 0.06, cy - h * 0.10);
+        let b = egui::pos2(x0 + h * 0.38, cy + h * 0.22);
+        let c = egui::pos2(x0 + h * 0.94, cy - h * 0.34);
+        // замкнутый штрих: короткое плечо + длинное (единый путь)
+        let pts = vec![a, b, c];
+        ui.painter().line(pts, stroke);
+    }
+
     /// put С ЛЕВЫМ ВЫРАВНИВАНИЕМ: ui.put использует centered_and_
     /// justified — текст строк «уплывал» в центр панели; для строк
     /// списков нужно ЛЕВОЕ выравнивание (как в таблице)
@@ -126,37 +144,123 @@ impl TellicoApp {
         let w = ui.available_width();
         let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // Заливка НА ВСЮ ширину: вид КАК В ГЛАВНОМ ОКНЕ (таблица):
-        // selected — Breeze-выделение, hover — полупрозрачный;
-        // остальное — прозрачное (шахматка только в таблице)
+        // ВИД ВЫДЕЛЕНИЯ ПО ЭТАЛОНУ (скриншот 19_07):
+        // selected — СПЛОШНОЙ фон Breeze (61,174,253@96) с тонкой
+        // рамкой bg; hover — КАРТОЧКА: рамка 2px выделительным
+        // Breeze-blue + серый полупрозрачный фон (61,174,253@38),
+        // БЕЗ сплошной синей заливки (см. Breeze-палитру)
         let hovered = resp.hovered();
-        // Заливка РОВНО КАК В ТАБЛИЦЕ главного окна
-        // (table.selected_row_fill = 61,174,253@96; hovered@38):
-        // при наведении/нажатии ВЕЗДЕ один и тот же вид
-        let fill = if selected {
-            egui::Color32::from_rgba_premultiplied(61, 174, 253, 96)
+        let sel_fill = if selected {
+            Some(BREEZE_SEL_FILL)
         } else if hovered {
-            egui::Color32::from_rgba_premultiplied(61, 174, 253, 38)
+            Some(BREEZE_HOV_FILL)
         } else {
-            egui::Color32::TRANSPARENT
+            None
         };
-        if fill != egui::Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 0.0, fill);
+        if let Some(f) = sel_fill {
+            ui.painter().rect_filled(rect, 0.0, f);
         }
-        // ТЕКСТ: цвет КАК В ГЛАВНОМ ОКНЕ (таблица): pal().text на
-        // любой заливке; Label через put_left_label (ЛЕВОЕ
-        // выравнивание: ui.put центрирует текст — в панели групп
-        // строки стояли по центру), в уже занятом rect — content
-        // не расширяется, truncate обрезает по ширине
-        Self::put_left_label(
-            ui,
-            egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
-                egui::vec2(w - 10.0, h - 4.0),
-            ),
-            text,
-            pal().text,
-        );
+        if selected {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, pal().bg_window),
+                egui::StrokeKind::Inside,
+            );
+        } else if hovered {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(2.0, BREEZE_HOV_STROKE),
+                egui::StrokeKind::Inside,
+            );
+        }
+        // ТЕКСТ: pal().text, ЛЕВОЕ выравнивание (ui.put центриро-
+        // вал — в панели групп строки стояли по центру), rect уже
+        // занят — content не расширяется; ЭМОДЗИ в строке (заго-
+        // ловки групп, названия записей в панели групп) рендерим
+        // ЦВЕТНЫМИ текстурами emoji_cache (Lanczos, плавные края),
+        // а НЕ монохромным глифом шрифта — «некоторые эмодзи не
+        // цветные» было из-за галлей-глифа
+        {
+            let has_emoji = text.chars().any(|c| {
+                let u = c as u32;
+                (0x1F000..=0x1FAFF).contains(&u)
+                    || (0x2600..=0x27BF).contains(&u)
+                    || (0x2B00..=0x2BFF).contains(&u)
+            }) || text.contains('\u{FE0F}');
+            if has_emoji {
+                // painter-вариант: сегменты текста + эмодзи-текстуры
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let avail = (w - 10.0).max(10.0);
+                let mut x = rect.left() + 5.0;
+                let cy = rect.center().y;
+                let mut buf = String::new();
+                for cluster in unicode_segmentation::UnicodeSegmentation::graphemes(text, true) {
+                    let is_emoji = cluster.chars().any(|c| {
+                        let u = c as u32;
+                        (0x1F000..=0x1FAFF).contains(&u)
+                            || (0x2600..=0x27BF).contains(&u)
+                            || (0x2B00..=0x2BFF).contains(&u)
+                    }) || cluster.contains('\u{FE0F}');
+                    if is_emoji {
+                        if !buf.is_empty() {
+                            let galley = ui.painter().layout(
+                                std::mem::take(&mut buf),
+                                font.clone(),
+                                pal().text,
+                                avail,
+                            );
+                            let gw = galley.size().x;
+                            ui.painter().galley(
+                                egui::pos2(x, cy - galley.size().y / 2.0),
+                                galley,
+                                pal().text,
+                            );
+                            x += gw + 1.0;
+                        }
+                        // эмодзи-текстура цветная (Lanczos)
+                        if let Some((tex, sz)) =
+                            self.emoji_cache.texture(ui.ctx(), cluster, h - 6.0)
+                        {
+                            ui.painter().image(
+                                tex.id(),
+                                egui::Rect::from_min_size(
+                                    egui::pos2(x, cy - sz.y / 2.0),
+                                    sz,
+                                ),
+                                egui::Rect::from_min_size(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::vec2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                            x += sz.x + 1.0;
+                        }
+                    } else {
+                        buf.push_str(cluster);
+                    }
+                }
+                if !buf.is_empty() {
+                    let galley = ui.painter().layout(buf, font, pal().text, avail);
+                    ui.painter().galley(
+                        egui::pos2(x, cy - galley.size().y / 2.0),
+                        galley,
+                        pal().text,
+                    );
+                }
+            } else {
+                Self::put_left_label(
+                    ui,
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
+                        egui::vec2(w - 10.0, h - 4.0),
+                    ),
+                    text,
+                    pal().text,
+                );
+            }
+        }
         resp
     }
 
@@ -212,18 +316,33 @@ impl TellicoApp {
         let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
         let (rect, resp) =
             ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // Заливка РОВНО КАК В ТАБЛИЦЕ главного окна
-        // (selected_row_fill 61,174,253@96; hovered@38)
+        // ВИД ВЫДЕЛЕНИЯ ПО ЭТАЛОНУ — тот же, что full_width_selectable
+        // (selected: сплошной @96 + рамка; hover: рамка 2px + @38-фон)
         let hovered = resp.hovered();
-        let fill = if selected {
-            egui::Color32::from_rgba_premultiplied(61, 174, 253, 96)
+        let sel_fill = if selected {
+            Some(BREEZE_SEL_FILL)
         } else if hovered {
-            egui::Color32::from_rgba_premultiplied(61, 174, 253, 38)
+            Some(BREEZE_HOV_FILL)
         } else {
-            egui::Color32::TRANSPARENT
+            None
         };
-        if fill != egui::Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 0.0, fill);
+        if let Some(f) = sel_fill {
+            ui.painter().rect_filled(rect, 0.0, f);
+        }
+        if selected {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(1.0, pal().bg_window),
+                egui::StrokeKind::Inside,
+            );
+        } else if hovered {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(2.0, BREEZE_HOV_STROKE),
+                egui::StrokeKind::Inside,
+            );
         }
         let text_color = pal().text;
         // галочка СРАЗУ В КОНЦЕ ТЕКСТА (после названия записи):
@@ -239,25 +358,15 @@ impl TellicoApp {
             text_max,
         );
         let text_w = galley.size().x;
-        if let Some((tex, sz)) = check {
+        // галочка после текста — painter'ом: толстый яркий ✓
+        // (текстура-вариант после сглаживания тусклела)
+        if let Some((_, sz)) = &check {
+            let h = sz.y.max(10.0);
             let cx = (rect.left() + 5.0 + text_w + 4.0)
-                .min(rect.right() - sz.x - 2.0);
-            // Image через scope_builder с ЛЕВЫМ layout: put
-            // центрирует и выравнивает иконку по justify
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_size(
-                        egui::pos2(cx, rect.center().y - sz.y / 2.0),
-                        sz,
-                    ))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
-                        tex.id(), sz,
-                    )));
-                },
-            );
+                .min(rect.right() - h - 2.0);
+            Self::draw_check(ui, cx, rect.center().y, h);
         }
+        let _ = check.as_ref().map(|(t, s)| (t.id(), s)); // tex не нужен
         let pos = egui::pos2(rect.left() + 5.0, rect.top() + 2.0);
         ui.painter().galley(pos, galley, text_color);
         resp
@@ -889,20 +998,34 @@ impl TellicoApp {
                                 ui.text_style_height(&egui::TextStyle::Body) + 8.0;
                             let (rect, resp) =
                                 ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-                            // заливки РОВНО как в таблице: @96/@38
+                            // вид ПО ЭТАЛОНУ: linked (selected) —
+                            // СПЛОШНОЙ @96 + тонкая рамка; hover —
+                            // карточка: @38-фон + рамка 2px
+                            // BREEZE_HOV_STROKE
                             let fill = if linked {
-                                egui::Color32::from_rgba_premultiplied(
-                                    61, 174, 253, 96,
-                                )
+                                Some(BREEZE_SEL_FILL)
                             } else if resp.hovered() {
-                                egui::Color32::from_rgba_premultiplied(
-                                    61, 174, 253, 38,
-                                )
+                                Some(BREEZE_HOV_FILL)
                             } else {
-                                egui::Color32::TRANSPARENT
+                                None
                             };
-                            if fill != egui::Color32::TRANSPARENT {
-                                ui.painter().rect_filled(rect, 0.0, fill);
+                            if let Some(f) = fill {
+                                ui.painter().rect_filled(rect, 0.0, f);
+                            }
+                            if linked {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    0.0,
+                                    egui::Stroke::new(1.0, pal().bg_window),
+                                    egui::StrokeKind::Inside,
+                                );
+                            } else if resp.hovered() {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    0.0,
+                                    egui::Stroke::new(2.0, BREEZE_HOV_STROKE),
+                                    egui::StrokeKind::Inside,
+                                );
                             }
                             // текст как в таблице: pal().text на
                             // любой заливке (единый вид выделения)
@@ -1865,6 +1988,36 @@ impl TellicoApp {
                 }
             }
         }
+        // НАШИ управляемые ширины (resizable=false у egui; поле
+        // обновляет собственный drag-блок ПОСЛЕ таблицы): подаются
+        // как Column::initial => границы egui-колонок СОВПАДАЮТ с
+        // границами наших vline (одни и те же числа — «вторых»
+        // разделителей нет); при включении/выключении колонок меняет-
+        // ся их число — state egui отфильтровывается, колонки встают
+        // по НАШИМ ширинам заново
+        {
+            let want = extra.len() + 1;
+            let mut col_w: Vec<f32> = match self.table_col_widths.clone() {
+                Some(w) if w.len() == want => w,
+                _ => {
+                    let mut v = vec![title_w];
+                    v.extend(extra_w.iter().copied());
+                    v
+                }
+            };
+            // сумма подгоняется под доступную ширину (последняя
+            // растягивается/сжимается, не ниже минимума): скрытие
+            // ПРАВОЙ колонки запрещено
+            let sum: f32 = col_w.iter().sum();
+            let target = avail_w - 6.0;
+            if (sum - target).abs() > 0.5 && want > 1 {
+                let last = (col_w[want - 1] + (target - sum))
+                    .max(min_col_w);
+                col_w[want - 1] = last;
+            }
+            title_w = col_w[0];
+            extra_w = col_w[1..].to_vec();
+        }
         use egui_extras::{Column, TableBuilder};
         // the y where the table (and its header row) starts — a
         // visual separator is painted right under the header once the
@@ -2083,19 +2236,17 @@ impl TellicoApp {
                     }
                 });
             });
-        // СВОИ RESIZE-РАЗДЕЛИТЕЛИ между колонками: рисуются поверх
-        // таблицы (vline на каждой границе колонок); drag разделите-
-        // ля меняет ширину колонки i, а разницу РАВНОЦЕННО делят
-        // ОСТАЛЬНЫЕ extra-колонки (кроме ПЕРВОЙ — «Название»
-        // ресайзится независимо); минимум 4 символа не даёт НИ ОДНОЙ
-        // колонке (включая последнюю/правую) исчезнуть. Ширины
-        // живут в НАШЕМ поле (не в egui TableState): каждый кадр
-        // подаются как initial => полностью управляемая подстройка
+        // СВОИ RESIZE-РАЗДЕЛИТЕЛИ: границы колонок считаем по НАШИМ
+        // ширинам (поле table_col_widths — оно же подаётся в
+        // Column::initial, поэтому граница vline СОВПАДАЕТ с реальной
+        // границей egui-колонки; «вторых» разделителей нет); drag
+        // меняет колонку i, разницу РАВНОЦЕННО делят остальные extra
+        // (первая — независимо), минимум 4 символа никому не даёт
+        // исчезнуть. Поле обновляется ЗДЕСЬ => на след. кадр и
+        // initial, и vline согласованы
         {
             let n_extra = extra.len();
             let n_all = n_extra + 1;
-            // текущие ширины из нащего поля (fallback = расчёт этого
-            // кадра: базовые title_w/extra_w)
             let mut widths: Vec<f32> = self
                 .table_col_widths
                 .clone()
@@ -2111,19 +2262,6 @@ impl TellicoApp {
                     v
                 };
             }
-            // СУММА = доступная ширина: последняя растягивается/сжима-
-            // ется до остатка, но не ниже минимума (полное скрытие
-            // ПРАВОЙ колонки запрещено)
-            let sum: f32 = widths.iter().sum();
-            let target = avail_w - 6.0;
-            if (sum - target).abs() > 0.5 && n_all > 1 {
-                let free = target - (min_col_w * (n_all - 1) as f32);
-                let last = (widths[n_all - 1] + (target - sum))
-                    .max(min_col_w)
-                    .min(free.max(min_col_w));
-                widths[n_all - 1] = last;
-            }
-            // границы колонок по накопленным ширинам
             let bounds: Vec<f32> = {
                 let mut acc = table_x0;
                 let mut b = Vec::with_capacity(n_all);
@@ -2157,46 +2295,36 @@ impl TellicoApp {
                             .max(min_col_w);
                         let d = new_w - prev;
                         widths[i] = new_w;
-                        // РАВНОЦЕННАЯ подстройка: если тянут НЕ-первую
-                        // колонку, разницу делят остальные extra (не
-                        // первая, не текущая); первая колонка
-                        // ИЗМЕНЯЕТСЯ НЕЗАВИСИМО
-                        if i != 0 && n_all > 2 {
-                            let donors: Vec<usize> =
-                                (1..n_all).filter(|j| *j != i).collect();
+                        // РАВНОЦЕННАЯ подстройка: тянут НЕ-первую —
+                        // разницу делят остальные extra; первая —
+                        // независимо (разницу делят extra между собой)
+                        if n_all > 2 {
+                            let donors: Vec<usize> = if i == 0 {
+                                (1..n_all).collect()
+                            } else {
+                                (1..n_all).filter(|j| *j != i).collect()
+                            };
                             let pool: f32 = donors
                                 .iter()
                                 .map(|&j| widths[j].max(min_col_w))
                                 .sum();
-                            for &j in &donors {
-                                let share =
-                                    (widths[j].max(min_col_w) / pool) * d;
-                                widths[j] = (widths[j] - share).max(min_col_w);
-                            }
-                        } else if i == 0 && n_all > 2 {
-                            // первая тянет только соседние extra:
-                            // разницу делят все extra равноценно
-                            let donors: Vec<usize> = (1..n_all).collect();
-                            let pool: f32 = donors
-                                .iter()
-                                .map(|&j| widths[j].max(min_col_w))
-                                .sum();
-                            for &j in &donors {
-                                let share =
-                                    (widths[j].max(min_col_w) / pool) * d;
-                                widths[j] = (widths[j] - share).max(min_col_w);
+                            if pool > 0.0 {
+                                for &j in &donors {
+                                    let share =
+                                        (widths[j].max(min_col_w) / pool) * d;
+                                    widths[j] = (widths[j] - share).max(min_col_w);
+                                }
                             }
                         }
                     }
                 }
-                // разделитель виден всегда: тонкая линия
+                // разделитель: тонкая линия РОВНО на границе колонки
                 paint.vline(
                     bx,
                     egui::Rangef::new(table_top, table_bot),
                     egui::Stroke::new(1.0, pal().text_dim),
                 );
             }
-            // сохранить на следующий кадр
             self.table_col_widths = Some(widths);
         }
         // the column header underline comes from the TableBuilder
@@ -2446,7 +2574,12 @@ impl TellicoApp {
                             self.open_link_target(lid);
                         }
                     }
-                    continue;
+                    // ФИКС. отступ после списка связей: у разных записей разное
+                        // число строк — без отступа списки связей
+                        // соседних полей «прыгали» при переключении
+                        // записи (расстояние между ними менялось)
+                        ui.add_space(6.0);
+                        continue;
                 }
                 // horizontal_wrapped: a long value wraps to the next
                 // line instead of being cut off at the panel edge

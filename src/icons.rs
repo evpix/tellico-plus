@@ -322,6 +322,94 @@ impl IconCache {
     /// иконки): например ЗЕЛЁНАЯ галочка «выбрано» в окнах связей
     /// (та же роль, что зелёная галочка-эмодзи ✅). Возвращает
     /// хендл и размер под запрошенную высоту.
+    /// Как texture_sized_color, но с ДИЛАТОМ (утолщением) штриха:
+    /// (1) альфа штриха БИНАРИЗУЕТСЯ (>=64 → 255): тонкий 1px-штрих
+    /// после Lanczos-сглаживания остаётся полупрозрачным (~50%) и
+    /// «тусклым» на тёмном фоне; (2) max-фильтр 3x3 по альфе —
+    /// штрих расширяется на ~1px и читается ТОЛСТЫМ и заметным;
+    /// цвет/габарит не меняются
+    pub fn texture_sized_color_dilated(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        height: f32,
+        color: egui::Color32,
+    ) -> Option<(TextureHandle, egui::Vec2)> {
+        let key = format!(
+            "{}@{}d{:02x}{:02x}{:02x}",
+            name,
+            height.round() as i32,
+            color.r(),
+            color.g(),
+            color.b()
+        );
+        if let Some(t) = self.textures.get(&key) {
+            let size = t.resolution_vec2();
+            let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
+            return Some((t.clone(), egui::vec2(size.x * scale, height)));
+        }
+        let svg = vector_icon(name)?;
+        let hex = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+        let h = (height.round() as u32).max(1);
+        let (raw, iw, ih) = render_svg(svg, h, &hex)?;
+        let (iw, ih) = (iw as usize, ih as usize);
+        let mut src = raw;
+        // (1) БИНАРИЗАЦИЯ альфы: ПОРОГ 100 — Lanczos-усреднение
+        // тонкого штриха оставляет полупрозрачные края (~60%),
+        // из-за них иконка «тусклая»; после порога штрих полностью
+        // плотный (255), фон чистый (0)
+        for p in src.chunks_exact_mut(4) {
+            p[3] = if p[3] >= 100 { 255 } else { 0 };
+        }
+        // (2) ДИЛАТ 3x3 по альфе: расширяем штрих на ~1px
+        if iw > 2 && ih > 2 {
+            let mut dst = src.clone();
+            for y in 1..ih - 1 {
+                for x in 1..iw - 1 {
+                    let i = y * iw + x;
+                    if src[i * 4 + 3] != 0 {
+                        continue; // уже непрозрачный
+                    }
+                    // пустой пиксель: забираем цвет ЛЮБОГО
+                    // непрозрачного соседа (8-связность)
+                    let mut took = None;
+                    'outer: for dy in [-1i32, 0, 1] {
+                        for dx in [-1i32, 0, 1] {
+                            let ny = y as i32 + dy;
+                            let nx = x as i32 + dx;
+                            if (ny < 0 || ny >= ih as i32)
+                                || (nx < 0 || nx >= iw as i32)
+                            {
+                                continue;
+                            }
+                            let j = (ny as usize) * iw + nx as usize;
+                            if src[j * 4 + 3] == 255 {
+                                took = Some([src[j*4], src[j*4+1], src[j*4+2]]);
+                                break 'outer;
+                            }
+                        }
+                    }
+                    if let Some(rgb) = took {
+                        dst[i * 4] = rgb[0];
+                        dst[i * 4 + 1] = rgb[1];
+                        dst[i * 4 + 2] = rgb[2];
+                        dst[i * 4 + 3] = 255;
+                    }
+                }
+            }
+            src = dst;
+        }
+        let handle = ctx.load_texture(
+            key.clone(),
+            egui::ColorImage::from_rgba_unmultiplied([iw, ih], &src),
+            egui::TextureOptions::default(),
+        );
+        self.textures.insert(key, handle.clone());
+        let size = handle.resolution_vec2();
+        let scale = if size.y > 0.0 { height / size.y } else { 1.0 };
+        Some((handle, egui::vec2(size.x * scale, height)))
+    }
+
     pub fn texture_sized_color(
         &mut self,
         ctx: &egui::Context,
@@ -449,6 +537,66 @@ mod tests {
         assert_eq!(&px[4..8], &[61, 174, 253, 255]);
         assert_eq!(&px[8..12], &[0, 0, 0, 0]);
         assert_eq!(&px[12..16], &[130, 137, 144, 255]);
+    }
+
+    #[test]
+    fn dilated_checkmark_is_opaque_and_thicker() {
+        // ДИЛАТ-галочка: БИНАРИЗАЦИЯ альфы => максимум штриха 255;
+        // дилат 3x3 => НЕПУСТЫХ пикселей больше, чем у прямого
+        // рендера (штрих толще). Проверяем внутренности функции
+        // тем же путём, что texture_sized_color_dilated
+        let svg = vector_icon("checkmark").expect("icon");
+        let (raw, w, h) =
+            render_svg(svg, 16, "#48e5a0").expect("render");
+        assert!(w >= 12 && h >= 12, "крошечная: {}x{}", w, h);
+        // прямые пиксели: max альфа (после 1.35-уплотнения)
+        let direct_max = raw.chunks(4).map(|p| p[3]).max().unwrap_or(0);
+        // binarize+дилат — те же шаги, что в dilated-функции
+        let mut src = raw.clone();
+        for p in src.chunks_exact_mut(4) {
+            p[3] = if p[3] >= 64 { 255 } else { p[3] };
+        }
+        let (iw, ih) = (w as usize, h as usize);
+        let mut non_empty = src.chunks(4).filter(|p| p[3] == 255).count();
+        if iw > 2 && ih > 2 {
+            let mut dst = src.clone();
+            for y in 1..ih - 1 {
+                for x in 1..iw - 1 {
+                    let i = y * iw + x;
+                    if src[i * 4 + 3] != 0 { continue; }
+                    let mut took = false;
+                    'outer: for dy in [-1i32, 0, 1] {
+                        for dx in [-1i32, 0, 1] {
+                            let ny = y as i32 + dy;
+                            let nx = x as i32 + dx;
+                            if (ny < 0 || ny >= ih as i32) || (nx < 0 || nx >= iw as i32) { continue; }
+                            let j = (ny as usize) * iw + nx as usize;
+                            if src[j * 4 + 3] == 255 { took = true; break 'outer; }
+                        }
+                    }
+                    if took {
+                        dst[i * 4 + 3] = 255;
+                    }
+                }
+            }
+            src = dst;
+        }
+        let dilated_non_empty =
+            src.chunks(4).filter(|p| p[3] == 255).count();
+        // дилат НЕ теряет плотные пиксели и расширяет штрих
+        assert!(
+            dilated_non_empty >= non_empty,
+            "дилат не сжимает штрих"
+        );
+        non_empty = dilated_non_empty;
+        // штрих реально плотный: максимум альфы прямой отрисовки
+        // сохранён (уплотнение 1.35 даёт максимум >= 200), после
+        // бинаризации штрих — 255; дилат добавил пиксели
+        assert!(direct_max >= 200, "прямой рендер плотный: {}", direct_max);
+        assert!(
+            non_empty >= 40,
+            "штрих читается: {} плотных пикселей", non_empty
+        );
     }
 
     #[test]

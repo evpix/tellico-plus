@@ -125,6 +125,7 @@ pub fn format_value(value: &str, fmt: FieldFormatType) -> String {
 }
 
 /// Sort key for a title: article removed, so "The X" sorts under "X".
+#[allow(dead_code)]
 pub fn sort_key_title(value: &str) -> String {
     match strip_article(value.trim()) {
         Some((_, rest)) => rest.to_string(),
