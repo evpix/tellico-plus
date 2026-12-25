@@ -19,7 +19,7 @@ and any detail you want.
 The data model and file formats are ported from the original C++/Qt/KDE code:
 
 - reads and writes **`.tc`** files (a zip archive containing `tellico.xml`)
-- reads and writes the **tellico XML v11** format (see `tellico.dtd`),
+- reads and writes the **tellico XML v11** format (see `data/tellico.dtd`),
   including older syntax (self-closing `<field/>` elements)
 - 13 standard collection types with their full default field sets
   (Book, Video, Album, Bibliography, Comic Book, Wine, Coin, Stamp, Card,

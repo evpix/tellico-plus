@@ -106,157 +106,33 @@ impl TellicoApp {
     /// put С ЛЕВЫМ ВЫРАВНИВАНИЕМ: ui.put использует centered_and_
     /// justified — текст строк «уплывал» в центр панели; для строк
     /// списков нужно ЛЕВОЕ выравнивание (как в таблице)
-    fn put_left_label(
-        ui: &mut egui::Ui,
-        rect: egui::Rect,
-        text: &str,
-        color: egui::Color32,
-    ) {
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(text).color(color).strong(),
-                    )
-                    .selectable(false)
-                    .truncate(),
-                );
-            },
-        );
-    }
-
     /// Возвращает response selectable_label (клики).
+    /// ВИД СТРОКИ — ТОЧНАЯ КОПИЯ списка записей главного окна: тот же
+    /// НАСТОЯЩИЙ виджет egui (Button::selectable = selectable_label),
+    /// которым таблица рисует ячейку title — «таблетка»
+    /// selection.bg_fill с corner_radius 4, padding кнопки, текст
+    /// pal().text (эмодзи — тем же системным монохромным фолбэком
+    /// шрифта, что и в таблице). Никакой ручной painter-заливки: стиль
+    /// меняется — меняются и все эти списки вместе с таблицей.
     fn full_width_selectable(
         &mut self,
         ui: &mut egui::Ui,
         selected: bool,
         text: &str,
     ) -> egui::Response {
-        // Ширина выделения = ДОСТУПНАЯ ширина контейнера КАЖДЫЙ
-        // кадр (меняется при ручном ресайзе окна, но НЕ растёт
-        // сама: виджет не расширяет content — текст рисуется
-        // painter'ом, не Label-виджетом)
         let w = ui.available_width();
-        let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из списка записей ГЛАВНОГО ОКНА
-        // (таблица egui_extras layout.rs): РОВНО те же цвета из
-        // visuals.table.* (в breeze::apply заданы selected=
-        // 61,174,253@96, hovered=61,174,253@38 тёмная тема /
-        // @28 светлая) — заливка НА ВСЮ ширину строки БЕЗ рамок и
-        // обводок; берём их ИЗ СТИЛЯ, а не хардкодом: если тема
-        // меняется — списки меняются вместе с таблицей
-        let hovered = resp.hovered();
-        let sel_fill = if selected {
-            Some(ui.visuals().table_selected_row_fill())
-        } else if hovered {
-            Some(ui.visuals().table_hovered_row_fill())
-        } else {
-            None
-        };
-        if let Some(f) = sel_fill {
-            ui.painter().rect_filled(rect, 0.0, f);
-        }
-        // ТЕКСТ: pal().text, ЛЕВОЕ выравнивание (ui.put центриро-
-        // вал — в панели групп строки стояли по центру), rect уже
-        // занят — content не расширяется; ЭМОДЗИ в строке (заго-
-        // ловки групп, названия записей в панели групп) рендерим
-        // ЦВЕТНЫМИ текстурами emoji_cache (Lanczos, плавные края),
-        // а НЕ монохромным глифом шрифта — «некоторые эмодзи не
-        // цветные» было из-за галлей-глифа
-        {
-            let has_emoji = text.chars().any(|c| {
-                let u = c as u32;
-                (0x1F000..=0x1FAFF).contains(&u)
-                    || (0x2600..=0x27BF).contains(&u)
-                    || (0x2B00..=0x2BFF).contains(&u)
-            }) || text.contains('\u{FE0F}');
-            if has_emoji {
-                // painter-вариант: сегменты текста + эмодзи-текстуры
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let avail = (w - 10.0).max(10.0);
-                let mut x = rect.left() + 5.0;
-                let cy = rect.center().y;
-                let mut buf = String::new();
-                for cluster in unicode_segmentation::UnicodeSegmentation::graphemes(text, true) {
-                    let is_emoji = cluster.chars().any(|c| {
-                        let u = c as u32;
-                        (0x1F000..=0x1FAFF).contains(&u)
-                            || (0x2600..=0x27BF).contains(&u)
-                            || (0x2B00..=0x2BFF).contains(&u)
-                    }) || cluster.contains('\u{FE0F}');
-                    if is_emoji {
-                        if !buf.is_empty() {
-                            let galley = ui.painter().layout(
-                                std::mem::take(&mut buf),
-                                font.clone(),
-                                pal().text,
-                                avail,
-                            );
-                            let gw = galley.size().x;
-                            ui.painter().galley(
-                                egui::pos2(x, cy - galley.size().y / 2.0),
-                                galley,
-                                pal().text,
-                            );
-                            x += gw + 1.0;
-                        }
-                        // эмодзи-текстура цветная (Lanczos)
-                        if let Some((tex, sz)) =
-                            self.emoji_cache.texture(ui.ctx(), cluster, h - 6.0)
-                        {
-                            ui.painter().image(
-                                tex.id(),
-                                egui::Rect::from_min_size(
-                                    egui::pos2(x, cy - sz.y / 2.0),
-                                    sz,
-                                ),
-                                egui::Rect::from_min_size(
-                                    egui::pos2(0.0, 0.0),
-                                    egui::vec2(1.0, 1.0),
-                                ),
-                                egui::Color32::WHITE,
-                            );
-                            x += sz.x + 1.0;
-                        }
-                    } else {
-                        buf.push_str(cluster);
-                    }
-                }
-                if !buf.is_empty() {
-                    let galley = ui.painter().layout(buf, font, pal().text, avail);
-                    ui.painter().galley(
-                        egui::pos2(x, cy - galley.size().y / 2.0),
-                        galley,
-                        pal().text,
-                    );
-                }
-            } else {
-                Self::put_left_label(
-                    ui,
-                    egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
-                        egui::vec2(w - 10.0, h - 4.0),
-                    ),
-                    text,
-                    pal().text,
-                );
-            }
-        }
-        resp
+        ui.add(
+            egui::Button::selectable(selected, text)
+                .min_size(egui::vec2(w, 0.0))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        )
     }
 
-    /// full_width_selectable + ЗЕЛЁНАЯ галочка breeze В КОНЦЕ строки
-    /// (после текста): галочка put-виджетом ВНУТРИ уже выделенного
-    /// rect строки — не расширяет layout (окно не растёт)
     /// full_width_selectable с ЗАДАННОЙ шириной (для строк, где
     /// справа в том же horizontal стоит кнопка: строка занимает
-    /// только оставшуюся ширину, окно не растёт). Вид выделения
-    /// ИДЕНТИЧЕН главному окну (таблице): selected 61,174,253@96,
-    /// hover @38, текст pal().text
+    /// только оставшуюся ширину, окно не растёт). ВИД — тот же
+    /// НАСТОЯЩИЙ виджет Button::selectable, что рисует строки
+    /// таблицы главного окна («таблетка» selection.bg_fill)
     fn fixed_width_selectable(
         &mut self,
         ui: &mut egui::Ui,
@@ -264,32 +140,11 @@ impl TellicoApp {
         text: &str,
         w: f32,
     ) -> egui::Response {
-        let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из таблицы главного окна:
-        // visuals.table.selected_row_fill / hovered_row_fill
-        let hovered = resp.hovered();
-        let fill = if selected {
-            Some(ui.visuals().table_selected_row_fill())
-        } else if hovered {
-            Some(ui.visuals().table_hovered_row_fill())
-        } else {
-            None
-        };
-        if let Some(f) = fill {
-            ui.painter().rect_filled(rect, 0.0, f);
-        }
-        Self::put_left_label(
-            ui,
-            egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 5.0, rect.top() + 2.0),
-                egui::vec2((w - 10.0).max(10.0), h - 4.0),
-            ),
-            text,
-            pal().text,
-        );
-        resp
+        ui.add(
+            egui::Button::selectable(selected, text)
+                .min_size(egui::vec2(w, 0.0))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        )
     }
 
     fn full_width_selectable_with_check(
@@ -299,50 +154,35 @@ impl TellicoApp {
         text: &str,
         check: Option<(egui::TextureHandle, egui::Vec2)>,
     ) -> egui::Response {
+        // ВИД — НАСТОЯЩИЙ виджет Button::selectable («таблетка»
+        // selection.bg_fill) — РОВНО как строки таблицы главного
+        // окна; ЗЕЛЁНАЯ галочка ставится В КОНЦЕ ТЕКСТА painter'ом
+        // ПОВЕРХ строки, БЕЗ расширения layout (окно не растёт)
         let w = ui.available_width();
-        let h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-        // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из списка записей ГЛАВНОГО ОКНА:
-        // visuals.table.selected_row_fill / hovered_row_fill (те же
-        // 61,174,253@96/@38, что таблица), заливка на всю ширину
-        // строки, БЕЗ рамок — идентично full_width_selectable
-        let hovered = resp.hovered();
-        let sel_fill = if selected {
-            Some(ui.visuals().table_selected_row_fill())
-        } else if hovered {
-            Some(ui.visuals().table_hovered_row_fill())
-        } else {
-            None
-        };
-        if let Some(f) = sel_fill {
-            ui.painter().rect_filled(rect, 0.0, f);
-        }
-        let text_color = pal().text;
-        // галочка СРАЗУ В КОНЦЕ ТЕКСТА (после названия записи):
-        // измеряем ширину текста и ставим иконку ПРЯМО ЗА ним;
-        // truncate ограничивает текст, а галочка put-виджетом
-        // ВНУТРИ уже занятого rect — layout не расширяется
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let text_max = (w - 10.0).max(10.0);
-        let galley = ui.painter().layout(
-            text.to_string(),
-            font,
-            text_color,
-            text_max,
+        let resp = ui.add(
+            egui::Button::selectable(selected, text)
+                .min_size(egui::vec2(w, 0.0))
+                .wrap_mode(egui::TextWrapMode::Wrap),
         );
-        let text_w = galley.size().x;
-        // галочка после текста — painter'ом: толстый яркий ✓
-        // (текстура-вариант после сглаживания тусклела)
-        if let Some((_, sz)) = &check {
-            let h = sz.y.max(10.0);
-            let cx = (rect.left() + 5.0 + text_w + 4.0)
-                .min(rect.right() - h - 2.0);
-            Self::draw_check(ui, cx, rect.center().y, h);
+        if check.is_some() {
+            let rect = resp.rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let text_color = pal().text;
+            let text_max = (w - 10.0).max(10.0);
+            let galley = ui.painter().layout(
+                text.to_string(),
+                font,
+                text_color,
+                text_max,
+            );
+            let text_w = galley.size().x;
+            if let Some((_, sz)) = &check {
+                let h = sz.y.max(10.0);
+                let cx = (rect.left() + 8.0 + text_w + 4.0)
+                    .min(rect.right() - h - 2.0);
+                Self::draw_check(ui, cx, rect.center().y, h);
+            }
         }
-        let _ = check.as_ref().map(|(t, s)| (t.id(), s)); // tex не нужен
-        let pos = egui::pos2(rect.left() + 5.0, rect.top() + 2.0);
-        ui.painter().galley(pos, galley, text_color);
         resp
     }
 
@@ -419,6 +259,11 @@ impl TellicoApp {
         if self.frame_count == 3 {
             crate::apply_shot_mode(self);
         }
+        // HOVER-ПРОБА (эталон для пиксельных проверок): после
+        // TELLICO_SHOT=hoverprobe устанавливаем raw-указатель НАД
+        // строкой 2 таблицы главного окна — каждый кадр (указатель
+        // не двигается, hover держится) — снимок даёт НАВЕДЕННЫЙ вид
+
         // menu bar
         egui::Panel::top("menu").show(ui, |ui| {
             self.draw_menu(ui);
@@ -961,48 +806,18 @@ impl TellicoApp {
                             String::new()
                         };
                         let row_text = format!("#{} — {}{}", id, title, coll_mark);
-                        // строка = [зелёная галочка (связана)][текст
-                        // на ОСТАВШУЮСЯ ширину] — выделение на всю
-                        // ширину окна, контент не растёт.
-                        // INLINE-вариант full_width_selectable: self
-                        // занят итерацией по doc.entries
+                        // INLINE-вариант full_width_selectable (self
+                        // занят итерацией по doc.entries): НАСТОЯЩИЙ
+                        // виджет Button::selectable — ВИД РОВНО как
+                        // строки таблицы главного окна («таблетка»
+                        // selection.bg_fill, corner_radius 4)
                         let row_clicked = {
                             let w = ui.available_width();
-                            let h =
-                                ui.text_style_height(&egui::TextStyle::Body) + 8.0;
-                            let (rect, resp) =
-                                ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
-                            // ВЫДЕЛЕНИЕ — ТОЧНАЯ КОПИЯ из списка
-                            // записей главного окна (visuals.table.*:
-                            // selected 61,174,253@96, hovered @38),
-                            // заливка на всю ширину, БЕЗ рамок
-                            let fill = if linked {
-                                Some(ui.visuals().table_selected_row_fill())
-                            } else if resp.hovered() {
-                                Some(ui.visuals().table_hovered_row_fill())
-                            } else {
-                                None
-                            };
-                            if let Some(f) = fill {
-                                ui.painter().rect_filled(rect, 0.0, f);
-                            }
-                            // текст как в таблице: pal().text на
-                            // любой заливке (единый вид выделения)
-                            let text_color = pal().text;
-                            let font =
-                                egui::TextStyle::Body.resolve(ui.style());
-                            let avail = (w - 10.0).max(10.0);
-                            let galley = ui.painter().layout(
-                                row_text.clone(),
-                                font,
-                                text_color,
-                                avail,
+                            let resp = ui.add(
+                                egui::Button::selectable(linked, row_text.clone())
+                                    .min_size(egui::vec2(w, 0.0))
+                                    .wrap_mode(egui::TextWrapMode::Wrap),
                             );
-                            let pos = egui::pos2(
-                                rect.left() + 5.0,
-                                rect.center().y - galley.size().y / 2.0,
-                            );
-                            ui.painter().galley(pos, galley, text_color);
                             resp.clicked()
                         };
                         if row_clicked {
@@ -1759,26 +1574,16 @@ impl TellicoApp {
                             ui.indent(id.with("indent"), |ui| {
                                 for e in entries {
                                     let title = e.borrow().field("title");
-                                    // имя записи с эмодзи — тоже emoji_rich
-                                    // (как панель просмотра), не глиф шрифта
-                                    let title_has_emoji = title
-                                        .chars()
-                                        .any(|c| {
-                                            let u = c as u32;
-                                            (0x1F000..=0x1FAFF)
-                                                .contains(&u)
-                                                || (0x2600..=0x27BF)
-                                                    .contains(&u)
-                                                || (0x2B00..=0x2BFF)
-                                                    .contains(&u)
-                                        });
-                                    let clicked = if title_has_emoji {
-                                        self.emoji_rich(ui, &title);
-                                        false
-                                    } else {
-                                        self.full_width_selectable(ui, false, &title)
-                                            .clicked()
-                                    };
+                                    // ВИД строки — «в точности» как
+                                    // список записей главного окна:
+                                    // НАСТОЯЩИЙ виджет Button::selectable
+                                    // для ВСЕХ строк (в таблице заголовки
+                                    // с эмодзи тоже рисуются этим
+                                    // виджетом — монохромный фолбэк
+                                    // шрифта, спец-ветки нет)
+                                    let clicked = self
+                                        .full_width_selectable(ui, false, &title)
+                                        .clicked();
                                     if clicked {
                                         // like the table: a plain click
                                         // selects ONE entry (the old code
@@ -2219,10 +2024,16 @@ impl TellicoApp {
             let table_bot = ui.cursor().top().max(table_top + 10.0);
             for (i, &bx) in bounds.iter().enumerate().take(n_all - 1) {
                 let id = ui.scope_id().with(("col-resize", i));
+                // РУЧКА — РОВНО НА ВИДИМОМ РАЗДЕЛИТЕЛЕ egui: vline
+                // рисуется в ПРЕДЕЛАХ gap-зазора (fill_rect.left() +
+                // 0.5*gap_left = граница колонки МИНУС полпикселя),
+                // поэтому зона центрируется на bx - 0.5 — иначе ручка
+                // стояла ПОЛПИКСЕЛЯ правее линии («смещены влево»)
+                let vc = bx - 0.5;
                 let resp = ui.interact(
                     egui::Rect::from_min_max(
-                        egui::pos2(bx - 4.0, table_top),
-                        egui::pos2(bx + 4.0, table_bot),
+                        egui::pos2(vc - 4.0, table_top),
+                        egui::pos2(vc + 4.0, table_bot),
                     ),
                     id,
                     egui::Sense::click_and_drag(),
@@ -2493,11 +2304,10 @@ impl TellicoApp {
                         // the CURRENT entry carries a GREEN Breeze
                         // checkmark AFTER the title (was a bare ✓ char)
                         let text = format!("[{}] {}", n + 1, title);
-                        // строка = ВЫДЕЛЕНИЕ КАК В СПИСКЕ ЗАПИСЕЙ
-                        // (@96/@38 на всю ширину) + галочка текущей
-                        // записи СПРАВА, ПОСЛЕ названия — как в
-                        // редакторе записи; helper рисует и текст
-                        // (ЛЕВО), и галочку в конце текста
+                        // строка = ВИДЖИТ Button::selectable — ВИД
+                        // В ТОЧНОСТИ как список записей главного
+                        // окна («таблетка» selection.bg_fill);
+                        // галочка текущей записи — В КОНЦЕ текста
                         let resp = self
                             .full_width_selectable_with_check(
                                 ui,
@@ -3380,11 +3190,10 @@ impl TellicoApp {
                                     self.link_member_title_braced(*m)
                                 );
                                 let viewed = self.current_entry == Some(*m);
-                                // строка-член НА ВСЮ ширину (вид как в
-                                // главном окне); зелёная галочка у
-                                // просматриваемой записи рисуется
-                                // painter'ом В КОНЦЕ строки — ПОВЕРХ и
-                                // БЕЗ расширения layout (окно не растёт)
+                                // строка-член: виджет Button::selectable
+                                // (вид В ТОЧНОСТИ как список записей
+                                // главного окна); зелёная галочка у
+                                // просматриваемой записи — В КОНЦЕ текста
                                 let resp = self.full_width_selectable_with_check(
                                     ui,
                                     viewed,
@@ -4672,13 +4481,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 let is_self = self.current_entry == Some(*id);
                                                 let text = format!("[{}] {}", row + 1, title);
                                                 // строка = [selectable-текст]
-                                                // [галочка текущей записи СПРАВА,
-                                                // ПОСЛЕ названия] — как в окне
-                                                // просмотра записи; ВЫДЕЛЕНИЕ
-                                                // как в списке записей (@96/@38
-                                                // во всю ширину строки), галочка
-                                                // ставится helper'ом в КОНЕЦ
-                                                // ТЕКСТА — окно не растёт
+                                                // виджет Button::selectable — вид
+                                                // В ТОЧНОСТИ как список записей
+                                                // главного окна; галочка текущей
+                                                // записи — в КОНЕЦ текста
                                                 let resp = self
                                                     .full_width_selectable_with_check(
                                                         ui,
