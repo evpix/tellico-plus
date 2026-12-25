@@ -85,6 +85,9 @@ pub static VECTOR_ICONS: &[VectorIcon] = &[
     svg_icon!("tb-save", "tb-save"),
     svg_icon!("tb-print", "tb-print"),
     svg_icon!("tb-add-entry", "tb-add-entry"),
+    // карандаш «Изменить» (EntryEdit): правка первой записи из списка
+    // связей; Breeze-стиль, 22x22, fill=currentColor
+    svg_icon!("tb-edit", "tb-edit"),
     svg_icon!("tb-fields", "tb-fields"),
     svg_icon!("tb-reports", "tb-reports"),
     svg_icon!("tb-links", "tb-links"),
@@ -540,6 +543,18 @@ mod tests {
     }
 
     #[test]
+    fn tb_edit_pencil_renders() {
+        // карандаш «Изменить» (tb-edit): SVG должен рендериться в
+        // НЕПУСТУЮ альфу (штрихи видны) — кнопка в окне «Список
+        // связей» без иконки-«⛓»-заглушки
+        let svg = vector_icon("tb-edit").expect("tb-edit icon registered");
+        let (raw, w, h) = render_svg(svg, 14, "#ffffff").expect("render");
+        assert!(w >= 12 && h >= 12, "крошечная: {}x{}", w, h);
+        let opaque = raw.chunks(4).filter(|p| p[3] > 200).count();
+        assert!(opaque > 20, "штрихи карандаша пустые: {opaque} пикселей из {w}x{h}");
+    }
+
+    #[test]
     fn dilated_checkmark_is_opaque_and_thicker() {
         // ДИЛАТ-галочка: БИНАРИЗАЦИЯ альфы => максимум штриха 255;
         // дилат 3x3 => НЕПУСТЫХ пикселей больше, чем у прямого
@@ -645,6 +660,6 @@ mod tests {
         // PNG остался ТОЛЬКО для nocover-заглушек, fetch-логотипов и
         // логотипа приложения; весь интерфейс — ВЕКТОРНЫЙ Breeze
         assert!(ICONS.len() == 21);
-        assert!(VECTOR_ICONS.len() == 59);
+        assert!(VECTOR_ICONS.len() == 60);
     }
 }

@@ -442,6 +442,42 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.open_dialog(crate::app::Dialog::LinkGroups);
             app.open_dialog(crate::app::Dialog::Fields);
         }
+        "linksort" => {
+            // СОРТИРОВКА «Со связями сверху»: запись со связями —
+            // в самом верху списка записей
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[("title".into(), "Книга без связей 1".into())]);
+            app.add_entry(&[("title".into(), "Книга со связями".into())]);
+            app.add_entry(&[("title".into(), "Книга без связей 2".into())]);
+            app.update_entry(2, &[("related".into(), "1; 3".into())]);
+            app.sort_combo = 7;
+        }
+        "linkgroupsort" => {
+            // СОРТИРОВКА «Со связями сверху» с ГРУППОВОЙ связью
+            // (редактор связей пишет «gN»): member_ids учитывает
+            // группу — запись-член поднимается в верх списка
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[("title".into(), "Книга без связей 1".into())]);
+            app.add_entry(&[("title".into(), "Книга со связями".into())]);
+            app.add_entry(&[("title".into(), "Книга без связей 2".into())]);
+            // СВЯЗЬ ЧЕРЕЗ ГРУППУ (как окно редактора связей): поле
+            // записи хранит «g1» — ссылку на группу
+            app.doc.next_link_group_id = 2;
+            app.doc.link_groups.push(crate::data::links::LinkGroup {
+                id: 1,
+                field: "related".into(),
+                members: vec![2],
+                label: String::new(),
+            });
+            app.update_entry(2, &[("related".into(), "g1".into())]);
+            app.sort_combo = 7;
+        }
         "emojiview" => {
             // ПАНЕЛЬ ПРОСМОТРА: запись с простым эмодзи 🔥 в title —
             // поле в панели должно рисоваться ЦВЕТНОЙ текстурой

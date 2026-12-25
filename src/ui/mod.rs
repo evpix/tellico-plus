@@ -114,17 +114,41 @@ impl TellicoApp {
                         .emoji_cache
                         .texture(ui.ctx(), cluster, emo_h)
                     {
+                        // СДВОЕННЫЕ ЭМОДЗИ исправлены:
+                        // (1) ШИРИНА КЛАСТЕРА для продвижения — та же
+                        // ширина, которой egui НАРИСОВАЛ глифы-
+                        // фолбэки (layout_no_wrap КЛАСТЕРА тем же
+                        // Body-шрифтом): раньше advance считался по
+                        // sz.x текстуры (текстуры эмодзи ШИРЕ глифов
+                        // фолбэка) — хвостовые эмодзи-глифы
+                        // «наезжали» друг на друга и текстура
+                        // смещалась => «два эмодзи в одном месте»;
+                        // теперь координаты совпадают с нарисованным
+                        // текстом ПОКАЗАТЕЛЬНО;
+                        // (2) ПЕРЕКРЫТИЕ ФОЛБЭКА: текстура рисуется
+                        // ПРЯМОУГОЛЬНИКОМ ГЛИФОВ (adv x emo_h), а не
+                        // своей площадью sz — монохромный фолбэк-
+                        // глиф ПОЛНОСТЬЮ накрыт цветной текстурой
+                        // (эмодзи «под» цветным эмодзи не просвечивает)
+                        let adv = ui
+                            .painter()
+                            .layout_no_wrap(cluster.to_string(), font.clone(), pal().text)
+                            .size()
+                            .x
+                            .max(sz.x);
+                        let draw_w = adv;
                         let gy = cur_y + (line_h - sz.y) * 0.5;
+                        let gx = cur_x + (draw_w - sz.x) * 0.5;
                         ui.painter().image(
                             tex.id(),
-                            egui::Rect::from_min_size(egui::pos2(cur_x, gy), sz),
+                            egui::Rect::from_min_size(egui::pos2(gx, gy), sz),
                             egui::Rect::from_min_size(
                                 egui::pos2(0.0, 0.0),
                                 egui::vec2(1.0, 1.0),
                             ),
                             egui::Color32::WHITE,
                         );
-                        cur_x += sz.x;
+                        cur_x += draw_w;
                     }
                 } else {
                     cur_x += ui
@@ -2186,6 +2210,16 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                 // ПОВЕРХ таблицы, НИЖЕ окон (Order ниже
                                 // Order::Foreground, окнами перекрывается)
                                 let h = 14.0f32;
+                                let rect = resp.rect;
+                                // иконка ПОСЛЕ текста С ОТСТУПОМ — не
+                                // «внутрь» текста: текст у кнопки
+                                // начинается с button_padding.x (+4
+                                // запас на выделение), а ширина
+                                // ПЕРВОЙ строки (layout как кнопка);
+                                // отступ 8px ПОСЛЕ последнего глифа
+                                // (перенос строк не учитывается —
+                                // иконка у ПЕРВОЙ строки как в Tellico)
+                                let pad_x = ui.style().spacing.button_padding.x;
                                 let tw = ui
                                     .painter()
                                     .layout(
@@ -2197,13 +2231,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     )
                                     .size()
                                     .x;
-                                let rect = resp.rect;
-                                // ПОСЛЕ текста: левый край кнопки +
-                                // фактическая ширина текста + отступ 8px
-                                // (иконка не залезает НА текст и не
-                                // «внутрь» последнего глифа); у правого
-                                // края — прижимается, не вылезая из ячейки
-                                let x = (rect.left() + tw + 8.0)
+                                let x = (rect.left() + pad_x + tw + 8.0)
                                     .min(rect.right() - h - 2.0);
                                 if let Some((tex, sz)) = self
                                     .icon_cache
@@ -3516,6 +3544,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
         let mut open = true;
         let mut open_group: Option<i64> = None;
         let mut open_graph: Option<i64> = None;
+        let mut edit_first: Option<crate::data::entry::EntryId> = None;
         // ЗЕЛЁНАЯ breeze-галочка для ряда просматриваемой записи —
         // рендер до .show (self занят замыканием окна)
         let green_check_linklist = self.green_checkmark(ctx, 14.0);
@@ -3529,6 +3558,34 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             .default_size(egui::vec2(420.0, 420.0))
             .open(&mut open)
             .show(ctx, |ui| {
+                // ПЕРВАЯ строка окна: заголовок «Список связей» +
+                // кнопка-КАРАНДАШ (tb-edit, breeze) справа от
+                // заголовка: правка ПЕРВОЙ записи списка связей
+                // (первый член первой группы) — как «Изменить запись»
+                // в панели просмотра; окно НЕ растёт (кнопка 22px)
+                ui.horizontal(|ui| {
+                    // заголовок + кнопка-карандаш на ОДНОЙ строке:
+                    // label с ФИКСИРОВАННОЙ шириной (половина окна) —
+                    // НЕ занимает всю строку, кнопке хватает места;
+                    // перенос label на 2 строки не ломает кнопк
+                    let title = egui::RichText::new(t("Список связей")).strong();
+                    ui.add(
+                        egui::Label::new(title)
+                            .wrap_mode(egui::TextWrapMode::Truncate),
+                    );
+                    if self
+                        .icon_only_button(ui, "tb-edit", &t("Изменить запись"))
+                    {
+                        // ПЕРВАЯ запись списка связей: первый член
+                        // первой группы (как клик по строке группы
+                        // открывает первого члена)
+                        if let Some(g) = self.doc.link_groups.first() {
+                            if let Some(first) = g.members.first() {
+                                edit_first = Some(*first);
+                            }
+                        }
+                    }
+                });
                 if self.doc.link_groups.is_empty() {
                     ui.label(
                         egui::RichText::new(t("Нет групп связей."))
@@ -3617,6 +3674,11 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
         if !open {
             self.close_dialog_now(&Dialog::LinkGroups);
             self.link_graph_group = None;
+        }
+        // кнопка-карандаш: открыть РЕДАКТОР ПЕРВОЙ записи списка
+        // связей (замена диалогов — как «Изменить запись» в панели)
+        if let Some(id) = edit_first {
+            self.open_dialog(Dialog::EditEntry(id));
         }
         if let Some(gid) = open_group {
             if gid > 0 {
@@ -4873,22 +4935,25 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                     self.link_member_title(*id, self.doc.active);
                                                 // the row's position number in
                                                 // brackets first, then the title
-                                                // («[1] Книга одна»); the CURRENTLY
-                                                // SELECTED entry carries a GREEN
-                                                // Breeze checkmark at the END of
-                                                // the text — AFTER the name and the
-                                                // parentheses. «Текущая» = РЕДАК-
-                                                // ТИРУЕМАЯ запись (edit_id), НЕ
-                                                // просмотр (current_entry): клик по
-                                                // строке-связи для ДОБАВЛЕНИЯ
-                                                // следующей записи меняет
-                                                // current_entry (open_link_target),
-                                                // но галочка остаётся на редакти-
-                                                // руемой — не пропадает
-                                                let is_self = if self.edit_id != 0 {
-                                                    *id == self.edit_id
+                                                // («[1] Книга одна»); the GREEN
+                                                // Breeze checkmark at the END of the
+                                                // text — AFTER the name and the
+                                                // parentheses — ТОЛЬКО у ТЕКУЩЕЙ
+                                                // ВЫБРАННОЙ строки списка связей
+                                                // (link_sel_row — клик по строке
+                                                // ПЕРЕНОСИТ галочку; раньше
+                                                // галочка стояла у ПЕРВОЙ записи
+                                                // (edit_id) и не двигалась); пока
+                                                // НИЧЕГО не выбрано — у
+                                                // РЕДАКТИРУЕМОЙ записи (edit_id)
+                                                let is_self = if let Some(sel) = self.link_sel_row {
+                                                    sel == row
                                                 } else {
-                                                    self.current_entry == Some(*id)
+                                                    if self.edit_id != 0 {
+                                                        *id == self.edit_id
+                                                    } else {
+                                                        self.current_entry == Some(*id)
+                                                    }
                                                 };
                                                 let text = format!("[{}] {}", row + 1, title);
                                                 // строка = [selectable-текст]

@@ -1775,10 +1775,15 @@ impl TellicoApp {
                 }
             }
             // 7: записи СО СВЯЗЯМИ (в любом поле связей) — в самом
-            // ВЕРХУ, остальные — по умолчанию (новые сверху)
+            // ВЕРХУ, остальные — по умолчанию (новые сверху).
+            // Связи считаются ЧЕРЕЗ links::member_ids: поле связи
+            // хранит ЛИБО прямые id («1; 3»), ЛИБО ссылку на группу
+            // («g1»); link_ids парсит ТОЛЬКО числа — у групповых
+            // связей он возвращал 0 и сортировка «не работала»
             7 => {
                 let nlinks = |e: &Rc<RefCell<Entry>>| -> usize {
                     let coll = self.doc.cur();
+                    let eid = e.borrow().id;
                     coll.fields
                         .iter()
                         .filter(|f| {
@@ -1786,7 +1791,16 @@ impl TellicoApp {
                                 == crate::data::field::FieldType::Link
                         })
                         .map(|f| f.borrow().name.clone())
-                        .filter_map(|n| Some(e.borrow().link_ids(&n).len()))
+                        .filter_map(|n| {
+                            Some(
+                                crate::data::links::member_ids(
+                                    &self.doc,
+                                    eid,
+                                    &n,
+                                )
+                                .len(),
+                            )
+                        })
                         .sum()
                 };
                 let mut with: Vec<_> = list
