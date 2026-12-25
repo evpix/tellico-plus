@@ -411,6 +411,47 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             ]);
             app.group_field = "genre".into();
         }
+        "emojilinks" => {
+            // РЕДАКТОР ЗАПИСИ + ОКНО «СПИСОК СВЯЗЕЙ» + ПОЛЯ КОЛЛЕКЦИИ:
+            // связанные записи с ЭМОДЗИ в названиях — строки списков
+            // рисуются цветными текстурами поверх глифов
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            if let Some(pos) = app
+                .doc
+                .cur()
+                .fields
+                .iter()
+                .position(|x| x.borrow().name == "related")
+            {
+                let f = app.doc.cur_mut().fields.remove(pos);
+                app.doc.cur_mut().fields.insert(1, f);
+            }
+            // поле коллекции с эмодзи в НАЗВАНИИ (для «Поля коллекции»)
+            app.add_entry(&[
+                ("title".into(), "\u{1F525} Книга огня".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "\u{1F30A} Книга воды".into()),
+            ]);
+            app.update_entry(1, &[("related".into(), "1; 2".into())]);
+            app.begin_edit(1);
+            app.open_dialog(crate::app::Dialog::EditEntry(1));
+            app.open_dialog(crate::app::Dialog::LinkGroups);
+            app.open_dialog(crate::app::Dialog::Fields);
+        }
+        "emojiview" => {
+            // ПАНЕЛЬ ПРОСМОТРА: запись с простым эмодзи 🔥 в title —
+            // поле в панели должно рисоваться ЦВЕТНОЙ текстурой
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[
+                ("title".into(), "\u{1F525} Книга огня".into()),
+                ("author".into(), "Автор Разов".into()),
+            ]);
+            app.current_entry = Some(1);
+        }
         "emojifield" => {
 
             // must render them as COLOR glyphs from the system

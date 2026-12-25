@@ -63,6 +63,80 @@ impl TellicoApp {
         });
     }
 
+    /// ЦВЕТНЫЕ ЭМОДЗИ (Lanczos, сглаженные края) ПОВЕРХ монохромных
+    /// глифов-фолбэков УЖЕ НАРИСОВАННОГО текстового виджета (кнопка
+    /// строки, лейбл): вёрстку НЕ трогаем — текст, «(N)» и переносы
+    /// остаются на своих местах (никакого «в кучу»); текстура emoji_
+    /// cache ложится РОВНО на прямоугольник каждого глифа-эмодзи.
+    /// x_off — смещение текста внутри виджета (напр., ширина стрелки
+    /// «▸ » в заголовке группы); идём по кластерам, не-эмодзи
+    /// кластеры только измеряем (двигаем x), эмодзи — красим.
+    fn paint_emoji_over_text(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        text: &str,
+        x_off: f32,
+    ) {
+        // только если эмодзи ЕСТЬ — иначе выход (пустой текст
+        // не трогаем, painter не дёргаем)
+        let has_emoji = text.chars().any(|c| {
+            let u = c as u32;
+            (0x1F000..=0x1FAFF).contains(&u)
+                || (0x2600..=0x27BF).contains(&u)
+                || (0x2B00..=0x2BFF).contains(&u)
+        }) || text.contains('\u{FE0F}');
+        if !has_emoji {
+            return;
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let emo_h = ui.text_style_height(&egui::TextStyle::Body);
+        let line_h = emo_h;
+        let pad = ui.style().spacing.button_padding;
+        let mut cur_x = resp.rect.left() + pad.x + x_off;
+        let mut cur_y = resp.rect.top() + pad.y;
+        // перенос строки двигает прямоугольник на высоту строки
+        let segs: Vec<&str> = text.split('\n').collect();
+        for (li, seg) in segs.iter().enumerate() {
+            if li > 0 {
+                cur_x = resp.rect.left() + pad.x + x_off;
+                cur_y += line_h;
+            }
+            for cluster in unicode_segmentation::UnicodeSegmentation::graphemes(*seg, true) {
+                let is_emoji = cluster.chars().any(|c| {
+                    let u = c as u32;
+                    (0x1F000..=0x1FAFF).contains(&u)
+                        || (0x2600..=0x27BF).contains(&u)
+                        || (0x2B00..=0x2BFF).contains(&u)
+                }) || cluster.contains('\u{FE0F}');
+                if is_emoji {
+                    if let Some((tex, sz)) = self
+                        .emoji_cache
+                        .texture(ui.ctx(), cluster, emo_h)
+                    {
+                        let gy = cur_y + (line_h - sz.y) * 0.5;
+                        ui.painter().image(
+                            tex.id(),
+                            egui::Rect::from_min_size(egui::pos2(cur_x, gy), sz),
+                            egui::Rect::from_min_size(
+                                egui::pos2(0.0, 0.0),
+                                egui::vec2(1.0, 1.0),
+                            ),
+                            egui::Color32::WHITE,
+                        );
+                        cur_x += sz.x;
+                    }
+                } else {
+                    cur_x += ui
+                        .painter()
+                        .layout_no_wrap(cluster.to_string(), font.clone(), pal().text)
+                        .size()
+                        .x;
+                }
+            }
+        }
+    }
+
     /// A small INLINE icon from the icon cache (
     /// PNG icon file next to a label.
     /// ЗЕЛЁНАЯ галочка Breeze (перекраска векторной иконки
@@ -1610,82 +1684,26 @@ impl TellicoApp {
                         let arrow = if open { "▾" } else { "▸" };
                         let header = format!("{} {}", arrow, wrapped);
                         let resp = self.full_width_selectable(ui, false, &header);
-                        // ЭМОДЗИ в названии группы — ЦВЕТНЫЕ (Lanczos
-                        // downscale, сглаженные края) текстурами
-                        // emoji_cache ПОВЕРХ монохромных глифов-фолбэков
-                        // кнопки: вёрстку НЕ трогаем (кнопка рисует
-                        // текст «ровно как сейчас» — текст и «(N)» на
-                        // своих местах, никакого «в кучу»); текстура
-                        // ложится РОВНО на прямоугольник глифа
-                        let mut emo_x = resp.rect.left()
-                            + ui.style().spacing.button_padding.x;
-                        let font = egui::TextStyle::Body.resolve(ui.style());
-                        let emo_h = ui.text_style_height(&egui::TextStyle::Body);
-                        // ширина стрелки и пробела перед названием
-                        let lead_w = ui
-                            .painter()
-                            .layout_no_wrap(format!("{} ", arrow), font.clone(), pal().text)
-                            .size()
-                            .x;
-                        emo_x += lead_w;
-                        // идём по сегментам wrap_group_text: переносы
-                        // строк («\n») двигают прямоугольник глифа
-                        // на высоту строки; измеряем ширины сегментов
-                        // тем же шрифтом, эмодзи-кластеры заменяем
-                        // цветными текстурами на их местах
-                        {
-                            let line_h = emo_h + ui.style().spacing.item_spacing.y * 0.0;
-                            let mut cur_x = emo_x;
-                            let mut cur_y = resp.rect.top()
-                                + ui.style().spacing.button_padding.y;
-                            let segs: Vec<&str> = wrapped.split('\n').collect();
-                            for (li, seg) in segs.iter().enumerate() {
-                                if li > 0 {
-                                    cur_x = emo_x;
-                                    cur_y += line_h;
-                                }
-                                for cluster in unicode_segmentation::UnicodeSegmentation::graphemes(*seg, true) {
-                                    let is_emoji = cluster.chars().any(|c| {
-                                        let u = c as u32;
-                                        (0x1F000..=0x1FAFF).contains(&u)
-                                            || (0x2600..=0x27BF).contains(&u)
-                                            || (0x2B00..=0x2BFF).contains(&u)
-                                    }) || cluster.contains('\u{FE0F}');
-                                    if is_emoji {
-                                        if let Some((tex, sz)) = self
-                                            .emoji_cache
-                                            .texture(ui.ctx(), cluster, emo_h)
-                                        {
-                                            let gy = cur_y + (line_h - sz.y) * 0.5;
-                                            ui.painter().image(
-                                                tex.id(),
-                                                egui::Rect::from_min_size(
-                                                    egui::pos2(cur_x, gy),
-                                                    sz,
-                                                ),
-                                                egui::Rect::from_min_size(
-                                                    egui::pos2(0.0, 0.0),
-                                                    egui::vec2(1.0, 1.0),
-                                                ),
-                                                egui::Color32::WHITE,
-                                            );
-                                            cur_x += sz.x;
-                                        }
-                                    } else {
-                                        cur_x += ui
-                                            .painter()
-                                            .layout_no_wrap(
-                                                cluster.to_string(),
-                                                font.clone(),
-                                                pal().text,
-                                            )
-                                            .size()
-                                            .x;
-                                    }
-                                }
-                            }
-                        }
-                        if resp.on_hover_text(wrapped.clone()).clicked() {
+                        // ЭМОДЗИ в названии группы — ЦВЕТНЫЕ (Lanczos,
+                        // сглаженные края) текстуры ПОВЕРХ монохромных
+                        // глифов-фолбэков кнопки: общий helper (тот же
+                        // путь — редакторы, таблица, окно связей);
+                        // вёрстку НЕ трогаем (текст и «(N)» на местах)
+                        self.paint_emoji_over_text(
+                            ui,
+                            &resp,
+                            &wrapped,
+                            // текст начинается ПОСЛЕ стрелки и пробела
+                            ui.painter()
+                                .layout_no_wrap(
+                                    format!("{} ", arrow),
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    pal().text,
+                                )
+                                .size()
+                                .x,
+                        );
+if resp.on_hover_text(wrapped.clone()).clicked() {
                             open = !open;
                         }
                         ui.ctx().data_mut(|d| d.insert_temp(id, open));
@@ -2121,6 +2139,10 @@ impl TellicoApp {
                             selected,
                             egui::RichText::new(&title).color(pal().text),
                         );
+                        // ЦВЕТНЫЕ ЭМОДЗИ в заголовке записи (Lanczos,
+                        // сглаженные края) — текстуры ПОВЕРХ глифов-
+                        // фолбэков таблетки: вёрстка не меняется
+                        self.paint_emoji_over_text(ui, &resp, &title, 0.0);
                         // ИКОНКА СВЯЗЕЙ в КОНЦЕ имени записи: пока-
                         // зывается ТОЛЬКО когда в поле связей что-то
                         // ЕСТЬ; НЕ кликабельная (просто маркер);
@@ -2151,13 +2173,19 @@ impl TellicoApp {
                                 )
                                 .is_empty();
                             if has_links {
-                                // ИКОНКА СВЯЗЕЙ (tb-links, breeze):
-                                // painter-текстура ПОВЕРХ строки —
-                                // НЕ кликабельная метка в конце имени;
-                                // глиф ⛓ из шрифта не рендерится
-                                // (монохромного глифа нет), поэтому
-                                // ВЕКТОРНАЯ ИКОНКА breeze 16px
-                                let h = 16.0f32;
+                                // ИКОНКА СВЯЗЕЙ (tb-links, breeze) —
+                                // НЕ кликабельная метка ПОСЛЕ имени
+                                // записи (с ЧЁТКИМ отступом, не «внутрь»
+                                // текста); глиф ⛓ из шрифта не
+                                // рендерится (монохромного глифа нет),
+                                // поэтому ВЕКТОРНАЯ иконка breeze.
+                                // Рисуем СВОИМ painter'ом ЯЧЕЙКИ в слое
+                                // самого списка записей (НЕ Foreground:
+                                // иконка больше НЕ висит над другими
+                                // окнами) — отдельный ИМЕНОВАННЫЙ слой
+                                // ПОВЕРХ таблицы, НИЖЕ окон (Order ниже
+                                // Order::Foreground, окнами перекрывается)
+                                let h = 14.0f32;
                                 let tw = ui
                                     .painter()
                                     .layout(
@@ -2170,20 +2198,31 @@ impl TellicoApp {
                                     .size()
                                     .x;
                                 let rect = resp.rect;
+                                // ПОСЛЕ текста: левый край кнопки +
+                                // фактическая ширина текста + отступ 8px
+                                // (иконка не залезает НА текст и не
+                                // «внутрь» последнего глифа); у правого
+                                // края — прижимается, не вылезая из ячейки
                                 let x = (rect.left() + tw + 8.0)
                                     .min(rect.right() - h - 2.0);
                                 if let Some((tex, sz)) = self
                                     .icon_cache
-                                    .texture_sized(ui.ctx(), "tb-links", h)
+                                    .texture_sized_color_dilated(
+                                        ui.ctx(),
+                                        "tb-links",
+                                        h,
+                                        // ЧУТЬ ЗАМЕТНЕЕ: явный цвет текста
+                                        // темы (не прозрачный tint) +
+                                        // ДИЛАТ штриха в текстуре
+                                        if selected {
+                                            // на СИНЕЙ выделенной строке —
+                                            // БЕЛЫЙ (как текст строки)
+                                            egui::Color32::WHITE
+                                        } else {
+                                            pal().text
+                                        },
+                                    )
                                 {
-                                    // ВИДЖЕТ-иконка (не painter-шейп):
-                                    // egui рисует виджет put РОВНО в
-                                    // заданном rect ПОВЕРХ кнопки — без
-                                    // painter-клипа таблицы (иконка
-                                    // «пропадала» в ячейках, painter-шейп
-                                    // обрезался по child-клипу ScrollArea
-                                    // таблицы); раскладки НЕ меняет —
-                                    // rect уже занят кнопкой
                                     let icon_rect = egui::Rect::from_min_size(
                                         egui::pos2(
                                             x,
@@ -2191,22 +2230,14 @@ impl TellicoApp {
                                         ),
                                         sz,
                                     );
-                                    let tint = if selected {
-                                        // на СИНЕЙ выделенной строке —
-                                        // БЕЛЫЙ (как текст строки)
-                                        egui::Color32::WHITE
-                                    } else {
-                                        pal().text
-                                    };
-                                    // ГЛОБАЛЬНЫЙ painter контекста:
-                                    // рисует ПОВЕРХ таблицы без клипа
-                                    // ячейки (put/painter ячейки
-                                    // обрезались в egui_extras Table —
-                                    // иконка была видна только у одной
-                                    // строки)
+                                    // Background-слой: рисуется РАНЬШЕ
+                                    // ВСЕХ окон (Middle/Foreground) —
+                                    // иконка НИКОГДА не висит над окнами;
+                                    // ячейки таблицы не заливают фон (кроме
+                                    // hover/выделения), иконка видна
                                     let p = ui.ctx().layer_painter(
                                         egui::LayerId::new(
-                                            egui::Order::Foreground,
+                                            egui::Order::Background,
                                             #[allow(deprecated)]
                                             egui::Id::new("links-icon")
                                                 .with(id),
@@ -2219,7 +2250,10 @@ impl TellicoApp {
                                             egui::pos2(0.0, 0.0),
                                             egui::vec2(1.0, 1.0),
                                         ),
-                                        tint,
+                                        // текстура уже покрашена в нужный
+                                        // цвет (texture_sized_color_dilated),
+                                        // tint — нейтральный
+                                        egui::Color32::WHITE,
                                     );
                                 }
                             }
@@ -2666,14 +2700,22 @@ impl TellicoApp {
                         // В ТОЧНОСТИ как список записей главного
                         // окна («таблетка» selection.bg_fill);
                         // галочка текущей записи — В КОНЦЕ текста
+                        // ГАЛОЧКА у СТРОКИ текущей записи: selected=
+                        // (lid == id) — в окне ПАНЕЛИ ПРОСМОТРА строка
+                        // текущей записи выделяется «таблеткой» И
+                        // получает зелёную галочку (раньше selected
+                        // был всегда false — галочка не отображалась)
                         let resp = self
                             .full_width_selectable_with_check(
                                 ui,
-                                false,
+                                lid == id,
                                 &text,
                                 if lid == id { green_details.clone() } else { None },
                             )
                             .on_hover_text(text.clone());
+                        // ЦВЕТНЫЕ ЭМОДЗИ в заголовке строки-связи
+                        // (Lanczos) — поверх глифов кнопки
+                        self.paint_emoji_over_text(ui, &resp, &text, 0.0);
                         if resp.clicked() {
                             // the clicked linked entry becomes the
                             // selection — in the details panel AND in
@@ -3560,6 +3602,9 @@ impl TellicoApp {
                                     &label,
                                     green_check_linklist.clone(),
                                 );
+                                // ЦВЕТНЫЕ ЭМОДЗИ в заголовке члена
+                                // группы (Lanczos) — поверх глифов
+                                self.paint_emoji_over_text(ui, &resp, &label, 0.0);
                                 if resp.clicked() {
                                     // a member click shows THAT entry
                                     open_group = Some(-(*m));
@@ -4832,12 +4877,19 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 // SELECTED entry carries a GREEN
                                                 // Breeze checkmark at the END of
                                                 // the text — AFTER the name and the
-                                                // parentheses; follows the CURRENT
-                                                // selection (current_entry), like
-                                                // the view panel — NOT stuck on the
-                                                // entry the editor was first opened
-                                                // with (edit_id)
-                                                let is_self = self.current_entry == Some(*id);
+                                                // parentheses. «Текущая» = РЕДАК-
+                                                // ТИРУЕМАЯ запись (edit_id), НЕ
+                                                // просмотр (current_entry): клик по
+                                                // строке-связи для ДОБАВЛЕНИЯ
+                                                // следующей записи меняет
+                                                // current_entry (open_link_target),
+                                                // но галочка остаётся на редакти-
+                                                // руемой — не пропадает
+                                                let is_self = if self.edit_id != 0 {
+                                                    *id == self.edit_id
+                                                } else {
+                                                    self.current_entry == Some(*id)
+                                                };
                                                 let text = format!("[{}] {}", row + 1, title);
                                                 // строка = [selectable-текст]
                                                 // виджет Button::selectable — вид
@@ -4855,6 +4907,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                             None
                                                         },
                                                     );
+                                                // ЦВЕТНЫЕ ЭМОДЗИ в заголовке
+                                                // строки-связи (Lanczos) —
+                                                // поверх глифов кнопки
+                                                self.paint_emoji_over_text(ui, &resp, &text, 0.0);
                                                 if resp.clicked() {
                                                     self.link_sel_row = Some(row);
                                                     // open the linked entry in the
@@ -5270,24 +5326,38 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             .auto_shrink([false; 2])
                             .show(ui, |ui| {
                                 for i in 0..field_count {
-                                    let f = self.doc.cur().fields[i].borrow();
+                                    // значения поля — СРАЗУ в локальные
+                                    // копии, borrow закрыт до виджетов:
+                                    // helper эмодзи берёт self (emoji_
+                                    // cache), это конфликтовало бы с
+                                    // живым f (RefCell borrow)
+                                    let (f_title, f_name) = {
+                                        let f = self.doc.cur().fields[i].borrow();
+                                        (
+                                            f.title.clone(),
+                                            f.name.clone(),
+                                        )
+                                    };
                                     // the auto-managed date fields are
                                     // not editable here — they never
                                     // appear in the list (they show as
                                     // «Создано»/«Изменено» at the
                                     // bottom of the entry details)
-                                    if f.name == "cdate" || f.name == "mdate" {
+                                    if f_name == "cdate" || f_name == "mdate" {
                                         continue;
                                     }
-                                    let is_sel = Some(f.name.clone()) == self.field_sel;
-                                    if ui
-                                        .selectable_label(
-                                            is_sel,
-                                            egui::RichText::new(&f.title).color(pal().text),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.field_sel = Some(f.name.clone());
+                                    let is_sel = Some(f_name.clone()) == self.field_sel;
+                                    let fresp = ui.selectable_label(
+                                        is_sel,
+                                        egui::RichText::new(&f_title).color(pal().text),
+                                    );
+                                    // ЦВЕТНЫЕ ЭМОДЗИ в названии поля
+                                    // (Lanczos, сглаженные края) —
+                                    // текстуры ПОВЕРХ глифов-фолбэков
+                                    // строки; вёрстка не меняется
+                                    self.paint_emoji_over_text(ui, &fresp, &f_title, 0.0);
+                                    if fresp.clicked() {
+                                        self.field_sel = Some(f_name);
                                     }
                                 }
                             });
