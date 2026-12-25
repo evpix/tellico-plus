@@ -198,7 +198,6 @@ pub struct TellicoApp {
     /// the collection picked in the delete-collection list (
     pub delete_coll_pick: Option<usize>,
     /// the link group selected in the «Список связей» window (
-    pub link_groups_sel: Option<i64>,
     /// the link-GROUP whose graph child window is open (
     /// the graph belongs to the group, not a single entry)
     pub link_graph_group: Option<i64>,
@@ -254,6 +253,13 @@ pub struct TellicoApp {
     /// sort column and direction
     pub sort_col: String,
     pub sort_asc: bool,
+    /// ВЫПАДАЮЩИЙ СПИСОК сортировки рядом с выбором коллекции
+    /// (0 «Без сортировки», 1 «Название А-Я», 2 «Название Я-А»,
+    /// 3 «Сначала старые», 4 «Сначала новые», 5 «Изменённые: старые
+    /// сначала», 6 «Изменённые: новые сначала», 7 «Со связями сверху»).
+    /// Колоночная сортировка таблицы остаёт(c)я ОТДЕЛЬНЫМ механизмом:
+    /// клик по колонке применяет ЕЁ порядок и сбрасывает комбо в 0.
+    pub sort_combo: u8,
     // ---- filter dialog state (filterdialog.cpp) ----
     /// saved/quick filter rules: (field, function label, pattern)
     pub filter_rules: Vec<(String, String, String)>,
@@ -342,7 +348,6 @@ impl TellicoApp {
             rename_coll_pick: 0,
             rename_coll_name: String::new(),
             delete_coll_pick: None,
-            link_groups_sel: None,
             link_graph_group: None,
             link_graph_zoom: 1.0,
             link_graph_pan: egui::Vec2::ZERO,
@@ -368,8 +373,9 @@ impl TellicoApp {
             view_icons: false,
             print_group_field: None,
             scroll_to_entry: None,
-            sort_col: "title".into(),
+            sort_col: String::new(),
             sort_asc: true,
+            sort_combo: 0,
             filter_rules: Vec::new(),
             filter_match_all: true,
             active_filter: None,
@@ -443,7 +449,6 @@ impl TellicoApp {
             rename_coll_pick: 0,
             rename_coll_name: String::new(),
             delete_coll_pick: None,
-            link_groups_sel: None,
             link_graph_group: None,
             link_graph_zoom: 1.0,
             link_graph_pan: egui::Vec2::ZERO,
@@ -469,8 +474,9 @@ impl TellicoApp {
             view_icons: false,
             print_group_field: None,
             scroll_to_entry: None,
-            sort_col: "title".into(),
+            sort_col: String::new(),
             sort_asc: true,
+            sort_combo: 0,
             filter_rules: Vec::new(),
             filter_match_all: true,
             active_filter: None,
@@ -1710,21 +1716,109 @@ impl TellicoApp {
                 .trim()
                 .to_lowercase()
         };
-        if sort_col == "title" {
+        // РЕЖИМ комбо-сортировки (рядом с выбором коллекции): при
+        // 0 «Без сортировки» БЕЗ колоночной сортировки список идёт
+        // ПО УМОЛЧАНИЮ — НОВЫЕ записи СВЕРХУ, старые СНИЗУ (по
+        // дате создания, затем по id); порядковый номер записи в
+        // коллекции — ties по id
+        if self.sort_combo == 0 && sort_col.is_empty() {
             list.sort_by(|a, b| {
-                let ka = key(&a.borrow().field("title"));
-                let kb = key(&b.borrow().field("title"));
-                ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
+                let ca = a.borrow().cdate.clone().unwrap_or_default();
+                let cb = b.borrow().cdate.clone().unwrap_or_default();
+                cb.cmp(&ca).then(b.borrow().id.cmp(&a.borrow().id))
             });
-        } else {
-            list.sort_by(|a, b| {
-                let ka = key(&a.borrow().field(&sort_col));
-                let kb = key(&b.borrow().field(&sort_col));
-                ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
-            });
+            return list;
         }
-        if !asc {
-            list.reverse();
+        match self.sort_combo {
+            // 1/2: по НАЗВАНИЮ в обе стороны (А-Я / Я-А); ключ без
+            // эмодзи — как у колоночной сортировки
+            1 | 2 => {
+                list.sort_by(|a, b| {
+                    let ka = key(&a.borrow().field("title"));
+                    let kb = key(&b.borrow().field("title"));
+                    ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
+                });
+                if self.sort_combo == 2 {
+                    list.reverse();
+                }
+            }
+            // 3/4: по ВРЕМЕНИ СОЗДАНИЯ (старые/новые сверху; без
+            // даты — в конец, ties по id)
+            3 | 4 => {
+                list.sort_by(|a, b| {
+                    let da = a.borrow().cdate.clone().unwrap_or("9999".into());
+                    let db = b.borrow().cdate.clone().unwrap_or("9999".into());
+                    da.cmp(&db).then(a.borrow().id.cmp(&b.borrow().id))
+                });
+                if self.sort_combo == 4 {
+                    list.reverse();
+                }
+            }
+            // 5/6: по ВРЕМЕНИ ИЗМЕНЕНИЯ (старые/новые сверху; без
+            // даты — в конец, ties по id)
+            5 | 6 => {
+                list.sort_by(|a, b| {
+                    let da = a.borrow().mdate.clone().unwrap_or("9999".into());
+                    let db = b.borrow().mdate.clone().unwrap_or("9999".into());
+                    da.cmp(&db).then(a.borrow().id.cmp(&b.borrow().id))
+                });
+                if self.sort_combo == 6 {
+                    list.reverse();
+                }
+            }
+            // 7: записи СО СВЯЗЯМИ (в любом поле связей) — в самом
+            // ВЕРХУ, остальные — по умолчанию (новые сверху)
+            7 => {
+                let nlinks = |e: &Rc<RefCell<Entry>>| -> usize {
+                    let coll = self.doc.cur();
+                    coll.fields
+                        .iter()
+                        .filter(|f| {
+                            f.borrow().field_type
+                                == crate::data::field::FieldType::Link
+                        })
+                        .map(|f| f.borrow().name.clone())
+                        .filter_map(|n| Some(e.borrow().link_ids(&n).len()))
+                        .sum()
+                };
+                let mut with: Vec<_> = list
+                    .iter()
+                    .filter(|e| nlinks(e) > 0)
+                    .cloned()
+                    .collect();
+                let mut without: Vec<_> = list
+                    .iter()
+                    .filter(|e| nlinks(e) == 0)
+                    .cloned()
+                    .collect();
+                with.sort_by(|a, b| {
+                    let na = nlinks(a);
+                    let nb = nlinks(b);
+                    nb.cmp(&na).then(b.borrow().id.cmp(&a.borrow().id))
+                });
+                without.sort_by(|a, b| b.borrow().id.cmp(&a.borrow().id));
+                with.extend(without);
+                return with;
+            }
+            _ => {}
+        }
+        if self.sort_combo == 0 && !sort_col.is_empty() {
+            if sort_col == "title" {
+                list.sort_by(|a, b| {
+                    let ka = key(&a.borrow().field("title"));
+                    let kb = key(&b.borrow().field("title"));
+                    ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
+                });
+            } else {
+                list.sort_by(|a, b| {
+                    let ka = key(&a.borrow().field(&sort_col));
+                    let kb = key(&b.borrow().field(&sort_col));
+                    ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
+                });
+            }
+            if !asc {
+                list.reverse();
+            }
         }
         list
     }
@@ -1814,12 +1908,16 @@ mod import_tests {
             .iter()
             .map(|e| e.borrow().field("title"))
             .collect();
-        // порядок: Архитектура, Жезл, 🔥Книга (по «книга»), Литература
+        // НОВОЕ ПОВЕДЕНИЕ по умолчанию (этап 52): «Без сортировки»
+        // в комбо => список ПО УМОЛЧАНИЮ — НОВЫЕ записи СВЕРХУ (по
+        // времени создания; у тестовых записей дат нет — порядок по
+        // УБЫВАНИЮ id): Жезл (4), Архитектура (3), 🔥Книга (2),
+        // Литература (1)
         assert_eq!(
             titles,
             vec![
-                "Архитектура".to_string(),
                 "Жезл".to_string(),
+                "Архитектура".to_string(),
                 "\u{1F525} Книга огня".to_string(),
                 "Литература".to_string(),
             ]
