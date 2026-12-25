@@ -337,6 +337,35 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.begin_edit(cid);
             app.open_dialog(crate::app::Dialog::EditEntry(cid));
         }
+        "deleteadd" => {
+            // УДАЛЕНИЕ и ПОВТОРНОЕ ДОБАВЛЕНИЕ записей: после
+            // delete_selected у current_entry оставался удалённый id
+            // (галочка «текущей» пропадала навсегда) — теперь
+            // add_entry сразу делает новую запись ТЕКУЩЕЙ (выбор +
+            // зелёная галочка в окнах связей и пикере)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[("title".into(), "Старая".into())]);
+            app.add_entry(&[("title".into(), "Ещё старая".into())]);
+            app.update_entry(1, &[("related".into(), "1; 2".into())]);
+            // пользователь выделяет ОБЕ и удаляет:
+            app.selected.insert(1);
+            app.selected.insert(2);
+            app.delete_selected();
+            // ...и добавляет новые записи заново СВЯЗАННЫМИ:
+            let a = app.add_entry(&[("title".into(), "Новая А".into())]);
+            let b = app.add_entry(&[("title".into(), "Новая Б".into())]);
+            let _ = b;
+            // add_entry ставит current на ПОСЛЕДНЮЮ добавленную:
+            assert_eq!(app.current_entry, Some(b));
+            assert!(app.selected.contains(&b));
+            // группа связей и окно «Список связей» показывают
+            // галочку у ТЕКУЩЕЙ записи:
+            app.update_entry(a, &[("related".into(), format!("{}; {}", a, b))]);
+            app.open_dialog(crate::app::Dialog::LinkGroups);
+        }
         "afterdelete" => {
 
             // deleted programmatically — the books' own pair keeps
@@ -362,6 +391,25 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.remove_collection_at(1);
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
+        }
+        "emojigroup" => {
+            // ПАНЕЛЬ ГРУПП: заголовок группы с ЭМОДЗИ в названии
+            // жанра — цветная текстура ЛОЖИТСЯ ПОВЕРХ монохромного
+            // глифа-фолбэка кнопки, вёрстка заголовка не меняется
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[
+                ("title".into(), "Книга огня".into()),
+                ("genre".into(), "\u{1F525} Огонь".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Книга воды".into()),
+                ("genre".into(), "\u{1F30A} Вода".into()),
+            ]);
+            app.add_entry(&[
+                ("title".into(), "Просто".into()),
+                ("genre".into(), "\u{1F525} Огонь".into()),
+            ]);
+            app.group_field = "genre".into();
         }
         "emojifield" => {
 

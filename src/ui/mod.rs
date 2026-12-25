@@ -806,7 +806,19 @@ impl TellicoApp {
                         // выбрана в списке записей (редактор/просмотр);
                         // переключение записи переносит галочку
                         let linked = already_linked.contains(&id);
-                        let is_current = self.current_entry == Some(id);
+                        // «текущая» запись для галочки: РЕДАКТИРУЕМАЯ
+                        // (edit_id — окно изменения записи открыто), а
+                        // без редактора — просматриваемая (current_entry:
+                        // выбор в списке записей). Просмотр связанной
+                        // записи (open_link_target) МЕНЯЕТ current_entry,
+                        // но НЕ должен УВОДИТЬ галочку с редактируемой —
+                        // иначе при добавлении следующей связи галочка
+                        // «пропадает» у редактируемой записи
+                        let is_current = if self.edit_id != 0 {
+                            id == self.edit_id
+                        } else {
+                            self.current_entry == Some(id)
+                        };
                         // an entry of ANOTHER collection carries its
                         // collection name in parentheses (
                         let coll_mark = if list_coll != self.doc.active {
@@ -1597,11 +1609,83 @@ impl TellicoApp {
                         // группу; hover-выделение на всю строку
                         let arrow = if open { "▾" } else { "▸" };
                         let header = format!("{} {}", arrow, wrapped);
-                        if self
-                            .full_width_selectable(ui, false, &header)
-                            .on_hover_text(wrapped.clone())
-                            .clicked()
+                        let resp = self.full_width_selectable(ui, false, &header);
+                        // ЭМОДЗИ в названии группы — ЦВЕТНЫЕ (Lanczos
+                        // downscale, сглаженные края) текстурами
+                        // emoji_cache ПОВЕРХ монохромных глифов-фолбэков
+                        // кнопки: вёрстку НЕ трогаем (кнопка рисует
+                        // текст «ровно как сейчас» — текст и «(N)» на
+                        // своих местах, никакого «в кучу»); текстура
+                        // ложится РОВНО на прямоугольник глифа
+                        let mut emo_x = resp.rect.left()
+                            + ui.style().spacing.button_padding.x;
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let emo_h = ui.text_style_height(&egui::TextStyle::Body);
+                        // ширина стрелки и пробела перед названием
+                        let lead_w = ui
+                            .painter()
+                            .layout_no_wrap(format!("{} ", arrow), font.clone(), pal().text)
+                            .size()
+                            .x;
+                        emo_x += lead_w;
+                        // идём по сегментам wrap_group_text: переносы
+                        // строк («\n») двигают прямоугольник глифа
+                        // на высоту строки; измеряем ширины сегментов
+                        // тем же шрифтом, эмодзи-кластеры заменяем
+                        // цветными текстурами на их местах
                         {
+                            let line_h = emo_h + ui.style().spacing.item_spacing.y * 0.0;
+                            let mut cur_x = emo_x;
+                            let mut cur_y = resp.rect.top()
+                                + ui.style().spacing.button_padding.y;
+                            let segs: Vec<&str> = wrapped.split('\n').collect();
+                            for (li, seg) in segs.iter().enumerate() {
+                                if li > 0 {
+                                    cur_x = emo_x;
+                                    cur_y += line_h;
+                                }
+                                for cluster in unicode_segmentation::UnicodeSegmentation::graphemes(*seg, true) {
+                                    let is_emoji = cluster.chars().any(|c| {
+                                        let u = c as u32;
+                                        (0x1F000..=0x1FAFF).contains(&u)
+                                            || (0x2600..=0x27BF).contains(&u)
+                                            || (0x2B00..=0x2BFF).contains(&u)
+                                    }) || cluster.contains('\u{FE0F}');
+                                    if is_emoji {
+                                        if let Some((tex, sz)) = self
+                                            .emoji_cache
+                                            .texture(ui.ctx(), cluster, emo_h)
+                                        {
+                                            let gy = cur_y + (line_h - sz.y) * 0.5;
+                                            ui.painter().image(
+                                                tex.id(),
+                                                egui::Rect::from_min_size(
+                                                    egui::pos2(cur_x, gy),
+                                                    sz,
+                                                ),
+                                                egui::Rect::from_min_size(
+                                                    egui::pos2(0.0, 0.0),
+                                                    egui::vec2(1.0, 1.0),
+                                                ),
+                                                egui::Color32::WHITE,
+                                            );
+                                            cur_x += sz.x;
+                                        }
+                                    } else {
+                                        cur_x += ui
+                                            .painter()
+                                            .layout_no_wrap(
+                                                cluster.to_string(),
+                                                font.clone(),
+                                                pal().text,
+                                            )
+                                            .size()
+                                            .x;
+                                    }
+                                }
+                            }
+                        }
+                        if resp.on_hover_text(wrapped.clone()).clicked() {
                             open = !open;
                         }
                         ui.ctx().data_mut(|d| d.insert_temp(id, open));
@@ -1891,6 +1975,11 @@ impl TellicoApp {
         let table_top = ui.cursor().top();
         let mut table = TableBuilder::new(ui)
             .striped(true)
+            // КОНТЕНТ ЯЧЕЕК ПО ЦЕНТРУ КОЛОНКИ: main_align=Center
+            // (горизонталь) + cross Center (вертикаль) — надписи,
+            // иконки и звёзды центрируются МЕЖДУ РАЗДЕЛИТЕЛЯМИ
+            // колонки (left_to_right(Center) задаёт main_align=
+            // Center как в кнопках egui)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             // РУЧНОЕ СУЖЕНИЕ КОЛОНОК — СВОИМИ разделителями ниже
             // (resizable egui менял только ОДНУ колонку, последняя
@@ -2048,7 +2137,20 @@ impl TellicoApp {
                             })
                         {
                             let lname = lf.borrow().name.clone();
-                            if !e.borrow().link_ids(&lname).is_empty() {
+                            // СВЯЗИ ЕСТЬ и в числовой форме («1; 2; 3»),
+                            // и в ФОРМЕ ГРУППЫ «g<N>» (после LinkSync
+                            // значение поля — ссылка на группу):
+                            // member_ids раскрывает группу в список
+                            // участников; пустым бывает только полное
+                            // ОТСУТСТВИЕ связей
+                            let has_links = !e.borrow().link_ids(&lname).is_empty()
+                                || !crate::data::links::member_ids(
+                                    &self.doc,
+                                    e.borrow().id,
+                                    &lname,
+                                )
+                                .is_empty();
+                            if has_links {
                                 // ИКОНКА СВЯЗЕЙ (tb-links, breeze):
                                 // painter-текстура ПОВЕРХ строки —
                                 // НЕ кликабельная метка в конце имени;
@@ -2074,26 +2176,50 @@ impl TellicoApp {
                                     .icon_cache
                                     .texture_sized(ui.ctx(), "tb-links", h)
                                 {
-                                    ui.painter().image(
-                                        tex.id(),
-                                        egui::Rect::from_min_size(
-                                            egui::pos2(
-                                                x,
-                                                rect.center().y - sz.y / 2.0,
-                                            ),
-                                            sz,
+                                    // ВИДЖЕТ-иконка (не painter-шейп):
+                                    // egui рисует виджет put РОВНО в
+                                    // заданном rect ПОВЕРХ кнопки — без
+                                    // painter-клипа таблицы (иконка
+                                    // «пропадала» в ячейках, painter-шейп
+                                    // обрезался по child-клипу ScrollArea
+                                    // таблицы); раскладки НЕ меняет —
+                                    // rect уже занят кнопкой
+                                    let icon_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            x,
+                                            rect.center().y - sz.y / 2.0,
                                         ),
+                                        sz,
+                                    );
+                                    let tint = if selected {
+                                        // на СИНЕЙ выделенной строке —
+                                        // БЕЛЫЙ (как текст строки)
+                                        egui::Color32::WHITE
+                                    } else {
+                                        pal().text
+                                    };
+                                    // ГЛОБАЛЬНЫЙ painter контекста:
+                                    // рисует ПОВЕРХ таблицы без клипа
+                                    // ячейки (put/painter ячейки
+                                    // обрезались в egui_extras Table —
+                                    // иконка была видна только у одной
+                                    // строки)
+                                    let p = ui.ctx().layer_painter(
+                                        egui::LayerId::new(
+                                            egui::Order::Foreground,
+                                            #[allow(deprecated)]
+                                            egui::Id::new("links-icon")
+                                                .with(id),
+                                        ),
+                                    );
+                                    p.image(
+                                        tex.id(),
+                                        icon_rect,
                                         egui::Rect::from_min_size(
                                             egui::pos2(0.0, 0.0),
                                             egui::vec2(1.0, 1.0),
                                         ),
-                                        if selected {
-                                            // на СИНЕЙ выделенной строке —
-                                            // БЕЛЫЙ (как текст строки)
-                                            egui::Color32::WHITE
-                                        } else {
-                                            pal().text
-                                        },
+                                        tint,
                                     );
                                 }
                             }
@@ -2113,6 +2239,14 @@ impl TellicoApp {
                         row.col(|ui| {
                             // rating columns draw as star icons
                             // (ratingfieldwidget.cpp)
+                            // КОНТЕНТ ЯЧЕЙКИ ПО ЦЕНТРУ КОЛОНКИ:
+                            // надписи, звёзды и значения полей
+                            // центрируются по горизонтали МЕЖДУ
+                            // разделителями своей колонки (ui.label
+                            // в cell_layout растягивался на всю
+                            // ширину ячейки и прижимал текст влево);
+                            // title-колонка сохраняет «таблетку» на
+                            // всю ширину с текстом слева (вид 2924182)
                             let is_rating = self
                                 .doc
                                 .cur()
@@ -2151,9 +2285,13 @@ impl TellicoApp {
                                 .iter()
                                     .map(|lid| self.link_member_title(*lid, self.doc.active))
                                     .collect();
-                                ui.label(names.join("; "));
+                                ui.vertical_centered(|ui| {
+                                    ui.label(names.join("; "));
+                                });
                             } else {
-                                ui.label(e.borrow().field(c));
+                                ui.vertical_centered(|ui| {
+                                    ui.label(e.borrow().field(c));
+                                });
                             }
                         });
                     }
@@ -2235,21 +2373,18 @@ impl TellicoApp {
                 }
                 if resp.dragged() {
                     if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
-                        // НЕЗАВИСИМОЕ перетаскивание: меняется ШИРИНА
-                        // ТОЛЬКО ТЯНУЩЕЙСЯ колонки — никакие другие
-                        // колонки не сужаются/не расширяются взамен.
-                        // Пределы: минимум 6 символов текста; сверху —
-                        // правая граница доступной области (колонка не
-                        // может выехать за край окна)
-                        let max_w = (ui.max_rect().right()
-                            - bases[i]
-                            - margin_x
-                            - gap
-                            - min_col_w * (n_all - i - 1) as f32)
-                            .max(min_col_w);
+                        // НЕЗАВИСИМОЕ перетаскивание: напрямую меняется
+                        // ШИРИНА ТОЛЬКО ТЯНУЩЕЙСЯ колонки; компенсация
+                        // суммы (таблица всегда ровно вписывается в до-
+                        // ступную ширину — пустоты и переполнения нет)
+                        // идёт ИСКЛЮЧИТЕЛЬНО за счёт ПОСЛЕДНЕЙ колонки:
+                        // растянул — последняя отдаёт, сжал — последняя
+                        // добирает остаток. Колонки ЛЕВЕЕ тянущейся
+                        // НЕ МЕНЯЮТСЯ (жалоба: «тяну разделитель, а
+                        // расширяется левая колонка»). Предел: минимум
+                        // 6 символов текста каждой колонке
                         let new_w = (p.x - bases[i] - margin_x - gap)
-                            .max(min_col_w)
-                            .min(max_w);
+                            .max(min_col_w);
                         widths[i] = new_w;
                     }
                 }
@@ -2257,30 +2392,45 @@ impl TellicoApp {
                 // (column_stroke); тут только зона взаимодействия
                 let _ = bx;
             }
-            // НЕЗАВИСИМЫЕ ширины НЕ пересчитываются принудительно:
-            // сверху расширение ограничено drag-пределом (правая
-            // колонка всегда ≥ 6 символов и не уезжает за окно), а
-            // если сумма МЕНЬШЕ доступной ширины — ОСТАТОК добирает
-            // ПОСЛЕДНЯЯ колонка (пустого пространства справа нет);
-            // сужение окна сжимает все колонки ПРОПОРЦИОНАЛЬНО до их
-            // минимума (никто не схлопывается в ноль)
+            // СУММА РОВНО в доступную ширину — ПАРОЙ с ПОСЛЕДНЕЙ
+            // колонкой (и после drag, и после сужения окна): остаток
+            // (сумма меньше) добирает последняя; излишек (сумма
+            // больше) снимает тоже ПОСЛЕДНЯЯ — до своего минимума
+            // 6 символов; если последняя уже на минимуме, излишек
+            // снимается СЗАДИ НАПЕРЁД с прочих колонок (никогда не
+            // пропорционально ВСЕМ — левые колонки стабильны). Так
+            // тянущийся разделитель меняет СВОЮ колонку и (только
+            // когда та упёрлась) последнюю — «расширения левой
+            // колонки» при тяге разделителя больше нет; пустого
+            // пространства справа и переполнения нет
             {
                 let target = avail_w - 6.0;
                 let sum: f32 = widths.iter().sum();
-                if sum < target - 0.5 {
-                    widths[n_all - 1] += target - sum;
-                } else if sum > target + 0.5 {
-                    // окно сузили: излишек снимаем пропорционально
-                    // над-минимумной части каждой колонки
-                    let over = sum - target;
-                    let red: f32 = widths
-                        .iter()
-                        .map(|w| (w - min_col_w).max(0.0))
-                        .sum();
-                    if red > 0.0 {
-                        for w in widths.iter_mut() {
-                            let cut = (((*w - min_col_w).max(0.0)) / red) * over;
-                            *w = (*w - cut).max(min_col_w);
+                if (sum - target).abs() > 0.5 {
+                    let mut d = sum - target; // >0 излишек, <0 остаток
+                    // последняя колонка — первая в компенсации
+                    if d < 0.0 {
+                        let add = -d;
+                        widths[n_all - 1] += add;
+                        d += add;
+                    } else {
+                        let spare =
+                            (widths[n_all - 1] - min_col_w).max(0.0);
+                        let cut = d.min(spare);
+                        widths[n_all - 1] -= cut;
+                        d -= cut;
+                    }
+                    // остальной излишек — с хвостовых колонок к началу
+                    // (сжатие окна, когда последняя уже на минимуме)
+                    if d > 0.0 {
+                        for j in (0..n_all - 1).rev() {
+                            if d <= 0.5 {
+                                break;
+                            }
+                            let spare = (widths[j] - min_col_w).max(0.0);
+                            let cut = d.min(spare);
+                            widths[j] -= cut;
+                            d -= cut;
                         }
                     }
                 }

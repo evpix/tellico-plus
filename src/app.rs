@@ -1154,15 +1154,23 @@ impl TellicoApp {
             }
         }
         self.doc.cur_mut().add_entry(e);
+        // ДОБАВЛЕННАЯ запись становится ТЕКУЩЕЙ: выбор и зелёная
+        // галочка «текущей записи» (окна связей, пикер) следуют за
+        // ней сразу — раньше current_entry оставался на удалённой
+        // записи (None) и галочка «пропадала и больше не отображалась»,
+        // пока запись не кликнут вручную
+        self.current_entry = Some(id);
+        self.selected.clear();
+        self.selected.insert(id);
         // add back-references on the entries the new entry links to
         self.sync_links_(id, Some(link_pairs));
         // the typed custom link names join the new groups (
         self.apply_link_labels(id);
         // recompute derived field values (derivedvalue.cpp)
         crate::derived::update_derived_values(&mut self.doc.cur_mut(), id);
-        // a freshly added entry is NOT auto-selected: the details
-        // panel appears only after the user clicks an entry
-        self.current_entry = None;
+        // НОВАЯ запись ОСТАЁТСЯ ТЕКУЩЕЙ (выбор выше): сброс current
+        // оставлял «иконку галочки» записей невосстановленной после
+        // «удалил и добавил заново» — теперь галочка видна сразу
         self.status = crate::i18n::tf("Добавлена запись {}.", &[&self.entry_label(id)]);
         id
     }
