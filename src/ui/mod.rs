@@ -195,10 +195,14 @@ impl TellicoApp {
                 .min_size(egui::vec2(w, 0.0))
                 .wrap_mode(egui::TextWrapMode::Wrap),
         );
-        // галочка ТОЛЬКО у выделенной (viewed/текущей) строки: check —
-        // просто текстура, флаг того, ЭТА ли строка активна, несёт
-        // selected (viewed)
-        if check.is_some() && selected {
+        // галочка — у строки ТЕКУЩЕЙ записи (панель просмотра/
+        // редактор согласованы через current_entry) и показывается
+        // ВСЕГДА, независимо от выделения строки списка связей:
+        // check.is_some() — «эта запись открыта в панели просмотра»,
+        // selected — лишь ВИД «таблетки» строки; при переключении
+        // записи в панели просмотра галочка ОСТАЁТСЯ на новой строке
+        // этой записи и НЕ пропадает у прежней
+        if check.is_some() {
             let rect = resp.rect;
             let font = egui::TextStyle::Body.resolve(ui.style());
             let text_color = pal().text;
@@ -1605,7 +1609,10 @@ impl TellicoApp {
                         .map(|f| f.borrow().title.clone())
                         .unwrap_or_else(|| "Группа".into())
                 })
-                .width(ui.available_width())
+                // отступ СПРАВА от кнопки комбо = отступу СЛЕВА (6px):
+                // ширина кнопки на 6px уже панели — комбо не прижа-
+                // то к правому краю, поле симметрично отступу панели
+                .width((ui.available_width() - 6.0).max(30.0))
                 .show_ui(ui, |ui| {
                     for f in &self.doc.cur().fields {
                         if f.borrow().allows_grouped() {

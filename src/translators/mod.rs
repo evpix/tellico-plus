@@ -10,6 +10,5 @@ pub mod bibtexml;
 pub mod ciw;
 pub mod csv_import;
 pub mod html;
-pub mod onix;
 pub mod ris;
 pub mod text;

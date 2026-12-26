@@ -502,9 +502,16 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
         }
         "emojieditfire" => {
             // РЕДАКТОР ЗАПИСИ с ЭМОДЗИ в TextEdit-поле «Название»:
-            // цветной Lanczos-глиф прямо в редактируемом тексте
+            // цветной Lanczos-глиф прямо в редактируемом тексте;
+            // related-связь на запись 2 — строка в списке связей
+            // редактора С ГАЛОЧКОЙ (запись 1 = текущая)
             app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
             app.add_entry(&[("title".into(), "\u{1F525} Книга огня".into())]);
+            app.add_entry(&[("title".into(), "\u{1F30A} Книга воды".into())]);
+            app.update_entry(1, &[("related".into(), "2".into())]);
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
