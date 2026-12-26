@@ -2,7 +2,7 @@
 
 Для русского см. [README.ru.md](README.ru.md).
 
-![Tellico+ logo](logo.png)
+![Tellico+ logo](resources/logo.png)
 
 Rust + [egui](https://github.com/emilk/egui) port of the KDE [Tellico](https://tellico-project.org)
 application (original: Copyright 2001 Robby Stephenson <robby@periapsis.org>).

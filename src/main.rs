@@ -67,11 +67,15 @@ fn main() -> eframe::Result<()> {
             let sy = crate::config::get("win_y").parse::<f32>().ok();
             let w = env_w.or(sw).unwrap_or(1100.0);
             let h = env_h.or(sh).unwrap_or(700.0);
+            // позицию применяем ВСЕГДА (и при развёрнутости):
+            // после снятия maximized окно вернётся на сохранённое
+            // место, а не в дефолтный угол экрана
             let mut vb = egui::ViewportBuilder::default().with_inner_size([w, h]);
+            if let (Some(x), Some(y)) = (sx, sy) {
+                vb = vb.with_position([x, y]);
+            }
             if saved {
                 vb = vb.with_maximized(true);
-            } else if let (Some(x), Some(y)) = (sx, sy) {
-                vb = vb.with_position([x, y]);
             }
             vb
         }

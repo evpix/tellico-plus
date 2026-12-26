@@ -2,7 +2,7 @@
 
 For English, see [README.md](README.md).
 
-![Tellico+ logo](logo.png)
+![Tellico+ logo](resources/logo.png)
 
 Порт KDE-приложения [Tellico](https://tellico-project.org)
 (оригинал: Copyright 2001 Robby Stephenson <robby@periapsis.org>)
