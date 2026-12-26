@@ -99,23 +99,46 @@ impl eframe::App for crate::app::TellicoApp {
             }
         }
 
-        // W49-3/W50-3: запоминаем геометрию главного окна (позиция,
-        // размер, развёрнутость): значения пишутся в config.json
-        // при каждом кадре — при следующем запуске окно открывает-
-        // ся там же и в том же размере, развёрнутость восстанавли-
-        // вается (никакого «развернуть» вручную)
+        // W49-3/W50-3/W51-3: запоминаем геометрию главного окна
+        // (позиция, размер, развёрнутость) — ПИШЕМ ТОЛЬКО ПРИ
+        // ИЗМЕНЕНИИ: каждый кадр файл перезаписывался 5 раз
+        // (дергали диск), а главное — НА ПЕРВЫХ КАДРАХ после
+        // запуска eframe ещё НЕ применил сохранённые позицию и
+        // развёрнутость (viewport outer_rect/maximized отражают
+        // ДЕФОЛТНОЕ окно), и «пустые» значения ЗАТИРАЛИ
+        // сохранённые (из-за этого позиция и развёрнутость
+        // «не запоминались»); теперь состояние кэшируется и
+        // пишется в config.json только когда ИЗМЕНИЛОСЬ,
+        // причём maximized НЕ затирается, пока его значение
+        // устаканится (не первый кадр после старта)
         let (outer_rect, maximized) = ctx.input(|i| {
             let v = i.viewport();
             (v.outer_rect, v.maximized.unwrap_or(false))
         });
         if let Some(rect) = outer_rect {
-            if !maximized {
-                crate::config::set("win_x", &format!("{}", rect.left() as i32));
-                crate::config::set("win_y", &format!("{}", rect.top() as i32));
-                crate::config::set("win_w", &format!("{}", rect.width() as i32));
-                crate::config::set("win_h", &format!("{}", rect.height() as i32));
+            // состояние прошлого кадра (None = первый кадр: пропускаем)
+            let prev = self.last_geometry.clone();
+            let cur = (
+                rect.left() as i32,
+                rect.top() as i32,
+                rect.width() as i32,
+                rect.height() as i32,
+                maximized,
+            );
+            let stabilized = self.frame_count > 2;
+            let changed = prev != Some(cur);
+            if changed && stabilized {
+                if !maximized {
+                    crate::config::set("win_x", &format!("{}", rect.left() as i32));
+                    crate::config::set("win_y", &format!("{}", rect.top() as i32));
+                    crate::config::set("win_w", &format!("{}", rect.width() as i32));
+                    crate::config::set("win_h", &format!("{}", rect.height() as i32));
+                }
+                crate::config::set("win_maximized", if maximized { "true" } else { "false" });
             }
-            crate::config::set("win_maximized", if maximized { "true" } else { "false" });
+            if self.frame_count > 2 {
+                self.last_geometry = Some(cur);
+            }
         }
 
         self.draw(ui);

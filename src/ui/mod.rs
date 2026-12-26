@@ -99,6 +99,24 @@ impl TellicoApp {
     ) {
     }
 
+    /// W51-4/5: галлей ЗАГОЛОВКА записи с ПЕРЕНОСОМ по заданной
+    /// ширине (та же FontId, что у кнопки-строки): используется
+    /// (1) для ВЫСОТЫ строки таблицы (heterogeneous_rows — строка
+    /// растёт под перенос вместе с «таблеткой») и (2) для ОТРИ-
+    /// СОВКИ текста painter'ом ВЛЕВА от края ячейки (кнопка несёт
+    /// только «таблетку»/клики: атом-текст в Wrap-кнопке egui
+    /// центрируется самим атомом — текст «уезжал» в центр, и
+    /// painter-иконка связей оказывалась вдали от названия)
+    fn entry_title_galley(
+        &mut self,
+        ui: &egui::Ui,
+        text: String,
+        wrap_width: f32,
+    ) -> std::sync::Arc<egui::Galley> {
+        let font_id = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().layout(text, font_id, pal().text, wrap_width)
+    }
+
     /// A small INLINE icon from the icon cache (
     /// PNG icon file next to a label.
     /// ЗЕЛЁНАЯ галочка Breeze (перекраска векторной иконки
@@ -180,38 +198,6 @@ impl TellicoApp {
 
     /// Строка-связь с галочкой и ЗАДАННОЙ шириной (панель
     /// просмотра: отступ выделения/наведения СПРАВА = отступу слева).
-    fn full_width_selectable_w(
-        &mut self,
-        ui: &mut egui::Ui,
-        selected: bool,
-        text: &str,
-        w: f32,
-        check: Option<(egui::TextureHandle, egui::Vec2)>,
-    ) -> egui::Response {
-        let resp = ui.add(
-            egui::Button::selectable(selected, text)
-                .min_size(egui::vec2(w, 0.0))
-                .wrap_mode(egui::TextWrapMode::Wrap),
-        );
-        if check.is_some() {
-            let rect = resp.rect;
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let text_color = pal().text;
-            let text_max = (w - 10.0).max(10.0);
-            let galley = ui
-                .painter()
-                .layout(text.to_string(), font, text_color, text_max);
-            let text_w = galley.size().x;
-            if let Some((_, sz)) = &check {
-                let h = sz.y.max(10.0);
-                let cx = (rect.left() + 8.0 + text_w + 4.0)
-                    .min(rect.right() - h - 2.0);
-                Self::draw_check(ui, cx, rect.center().y, h);
-            }
-        }
-        resp
-    }
-
     fn full_width_selectable_with_check(
         &mut self,
         ui: &mut egui::Ui,
@@ -2060,6 +2046,36 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
         // initial-ширинам, границы воспроизводимы сами
         let table_x0 = ui.cursor().left();
         let table_top = ui.cursor().top();
+        // W51-5: контекст для измерения ВЫСОТ переносимого текста
+        // (fonts) до построения таблицы (ui занят TableBuilder)
+        let ctx = ui.ctx().clone();
+        // W51-4/5: имя первой колонки (вне row-замыкания — нужно и
+        // для ВЫСОТ строк до body, и внутри ячеек)
+        let first_col_name = self
+            .doc
+            .cur()
+            .fields
+            .first()
+            .map(|f| f.borrow().name.clone())
+            .unwrap_or_else(|| "title".to_string());
+        // W51-5: heterogeneous_rows: высота КАЖДОЙ строки — по
+        // ВЫСОТЕ перенесённого текста (галлей Wrap той же ширины,
+        // что текст кнопки): при сужении списка длинные названия
+        // ПЕРЕНОСЯТСЯ, и строка (вместе с «таблеткой» выделения/
+        // наведения и разделителем) СТАНОВИТСЯ ВЫШЕ (раньше все
+        // строки были одной фиксированной row_h, и перенос
+        // «съедался» ячейкой)
+        let body_font = egui::TextStyle::Body.resolve(ui.style());
+        let galley_heights: std::vec::Vec<f32> = list
+            .iter()
+            .map(|e| {
+                let t = e.borrow().field(&first_col_name);
+                let cell_w = (title_w - 12.0).max(30.0);
+                let g = ctx
+                    .fonts_mut(|f| f.layout(t, body_font.clone(), pal().text, cell_w));
+                g.size().y + 8.0
+            })
+            .collect();
         let mut table = TableBuilder::new(ui)
             .striped(true)
             // КОНТЕНТ ЯЧЕЕК ПО ЦЕНТРУ КОЛОНКИ: main_align=Center
@@ -2174,9 +2190,11 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                 }
             })
             .body(|body| {
-                body.rows(row_h, list.len(), |mut row| {
-                    let ri = row.index();
-                    let e = list[ri].clone();
+                body.heterogeneous_rows(
+                    galley_heights.into_iter(),
+                    |mut row| {
+                        let ri = row.index();
+                        let e = list[ri].clone();
                     let id = e.borrow().id;
                     let selected = self.selected.contains(&id);
                     // the first column carries the first field's
@@ -2216,33 +2234,65 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                             egui::pos2(avail.left() + 6.0, avail.top()),
                             egui::pos2(avail.right() - 6.0, avail.bottom()),
                         );
-                        let mut resp = None;
-                        // W50: layout left_to_right(Align::Min):
-                        // кнопка РАСТЯГИВАЕТСЯ на под-Ui (min_size),
-                        // текст идёт от ЛЕВОГО края (как в 2ba5ec1 —
-                        // painter-иконка «после текста» совпадает с
-                        // видимым названием; с Center текст уезжал в
-                        // середину и иконка оказывалась слева от него)
-                        ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(inner).layout(
-                                egui::Layout::left_to_right(egui::Align::Min),
-                            ),
-                            |ui| {
-                                let w = ui.available_width().max(40.0);
-                                resp = Some(
-                                    ui.add(
-                                        egui::Button::selectable(
-                                            selected,
-                                            egui::RichText::new(&title)
-                                                .color(pal().text),
-                                        )
-                                        .min_size(egui::vec2(w, 0.0))
-                                        .wrap_mode(egui::TextWrapMode::Wrap),
-                                    ),
-                                );
-                            },
+                        // W51-4/5: текст строки рисуем СВОИМ painter-
+                        // галлеем (Wrap, от ЛЕВОГО края кнопки, верти-
+                        // кально по центру ячейки): атом-текст в Wrap-
+                        // кнопке egui-0.38 центрируется сам по себе
+                        // (atom align CENTER; atom_align на RichText
+                        // кнопкой не принимается), и иконка связей
+                        // «висела вдали» от названия. КНОПКА несёт
+                        // «таблетку» выделения/наведения, клики и
+                        // HOVER-текст: атом-пустышка Atom::custom с
+                        // ЯВНЫМ размером (вся ширина ячейки × высота
+                        // галлея) — «таблетка» РАСТЯНУТА и в ширину,
+                        // и в высоту (под перенос: высота = высота
+                        // нашего галлея + паддинги)
+                        let text_w = (inner.width() - 12.0).max(10.0);
+                        let galley = self.entry_title_galley(
+                            ui,
+                            title.clone(),
+                            text_w,
                         );
+                        let btn_h = galley.size().y + 8.0;
+                        let mut resp = None;
+                        {
+                            let w = inner.width().max(40.0);
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(inner)
+                                    .layout(egui::Layout::left_to_right(
+                                        egui::Align::Min,
+                                    )),
+                                |ui| {
+                                    ui.push_id(id, |ui| {
+                                        resp = Some(
+                                            ui.add(
+                                                egui::Button::selectable(
+                                                    selected,
+                                                    egui::Atom::custom(
+                                                        egui::IdSalt::new("row-atom"),
+                                                        egui::vec2(w - 12.0, btn_h),
+                                                    ),
+                                                )
+                                                .min_size(egui::vec2(w, btn_h)),
+                                            ),
+                                        );
+                                    });
+                                },
+                            );
+                        }
                         let resp = resp.expect("scope always adds the button");
+                        // ТЕКСТ: painter-галлей ПОВЕРХ «таблетки»,
+                        // от ЛЕВОГО края (6px от края ячейки),
+                        // вертикально ЦЕНТР кнопки
+                        {
+                            let p = ui.painter();
+                            let pos = egui::pos2(
+                                resp.rect.left() + 6.0,
+                                resp.rect.center().y - galley.size().y / 2.0,
+                            );
+                            p.galley(pos, galley.clone(), pal().text);
+                        }
                         if std::env::var("TEL_DBG50").is_ok() {
                             eprintln!("DBG50A resp={:?} title={}", resp.rect, title);
                         }
@@ -2385,15 +2435,15 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     p.rect_filled(
                                         box_rect,
                                         egui::CornerRadius::same(4),
-                                        // W50-8: в СВЕТЛОЙ теме светлый
-                                        // bg_field делал тёмную иконку
-                                        // связей плохо различимой —
-                                        // подложка в светлой теме ТЁМНАЯ
-                                        // (тот же тёмный цвет, что и в
-                                        // тёмной теме: иконка видна в
-                                        // обеих темах)
+                                        // W51-1: в СВЕТЛОЙ теме подложка
+                                        // под иконкой СВЕТЛО-СЕРАЯ
+                                        // (#e8eaed — Breeze «серая
+                                        // вставка»): тёмный квадрат
+                                        // кричал на светлом фоне; в
+                                        // тёмной теме — как раньше
+                                        // (bg_field)
                                         if crate::breeze::is_light() {
-                                            egui::Color32::from_rgb(31, 34, 38)
+                                            egui::Color32::from_rgb(232, 234, 237)
                                         } else {
                                             crate::breeze::pal().bg_field
                                         },
@@ -2860,24 +2910,84 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // текущей записи выделяется «таблеткой» И
                         // получает зелёную галочку (раньше selected
                         // был всегда false — галочка не отображалась)
-                        // ОТСТУП выделения/наведения строки-связи
-                        // СПРАВА = отступу СЛЕВА (6px от краёв заливки
-                        // панели): ширина кнопки = клип минус 12px;
-                        // РАНЕЕ замечен сдвиг: строка стоит с
-                        // отступом 9 слева/15 справа — выравниваем
-                        // отступы симметрично (6/6): кнопка
-                        // центрируется по клипу доступной ширины
+                        // W51-6: отступ «таблетки» строки-связи
+                        // РОВНО 6px С ОБОИХ краёв заливки панели:
+                        // строка = кнопка-АТОМ Atom::custom в ПОД-Ui,
+                        // вырезанном из клипа ScrollArea с боковыми
+                        // 6/6 (тот же приём, что и в списке записей:
+                        // атом-текст в Wrap-кнопке центрируется сам,
+                        // и кнопка НЕ прижималась к левому краю —
+                        // отсюда видимая асимметрия 9/15); ТЕКСТ
+                        // строки рисуем painter-галлеем ОТ ЛЕВОГО
+                        // края, галочка — после текста (как было)
                         let clip = ui.max_rect();
-                        let w = (clip.width() - 12.0).max(30.0);
-                        let resp = self
-                            .full_width_selectable_w(
-                                ui,
-                                lid == id,
-                                &text,
-                                w,
-                                if lid == id { green_details.clone() } else { None },
-                            )
-                            .on_hover_text(text.clone());
+                        let inner = egui::Rect::from_min_max(
+                            egui::pos2(clip.left() + 6.0, clip.top()),
+                            egui::pos2(clip.right() - 6.0, clip.bottom()),
+                        );
+                        let text_w = (inner.width() - 12.0).max(10.0);
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let galley = ui
+                            .painter()
+                            .layout(text.clone(), font, pal().text, text_w);
+                        let btn_h = galley.size().y + 8.0;
+                        let mut resp = None;
+                        {
+                            let w = inner.width().max(30.0);
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(inner)
+                                    .layout(egui::Layout::left_to_right(
+                                        egui::Align::Min,
+                                    )),
+                                |ui| {
+                                    ui.push_id(id, |ui| {
+                                        resp = Some(
+                                            ui.add(
+                                                egui::Button::selectable(
+                                                    lid == id,
+                                                    egui::Atom::custom(
+                                                        egui::IdSalt::new("link-row-atom"),
+                                                        egui::vec2(w - 12.0, btn_h),
+                                                    ),
+                                                )
+                                                .min_size(egui::vec2(w, btn_h)),
+                                            ),
+                                        );
+                                    });
+                                },
+                            );
+                        }
+                        let resp = resp.expect("scope always adds the row").on_hover_text(text.clone());
+                        {
+                            let p = ui.painter();
+                            let pos = egui::pos2(
+                                resp.rect.left() + 6.0,
+                                resp.rect.center().y - galley.size().y / 2.0,
+                            );
+                            p.galley(pos, galley.clone(), pal().text);
+                        }
+                        // галочка текущей записи — ПОСЛЕ текста
+                        // строки (как в списке связей окна)
+                        if lid == id {
+                            if let Some((tex, sz)) = green_details.clone() {
+                                let tw = galley.size().x;
+                                let p = ui.painter();
+                                let pos = egui::pos2(
+                                    resp.rect.left() + 6.0 + tw + 8.0,
+                                    resp.rect.center().y - sz.y / 2.0,
+                                );
+                                p.image(
+                                    tex.id(),
+                                    egui::Rect::from_min_size(pos, sz),
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::vec2(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+                        }
                         // ЦВЕТНЫЕ ЭМОДЗИ в заголовке строки-связи
                         // (Lanczos) — поверх глифов кнопки
                         self.paint_emoji_over_text(ui, &resp, &text, 0.0);
@@ -4749,8 +4859,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             .default_pos(self.dialog_pos())
             .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
-            .default_width(460.0)
-            .default_height(640.0)
+            // W51-2: окно редактора записи ЯВНО resizable по ОБОИМ
+            // осям (default_width + default_height без явного
+            // resize() оставляли окно «неживым» по высоте —
+            // egui-Resize state не включался); размер задан парой
+            .default_size(egui::vec2(460.0, 640.0))
+            .resize(|r| {
+                r.min_size(egui::vec2(460.0, 480.0)).resizable(true)
+            })
             .show(ctx, |ui| {
                 // the "Общее" tab (screenshot 3): an egui::TextEdit-like
                 // tab caption above the framed form

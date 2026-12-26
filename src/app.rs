@@ -106,6 +106,9 @@ pub struct TellicoApp {
     pub shot_mode: String,
     /// frames drawn (to defer test dialogs until the window is sized)
     pub frame_count: u32,
+    /// W51-3: геометрия главного окна прошлого кадра (x, y, w, h,
+    /// maximized) — запись в config только при ИЗМЕНЕНИИ
+    pub last_geometry: Option<(i32, i32, i32, i32, bool)>,
     /// color emoji rendered from the SYSTEM emoji font (swash,
     /// CBDT/COLR like GTK/Qt), cached by character
     pub emoji_cache: crate::emoji::EmojiCache,
@@ -313,6 +316,7 @@ impl TellicoApp {
             warn_open_after: None,
             shot_mode: String::new(),
             frame_count: 0,
+            last_geometry: None,
             emoji_cache: crate::emoji::EmojiCache::new(),
             file_dialog: None,
             last_ctx: None,
@@ -415,6 +419,7 @@ impl TellicoApp {
             warn_open_after: None,
             shot_mode: String::new(),
             frame_count: 0,
+            last_geometry: None,
             emoji_cache: crate::emoji::EmojiCache::new(),
             file_dialog: None,
             last_ctx: None,
