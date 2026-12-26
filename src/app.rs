@@ -109,6 +109,11 @@ pub struct TellicoApp {
     /// W51-3: геометрия главного окна прошлого кадра (x, y, w, h,
     /// maximized) — запись в config только при ИЗМЕНЕНИИ
     pub last_geometry: Option<(i32, i32, i32, i32, bool)>,
+    /// W52-6: сохранённая при выходе развёрнутость/размер окна:
+    /// на первых кадрах повторно ПРИМЕНЯЕТСЯ через ViewportCommand
+    /// (with_maximized в builder egui-winit в X11 без WM может
+    /// проигнорироваться; команда после создания окна надёжнее)
+    pub restore_maximized: bool,
     /// color emoji rendered from the SYSTEM emoji font (swash,
     /// CBDT/COLR like GTK/Qt), cached by character
     pub emoji_cache: crate::emoji::EmojiCache,
@@ -317,6 +322,7 @@ impl TellicoApp {
             shot_mode: String::new(),
             frame_count: 0,
             last_geometry: None,
+            restore_maximized: crate::config::get("win_maximized") == "true",
             emoji_cache: crate::emoji::EmojiCache::new(),
             file_dialog: None,
             last_ctx: None,
@@ -420,6 +426,7 @@ impl TellicoApp {
             shot_mode: String::new(),
             frame_count: 0,
             last_geometry: None,
+            restore_maximized: crate::config::get("win_maximized") == "true",
             emoji_cache: crate::emoji::EmojiCache::new(),
             file_dialog: None,
             last_ctx: None,

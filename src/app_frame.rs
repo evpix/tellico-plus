@@ -45,6 +45,26 @@ impl eframe::App for crate::app::TellicoApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // W52-6: на первых кадрах повторно применяем сохранённую
+        // РАЗВЁРНУТОСТЬ окна командой viewport: with_maximized
+        // из ViewportBuilder egui-winit в X11-сессиях может
+        // игнорироваться (без WM нечем разворачивать, а некоторые
+        // WM перекрывают стартовую геометрию сессией) — команда
+        // ПОСЛЕ создания окна разворачивает надёжно; после
+        // применения (или если сохранено «не развёрнуто») флаг
+        // снимается. Пишем мы развёрнутость ПОЗЖЕ — только по
+        // фактическому состоянию (guard ниже), так что повторная
+        // команда не портит сохранение
+        if self.restore_maximized {
+            if self.frame_count < 60 {
+                let ctx = ui.ctx().clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            } else {
+                // разворот не удалялся — прекращаем попытки (guard
+                // ниже начнёт писать фактическую геометрию)
+                self.restore_maximized = false;
+            }
+        }
         let ctx = ui.ctx().clone();
         // keyboard shortcuts
         ctx.input(|i| {
@@ -127,7 +147,13 @@ impl eframe::App for crate::app::TellicoApp {
             );
             let stabilized = self.frame_count > 2;
             let changed = prev != Some(cur);
-            if changed && stabilized {
+            // пока идёт ПОВТОРНОЕ применение сохранённой развёрну-
+            // тости (первые кадры) — config НЕ трогаем: если разворот
+            // у WM не получилось, «фактическое» maximized=false НЕ
+            // затирает сохранённое true (запись вернётся, когда
+            // состояние устаканится или изменится по-настоящему)
+            let restoring = self.restore_maximized;
+            if changed && stabilized && !restoring {
                 if !maximized {
                     crate::config::set("win_x", &format!("{}", rect.left() as i32));
                     crate::config::set("win_y", &format!("{}", rect.top() as i32));

@@ -2073,7 +2073,13 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                 let cell_w = (title_w - 12.0).max(30.0);
                 let g = ctx
                     .fonts_mut(|f| f.layout(t, body_font.clone(), pal().text, cell_w));
-                g.size().y + 8.0
+                // W52-2: высота строки — галлей + 12: «таблетка»
+                // выделения/наведения (высотой галлей + 6) встаёт
+                // по центру С ПОЛЯМИ ~3px сверху/снизу: нижний край
+                // выделения ВИДЕН и НЕ заезжает в фон соседней
+                // строки (раньше высота была впритык — край
+                // «проваливался» в фон следующей строки)
+                g.size().y + 12.0
             })
             .collect();
         let mut table = TableBuilder::new(ui)
@@ -2253,7 +2259,9 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                             title.clone(),
                             text_w,
                         );
-                        let btn_h = galley.size().y + 8.0;
+                        // W52-2: кнопка-«таблетка» высотой галлей+6 —
+                        // по центру строки (поля ~3/3: оба края видны)
+                        let btn_h = galley.size().y + 6.0;
                         let mut resp = None;
                         {
                             let w = inner.width().max(40.0);
@@ -2435,15 +2443,14 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     p.rect_filled(
                                         box_rect,
                                         egui::CornerRadius::same(4),
-                                        // W51-1: в СВЕТЛОЙ теме подложка
-                                        // под иконкой СВЕТЛО-СЕРАЯ
-                                        // (#e8eaed — Breeze «серая
-                                        // вставка»): тёмный квадрат
-                                        // кричал на светлом фоне; в
-                                        // тёмной теме — как раньше
-                                        // (bg_field)
+                                        // W52-3: в СВЕТЛОЙ теме подложка
+                                        // под иконкой — серая ПОГРУШЕ
+                                        // (#d2d6da): светло-серая
+                                        // #e8eaed была почти неотличима
+                                        // от фона; тёмный квадрат —
+                                        // только в тёмной теме (bg_field)
                                         if crate::breeze::is_light() {
-                                            egui::Color32::from_rgb(232, 234, 237)
+                                            egui::Color32::from_rgb(210, 214, 218)
                                         } else {
                                             crate::breeze::pal().bg_field
                                         },
@@ -2910,36 +2917,31 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // текущей записи выделяется «таблеткой» И
                         // получает зелёную галочку (раньше selected
                         // был всегда false — галочка не отображалась)
-                        // W51-6: отступ «таблетки» строки-связи
-                        // РОВНО 6px С ОБОИХ краёв заливки панели:
-                        // строка = кнопка-АТОМ Atom::custom в ПОД-Ui,
-                        // вырезанном из клипа ScrollArea с боковыми
-                        // 6/6 (тот же приём, что и в списке записей:
-                        // атом-текст в Wrap-кнопке центрируется сам,
-                        // и кнопка НЕ прижималась к левому краю —
-                        // отсюда видимая асимметрия 9/15); ТЕКСТ
-                        // строки рисуем painter-галлеем ОТ ЛЕВОГО
-                        // края, галочка — после текста (как было)
-                        let clip = ui.max_rect();
-                        let inner = egui::Rect::from_min_max(
-                            egui::pos2(clip.left() + 6.0, clip.top()),
-                            egui::pos2(clip.right() - 6.0, clip.bottom()),
-                        );
-                        let text_w = (inner.width() - 12.0).max(10.0);
+                        // W52-1: строка-связь ВЕРНУТА В ПОТОК панели
+                        // (после scope_builder со статичным max_rect
+                        // все строки рисовались у ВЕРХА клипа
+                        // ScrollArea и накладывались в кучу);
+                        // отступ «таблетки» 6px С ОБОИХ краёв панели
+                        // через allocate_ui_with_layout на ВСЮЮ
+                        // доступную ширину минус 6/6 — cursor
+                        // панели ДВИГАЕТСЯ вниз после каждой строки,
+                        // кнопка-АТОМ Atom::custom несёт «таблетку»
+                        // (выделение/наведение, клики), ТЕКСТ строки
+                        // рисуем painter-галлеем ОТ ЛЕВОГО края
+                        // кнопки, галочка — после текста (как было)
                         let font = egui::TextStyle::Body.resolve(ui.style());
+                        let clip_w = ui.available_width();
+                        let row_w = (clip_w - 12.0).max(30.0);
+                        let text_w = (row_w - 12.0).max(10.0);
                         let galley = ui
                             .painter()
                             .layout(text.clone(), font, pal().text, text_w);
                         let btn_h = galley.size().y + 8.0;
                         let mut resp = None;
                         {
-                            let w = inner.width().max(30.0);
-                            ui.scope_builder(
-                                egui::UiBuilder::new()
-                                    .max_rect(inner)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Min,
-                                    )),
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(clip_w.max(30.0), btn_h),
+                                egui::Layout::left_to_right(egui::Align::Min),
                                 |ui| {
                                     ui.push_id(id, |ui| {
                                         resp = Some(
@@ -2948,17 +2950,17 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                                     lid == id,
                                                     egui::Atom::custom(
                                                         egui::IdSalt::new("link-row-atom"),
-                                                        egui::vec2(w - 12.0, btn_h),
+                                                        egui::vec2(row_w, btn_h),
                                                     ),
                                                 )
-                                                .min_size(egui::vec2(w, btn_h)),
+                                                .min_size(egui::vec2(row_w, btn_h)),
                                             ),
                                         );
                                     });
                                 },
                             );
                         }
-                        let resp = resp.expect("scope always adds the row").on_hover_text(text.clone());
+                        let resp = resp.expect("allocate always adds the row").on_hover_text(text.clone());
                         {
                             let p = ui.painter();
                             let pos = egui::pos2(
@@ -4841,6 +4843,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         // ЗЕЛЁНАЯ breeze-галочка для ряда РЕДАКТИРУЕМОЙ записи в
         // списке связей — рендер до окна (self занят .show)
         let green_check = self.green_checkmark(ctx, 16.0);
+        // W52-5: пределы ресайза — от фактической высоты ЭКРАНА
+        let screen_h = ctx.input(|i| i.content_rect().height());
         let window = egui::Window::new(if id == 0 {
                     t("Новая запись")
                 } else {
@@ -4864,8 +4868,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // resize() оставляли окно «неживым» по высоте —
             // egui-Resize state не включался); размер задан парой
             .default_size(egui::vec2(460.0, 640.0))
+            // W52-5: ПОЛНОЦЕННЫЙ вертикальный ресайз: высота окна
+            // от 240 (компактное окно — форма скроллится) до
+            // 0.9 экрана (окно не упирается в самый низ экрана);
+            // ранее min 480 + контент-кап держали высоту «неживой»
             .resize(|r| {
-                r.min_size(egui::vec2(460.0, 480.0)).resizable(true)
+                r.min_size(egui::vec2(420.0, 240.0))
+                    .max_size(egui::vec2(f32::INFINITY, screen_h * 0.9))
+                    .resizable(true)
             })
             .show(ctx, |ui| {
                 // the "Общее" tab (screenshot 3): an egui::TextEdit-like
@@ -4880,16 +4890,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     .stroke(egui::Stroke::new(1.0, pal().accent))
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                // max_height keeps the CONTENT below the program window:
-                // egui expands a window to its content size every frame
-                // (desired_size.max(last_content_size)), so without the
-                // cap the entry window could never be made smaller than
-                // the form. With the cap the window stays at its
-                // user-chosen height and the form scrolls inside.
-                let max_h = ctx.input(|i| i.content_rect().height()) - 220.0;
+                // W52-5: скролл БЕЗ max_height: ВЫСОТА контента =
+                // высота ОКНА (Resize state: окно растёт/сжимается
+                // СВОБОДНО по вертикали, форма скроллится внутри);
+                // прежний cap (экран−220) держал контент строго
+                // одной высоты — окно нельзя было ни увеличить,
+                // ни уменьшить дальше капа («неживое» по высоте)
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
-                    .max_height(max_h)
                     .show(ui, |ui| {
                     let field_names: Vec<String> = self.doc.cur().field_names();
                     for fname in field_names {
@@ -5699,11 +5707,17 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // remaining height; the list's scrollbar spans the
                 // whole panel width. The window resizes vertically
                 // like it already does horizontally.
+                // W52-4: ЛЕВАЯ колонка («Текущие поля») — ШИРИНА
+                // ТЯНЕТСЯ: default_size вместо exact_size (exact
+                // запирал размер колонки жёстко — разделитель
+                // панели был, но drag игнорировался) + ЯВНЫЕ
+                // границы 180..560
                 egui::Panel::left("fields-dialog-left")
                     .resizable(true)
-                    .exact_size(230.0)
+                    .default_size(230.0)
+                    .min_size(180.0)
                     .show(ui, |ui| {
-                        ui.set_min_width(220.0);
+                        ui.set_min_width(180.0);
                         ui.label(egui::RichText::new(t("Текущие поля")).strong());
                         ui.separator();
                         // Создать / Удалить / ↑ / ↓ — above the list
