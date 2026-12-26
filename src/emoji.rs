@@ -26,7 +26,7 @@ use swash::FontRef;
 /// Locate the system emoji font exactly like GTK/Pango and Qt do —
 /// through fontconfig (`fc-match emoji`), with a couple of common
 /// paths as a fallback when the fc-match binary is missing.
-fn emoji_font_path() -> Option<PathBuf> {
+pub fn emoji_font_path() -> Option<PathBuf> {
     if let Ok(out) = std::process::Command::new("fc-match")
         .args(["-f", "%{file}", "emoji"])
         .output()

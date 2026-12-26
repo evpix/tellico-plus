@@ -281,6 +281,13 @@ impl TellicoApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> TellicoApp {
         // Breeze Dark like the KDE original (screenshots)
         crate::breeze::apply(&cc.egui_ctx);
+        // ЦВЕТНЫЕ ЭМОДЗИ в ЛЮБОМ тексте как ОБЫЧНЫЕ глифы: фолбэк-
+        // растеризатор (GlyphPriority::Lowest) отдаёт эмодзи-кластерам
+        // ЦВЕТНУЮ битмапу из системного эмодзи-шрифта (NotoColorEmoji,
+        // Lanczos 2x, сглаженные края) — монохромные фолбэк-глифы не
+        // рисуются вообще, маскировка фоном не нужна (см. emoji_native.rs)
+        cc.egui_ctx
+            .add_glyph_rasterizer(crate::emoji_native::color_emoji_rasterizer());
         // Labels are NOT text-selectable: egui 0.38's label selection
         // turns the mouse cursor into a text beam over links (a link
         // must show the pointing hand) and Ctrl+A with a label

@@ -21,6 +21,7 @@ mod breeze;
 mod textsize;
 mod derived;
 mod emoji;
+mod emoji_native;
 mod i18n;
 mod icons;
 mod print;
@@ -498,6 +499,14 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                 ("author".into(), "Автор Разов".into()),
             ]);
             app.current_entry = Some(1);
+        }
+        "emojieditfire" => {
+            // РЕДАКТОР ЗАПИСИ с ЭМОДЗИ в TextEdit-поле «Название»:
+            // цветной Lanczos-глиф прямо в редактируемом тексте
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            app.add_entry(&[("title".into(), "\u{1F525} Книга огня".into())]);
+            app.begin_edit(1);
+            app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
         "emojifield" => {
 

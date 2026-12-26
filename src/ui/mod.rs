@@ -71,6 +71,14 @@ impl TellicoApp {
     /// x_off — смещение текста внутри виджета (напр., ширина стрелки
     /// «▸ » в заголовке группы); идём по кластерам, не-эмодзи
     /// кластеры только измеряем (двигаем x), эмодзи — красим.
+    /// Эмодзи больше НЕ рисуются painter'ом ПОВЕРХ текста: цветные
+    /// эмодзи отдаёт фолбэк-ГЛИФ-РАСТЕРИЗАТОР egui (emoji_native.rs)
+    /// как НАСТОЯЩИЕ цветные глифы в самом тексте — в любом виджете
+    /// (кнопки-строки, TextEdit, лейблы). Painter-overlay и маска
+    /// фоном (rect_filled) УДАЛЕНЫ: фолбэков и закрашенного фона под
+    /// эмодзи больше нет. Метод оставлен как no-op, чтобы прежние
+    /// точки вызова не требовали правки.
+    #[allow(unused_variables)]
     fn paint_emoji_over_text(
         &mut self,
         ui: &egui::Ui,
@@ -78,18 +86,9 @@ impl TellicoApp {
         text: &str,
         x_off: f32,
     ) {
-        // ФОН СТРОКИ для маскировки монохромных глифов-фолбэков:
-        // фон окна/панели (выделенные строки — унаследуют цвет
-        // «таблетки» от вызова с bg-параметром)
-        let bg = crate::breeze::pal().bg_window;
-        self.paint_emoji_over_text_bg(ui, resp, text, x_off, bg);
-        self.paint_emoji_over_text_bg(ui, resp, text, x_off, crate::breeze::pal().bg_window);
     }
 
-    /// Рисует ЦВЕТНЫЕ эмодзи-текстуры (Lanczos) поверх строки,
-    /// ЗАКРАШИВАЯ фоном `bg` прямоугольник каждого монохромного
-    /// глифа-фолбэка ПЕРЕД текстурой: монохромный «контур» больше
-    /// НЕ просвечивает сбоку цветного эмодзи.
+    #[allow(unused_variables)]
     fn paint_emoji_over_text_bg(
         &mut self,
         ui: &egui::Ui,
@@ -98,107 +97,6 @@ impl TellicoApp {
         x_off: f32,
         bg: egui::Color32,
     ) {
-        // только если эмодзи ЕСТЬ — иначе выход (пустой текст
-        // не трогаем, painter не дёргаем)
-        let has_emoji = text.chars().any(|c| {
-            let u = c as u32;
-            (0x1F000..=0x1FAFF).contains(&u)
-                || (0x2600..=0x27BF).contains(&u)
-                || (0x2B00..=0x2BFF).contains(&u)
-        }) || text.contains('\u{FE0F}');
-        if !has_emoji {
-            return;
-        }
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let emo_h = ui.text_style_height(&egui::TextStyle::Body);
-        let line_h = emo_h;
-        let pad = ui.style().spacing.button_padding;
-        let mut cur_x = resp.rect.left() + pad.x + x_off;
-        let mut cur_y = resp.rect.top() + pad.y;
-        // перенос строки двигает прямоугольник на высоту строки
-        let segs: Vec<&str> = text.split('\n').collect();
-        for (li, seg) in segs.iter().enumerate() {
-            if li > 0 {
-                cur_x = resp.rect.left() + pad.x + x_off;
-                cur_y += line_h;
-            }
-            for cluster in unicode_segmentation::UnicodeSegmentation::graphemes(*seg, true) {
-                let is_emoji = cluster.chars().any(|c| {
-                    let u = c as u32;
-                    (0x1F000..=0x1FAFF).contains(&u)
-                        || (0x2600..=0x27BF).contains(&u)
-                        || (0x2B00..=0x2BFF).contains(&u)
-                }) || cluster.contains('\u{FE0F}');
-                if is_emoji {
-                    if let Some((tex, sz)) = self
-                        .emoji_cache
-                        .texture(ui.ctx(), cluster, emo_h)
-                    {
-                        // СДВОЕННЫЕ ЭМОДЗИ исправлены:
-                        // (1) ШИРИНА КЛАСТЕРА для продвижения — та же
-                        // ширина, которой egui НАРИСОВАЛ глифы-
-                        // фолбэки (layout_no_wrap КЛАСТЕРА тем же
-                        // Body-шрифтом): раньше advance считался по
-                        // sz.x текстуры (текстуры эмодзи ШИРЕ глифов
-                        // фолбэка) — хвостовые эмодзи-глифы
-                        // «наезжали» друг на друга и текстура
-                        // смещалась => «два эмодзи в одном месте»;
-                        // теперь координаты совпадают с нарисованным
-                        // текстом ПОКАЗАТЕЛЬНО;
-                        // (2) ПЕРЕКРЫТИЕ ФОЛБЭКА: текстура рисуется
-                        // ПРЯМОУГОЛЬНИКОМ ГЛИФОВ (adv x emo_h), а не
-                        // своей площадью sz — монохромный фолбэк-
-                        // глиф ПОЛНОСТЬЮ накрыт цветной текстурой
-                        // (эмодзи «под» цветным эмодзи не просвечивает)
-                        let adv = ui
-                            .painter()
-                            .layout_no_wrap(cluster.to_string(), font.clone(), pal().text)
-                            .size()
-                            .x
-                            .max(sz.x);
-                        let draw_w = adv;
-                        // МАСКА ФОЛБЭКА: прямоугольник ЧУТЬ ШИРЕ глифа
-                        // (+2px по бокам, полная высота строки и
-                        // половина сверху/снизу — глифы-фолбэки egui
-                        // выходят за метрики строки) закрашивается
-                        // фоном строки — монохромный фолбэк полностью
-                        // скрыт ПОД цветной текстурой
-                        // МАСКА ФОЛБЭКА: прямоугольник глифа с запасом
-                        // (±2px по горизонтали, 1.2x строки по вертикали —
-                        // глифы-фолбэки egui выходят за метрики строки;
-                        // запас не задевает соседние строки и текст)
-                        let mask_x = (cur_x - 3.0).max(resp.rect.left());
-                        let mask_w = (draw_w + 7.0).min(resp.rect.right() - mask_x);
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(mask_x, cur_y - line_h * 0.1),
-                                egui::vec2(mask_w, line_h * 1.2),
-                            ),
-                            0.0,
-                            bg,
-                        );
-                        let gy = cur_y + (line_h - sz.y) * 0.5;
-                        let gx = cur_x + (draw_w - sz.x) * 0.5;
-                        ui.painter().image(
-                            tex.id(),
-                            egui::Rect::from_min_size(egui::pos2(gx, gy), sz),
-                            egui::Rect::from_min_size(
-                                egui::pos2(0.0, 0.0),
-                                egui::vec2(1.0, 1.0),
-                            ),
-                            egui::Color32::WHITE,
-                        );
-                        cur_x += draw_w;
-                    }
-                } else {
-                    cur_x += ui
-                        .painter()
-                        .layout_no_wrap(cluster.to_string(), font.clone(), pal().text)
-                        .size()
-                        .x;
-                }
-            }
-        }
     }
 
     /// A small INLINE icon from the icon cache (
@@ -2308,23 +2206,13 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     .map(|r| r.rect().width())
                                     .unwrap_or(galley.size().x);
                                 let x = rect.left() + pad_x + tw_last + 8.0;
+                                // ТА ЖЕ текстура что у КНОПКИ «Связи» на
+                                // панели инструментов (texture_sized с
+                                // цветом АКТИВНОЙ темы, без dilate):
+                                // единый вид иконки связей везде
                                 if let Some((tex, sz)) = self
                                     .icon_cache
-                                    .texture_sized_color_dilated(
-                                        ui.ctx(),
-                                        "tb-links",
-                                        h,
-                                        // ЧУТЬ ЗАМЕТНЕЕ: явный цвет текста
-                                        // темы (не прозрачный tint) +
-                                        // ДИЛАТ штриха в текстуре
-                                        if selected {
-                                            // на СИНЕЙ выделенной строке —
-                                            // БЕЛЫЙ (как текст строки)
-                                            egui::Color32::WHITE
-                                        } else {
-                                            pal().text
-                                        },
-                                    )
+                                    .texture_sized(ui.ctx(), "tb-links", h)
                                 {
                                     let icon_rect = egui::Rect::from_min_size(
                                         egui::pos2(
@@ -3210,6 +3098,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             self.current_entry = Some(id);
             self.selected.clear();
             self.selected.insert(id);
+            // СИНХРОННОЕ ВЫДЕЛЕНИЕ: список записей тоже ПРОКРУ-
+            // ЧИВАЕТСЯ к записи, открытой в редакторе (как при
+            // клике по названию связи — open_link_target)
+            self.scroll_to_entry = Some(id);
         }
         self.link_sel_row = None;
         self.link_field_add_id = None;
