@@ -333,7 +333,8 @@ impl TellicoApp {
             logo_texture,
             cover_textures: std::collections::HashMap::new(),
             icon_cache: crate::icons::IconCache::default(),
-            recent_files: Vec::new(),
+            // список недавних из настроек (config), newest first
+            recent_files: crate::config::recent_files(),
             edit_buf: Vec::new(),
             table_bufs: Vec::new(),
             edit_id: 0,
@@ -434,7 +435,8 @@ impl TellicoApp {
             logo_texture: None,
             cover_textures: std::collections::HashMap::new(),
             icon_cache: crate::icons::IconCache::default(),
-            recent_files: Vec::new(),
+            // список недавних из настроек (config), newest first
+            recent_files: crate::config::recent_files(),
             edit_buf: Vec::new(),
             table_bufs: Vec::new(),
             edit_id: 0,
@@ -879,6 +881,9 @@ impl TellicoApp {
                 self.current_entry = None;
                 self.recent_files.insert(0, path.to_path_buf());
                 self.recent_files.truncate(6);
+                // ЗАПОМИНАНИЕ: недавние живут и в файле настроек —
+                // переживают перезапуск приложения
+                crate::config::push_recent_file(path);
                 self.undo.clear();
                 self.redo.clear();
                 self.pick_default_group_field();
@@ -906,6 +911,7 @@ impl TellicoApp {
                         added += 1;
                     }
                     self.recent_files.insert(0, p.clone());
+                    crate::config::push_recent_file(&p);
                     let _ = n;
                 }
                 Err(e) => errors.push(format!("{}: {}", p.display(), e)),
@@ -978,6 +984,9 @@ impl TellicoApp {
                 self.status = crate::i18n::tf("Сохранено: {}", &[&p.display()]);
                 self.recent_files.insert(0, p.to_path_buf());
                 self.recent_files.truncate(6);
+                // сохранённый файл тоже попадает в «недавние» (в
+                // настройках — переживает перезапуск)
+                crate::config::push_recent_file(p);
             }
             Err(e) => self.status = crate::i18n::tf("Ошибка сохранения: {}", &[&e]),
         }

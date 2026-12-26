@@ -478,6 +478,17 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.update_entry(2, &[("related".into(), "g1".into())]);
             app.sort_combo = 7;
         }
+        "longtitle" => {
+            // ДЛИННОЕ название + связь: иконка связей НЕ должна
+            // «внутрь» текста (отступ вправо всегда)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            app.add_entry(&[("title".into(), "Очень длинное название книги которое не влезает в колонку таблицы целиком".into())]);
+            app.add_entry(&[("title".into(), "Книга 2".into())]);
+            app.update_entry(1, &[("related".into(), "2".into())]);
+        }
         "emojiview" => {
             // ПАНЕЛЬ ПРОСМОТРА: запись с простым эмодзи 🔥 в title —
             // поле в панели должно рисоваться ЦВЕТНОЙ текстурой
@@ -565,6 +576,23 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
             app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
             app.current_entry = Some(1);
+            app.open_dialog(crate::app::Dialog::LinkGroups);
+        }
+        "twogroups" => {
+            // ДВЕ группы связей: кнопки [граф][карандаш] у КАЖДОЙ
+            // строки группы (карандаш ПОСЛЕ граф-кнопки)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            let mut f2 = crate::data::field::Field::new("series", "Серия");
+            f2.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f2);
+            for title in ["Книга одна", "Книга две", "Книга три", "Книга четыре"] {
+                app.add_entry(&[("title".into(), title.into())]);
+            }
+            app.update_entry(1, &[("related".into(), "1; 2".into())]);
+            app.update_entry(3, &[("series".into(), "3; 4".into())]);
             app.open_dialog(crate::app::Dialog::LinkGroups);
         }
         "graphwin" => {
@@ -682,6 +710,28 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             // group list — every member stores the same list with
             // every member in it (its own ✓ row included)
             app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
+            app.begin_edit(1);
+            app.open_dialog(crate::app::Dialog::EditEntry(1));
+        }
+        "viewedit" => {
+            // РЕДАКТОР записи 1 + ПАНЕЛЬ ПРОСМОТРА записи 2: галочка
+            // в списке связей редактора — у ЗАПИСИ 2 (просматриваемой),
+            // НЕ у записи 1 (редактируемой)
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            if let Some(pos) = app.doc.cur().fields.iter()
+                .position(|x| x.borrow().name == "related")
+            {
+                let f = app.doc.cur_mut().fields.remove(pos);
+                app.doc.cur_mut().fields.insert(1, f);
+            }
+            app.add_entry(&[("title".into(), "Книга одна".into())]);
+            app.add_entry(&[("title".into(), "Книга две".into())]);
+            app.add_entry(&[("title".into(), "Книга три".into())]);
+            app.update_entry(1, &[("related".into(), "1; 2; 3".into())]);
+            app.current_entry = Some(2);
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }

@@ -78,7 +78,6 @@ pub fn set(key: &str, value: &str) {
 }
 
 /// The recent files list (paths), newest first.
-#[allow(dead_code)]
 pub fn recent_files() -> Vec<PathBuf> {
     get("recent_files")
         .split('\n')
@@ -86,8 +85,6 @@ pub fn recent_files() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .collect()
 }
-#[allow(dead_code)]
-
 pub fn push_recent_file(path: &std::path::Path) {
     let mut files = recent_files();
     files.retain(|p| p != path);

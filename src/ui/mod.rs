@@ -78,6 +78,26 @@ impl TellicoApp {
         text: &str,
         x_off: f32,
     ) {
+        // ФОН СТРОКИ для маскировки монохромных глифов-фолбэков:
+        // фон окна/панели (выделенные строки — унаследуют цвет
+        // «таблетки» от вызова с bg-параметром)
+        let bg = crate::breeze::pal().bg_window;
+        self.paint_emoji_over_text_bg(ui, resp, text, x_off, bg);
+        self.paint_emoji_over_text_bg(ui, resp, text, x_off, crate::breeze::pal().bg_window);
+    }
+
+    /// Рисует ЦВЕТНЫЕ эмодзи-текстуры (Lanczos) поверх строки,
+    /// ЗАКРАШИВАЯ фоном `bg` прямоугольник каждого монохромного
+    /// глифа-фолбэка ПЕРЕД текстурой: монохромный «контур» больше
+    /// НЕ просвечивает сбоку цветного эмодзи.
+    fn paint_emoji_over_text_bg(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        text: &str,
+        x_off: f32,
+        bg: egui::Color32,
+    ) {
         // только если эмодзи ЕСТЬ — иначе выход (пустой текст
         // не трогаем, painter не дёргаем)
         let has_emoji = text.chars().any(|c| {
@@ -137,6 +157,26 @@ impl TellicoApp {
                             .x
                             .max(sz.x);
                         let draw_w = adv;
+                        // МАСКА ФОЛБЭКА: прямоугольник ЧУТЬ ШИРЕ глифа
+                        // (+2px по бокам, полная высота строки и
+                        // половина сверху/снизу — глифы-фолбэки egui
+                        // выходят за метрики строки) закрашивается
+                        // фоном строки — монохромный фолбэк полностью
+                        // скрыт ПОД цветной текстурой
+                        // МАСКА ФОЛБЭКА: прямоугольник глифа с запасом
+                        // (±2px по горизонтали, 1.2x строки по вертикали —
+                        // глифы-фолбэки egui выходят за метрики строки;
+                        // запас не задевает соседние строки и текст)
+                        let mask_x = (cur_x - 3.0).max(resp.rect.left());
+                        let mask_w = (draw_w + 7.0).min(resp.rect.right() - mask_x);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(mask_x, cur_y - line_h * 0.1),
+                                egui::vec2(mask_w, line_h * 1.2),
+                            ),
+                            0.0,
+                            bg,
+                        );
                         let gy = cur_y + (line_h - sz.y) * 0.5;
                         let gx = cur_x + (draw_w - sz.x) * 0.5;
                         ui.painter().image(
@@ -1017,8 +1057,25 @@ impl TellicoApp {
             ui.close();
         }
         ui.menu_button(t("Открыть недавние"), |ui| {
+            // в списке показывается ТОЛЬКО ИМЯ файла (без каталога);
+            // при наведении на пункт — подсказка с ПОЛНЫМ путём
+            if self.recent_files.is_empty() {
+                ui.label(
+                    egui::RichText::new(t("Пусто"))
+                        .italics()
+                        .color(crate::breeze::pal().text_dim),
+                );
+            }
             for p in self.recent_files.clone() {
-                if ui.button(p.display().to_string()).clicked() {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.display().to_string());
+                if ui
+                    .button(name)
+                    .on_hover_text(p.display().to_string())
+                    .clicked()
+                {
                     self.open_file(&p);
                     ui.close();
                 }
@@ -2166,7 +2223,15 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // ЦВЕТНЫЕ ЭМОДЗИ в заголовке записи (Lanczos,
                         // сглаженные края) — текстуры ПОВЕРХ глифов-
                         // фолбэков таблетки: вёрстка не меняется
-                        self.paint_emoji_over_text(ui, &resp, &title, 0.0);
+                        // фон строки: ВЫДЕЛЕННАЯ строка — selection-
+                        // «таблетка», обычная — фон окна (маскировка
+                        // монохромного фолбэка фоном строки)
+                        let bg = if selected {
+                            crate::breeze::pal().selection
+                        } else {
+                            crate::breeze::pal().bg_window
+                        };
+                        self.paint_emoji_over_text_bg(ui, &resp, &title, 0.0, bg);
                         // ИКОНКА СВЯЗЕЙ в КОНЦЕ имени записи: пока-
                         // зывается ТОЛЬКО когда в поле связей что-то
                         // ЕСТЬ; НЕ кликабельная (просто маркер);
@@ -2220,19 +2285,29 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                 // (перенос строк не учитывается —
                                 // иконка у ПЕРВОЙ строки как в Tellico)
                                 let pad_x = ui.style().spacing.button_padding.x;
-                                let tw = ui
-                                    .painter()
-                                    .layout(
-                                        title.clone(),
-                                        egui::TextStyle::Body
-                                            .resolve(ui.style()),
-                                        pal().text,
-                                        10000.0,
-                                    )
-                                    .size()
-                                    .x;
-                                let x = (rect.left() + pad_x + tw + 8.0)
-                                    .min(rect.right() - h - 2.0);
+                                // ширина ПОСЛЕДНЕЙ строки текста (перенос
+                                // в ячейке): иконка ставится после ФАКТИ-
+                                // ЧЕСКОГО конца текста, не после «полной»
+                                // ширины неразорванного текста
+                                let avail = (rect.width() - pad_x * 2.0).max(10.0);
+                                let galley = ui.painter().layout(
+                                    title.clone(),
+                                    egui::TextStyle::Body.resolve(ui.style()),
+                                    pal().text,
+                                    avail,
+                                );
+                                // ЧИСТЫЙ отступ: 8px ПОСЛЕ последнего
+                                // глифа (раньше иконка прижималась к
+                                // тексту clamp'ом right-h-2 — «слитно»);
+                                // за пределы ячейки НЕ выходим НЕ БОЛЕЕ
+                                // чем на ширину иконки (painter свободен,
+                                // слой Background не клипуется)
+                                let tw_last = galley
+                                    .rows
+                                    .last()
+                                    .map(|r| r.rect().width())
+                                    .unwrap_or(galley.size().x);
+                                let x = rect.left() + pad_x + tw_last + 8.0;
                                 if let Some((tex, sz)) = self
                                     .icon_cache
                                     .texture_sized_color_dilated(
@@ -3544,7 +3619,9 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
         let mut open = true;
         let mut open_group: Option<i64> = None;
         let mut open_graph: Option<i64> = None;
-        let mut edit_first: Option<crate::data::entry::EntryId> = None;
+        // кнопка-карандаш в СТРОКЕ группы: правка ПЕРВОЙ записи
+        // (первого члена) ЭТОЙ группы
+        let mut edit_target: Option<crate::data::entry::EntryId> = None;
         // ЗЕЛЁНАЯ breeze-галочка для ряда просматриваемой записи —
         // рендер до .show (self занят замыканием окна)
         let green_check_linklist = self.green_checkmark(ctx, 14.0);
@@ -3558,34 +3635,6 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             .default_size(egui::vec2(420.0, 420.0))
             .open(&mut open)
             .show(ctx, |ui| {
-                // ПЕРВАЯ строка окна: заголовок «Список связей» +
-                // кнопка-КАРАНДАШ (tb-edit, breeze) справа от
-                // заголовка: правка ПЕРВОЙ записи списка связей
-                // (первый член первой группы) — как «Изменить запись»
-                // в панели просмотра; окно НЕ растёт (кнопка 22px)
-                ui.horizontal(|ui| {
-                    // заголовок + кнопка-карандаш на ОДНОЙ строке:
-                    // label с ФИКСИРОВАННОЙ шириной (половина окна) —
-                    // НЕ занимает всю строку, кнопке хватает места;
-                    // перенос label на 2 строки не ломает кнопк
-                    let title = egui::RichText::new(t("Список связей")).strong();
-                    ui.add(
-                        egui::Label::new(title)
-                            .wrap_mode(egui::TextWrapMode::Truncate),
-                    );
-                    if self
-                        .icon_only_button(ui, "tb-edit", &t("Изменить запись"))
-                    {
-                        // ПЕРВАЯ запись списка связей: первый член
-                        // первой группы (как клик по строке группы
-                        // открывает первого члена)
-                        if let Some(g) = self.doc.link_groups.first() {
-                            if let Some(first) = g.members.first() {
-                                edit_first = Some(*first);
-                            }
-                        }
-                    }
-                });
                 if self.doc.link_groups.is_empty() {
                     ui.label(
                         egui::RichText::new(t("Нет групп связей."))
@@ -3620,10 +3669,11 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                             // от строки (кнопка входит в available,
                             // а не добавляется СВЕРХ)
                             ui.horizontal(|ui| {
-                                // зарезервируем место под кнопку графа:
-                                // текст-строка = available - 30px
+                                // зарезервируем место под ДВЕ кнопки
+                                // (граф + карандаш): текст-строка =
+                                // available - 60px
                                 let avail = ui.available_width();
-                                let row_w = (avail - 30.0).max(60.0);
+                                let row_w = (avail - 60.0).max(60.0);
                                 if self
                                     .fixed_width_selectable(ui, sel, &line, row_w)
                                     .clicked()
@@ -3633,6 +3683,17 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                 let graph_clicked = self.icon_only_button(ui, "tb-links", &t("Граф связей"));
                                 if graph_clicked {
                                     open_graph = Some(g.id);
+                                }
+                                // кнопка-КАРАНДАШ (tb-edit) — ПОСЛЕ
+                                // кнопки графа, в ТОЙ ЖЕ строке что
+                                // название связи: правка ПЕРВОЙ записи
+                                // этой группы (первый член)
+                                if self
+                                    .icon_only_button(ui, "tb-edit", &t("Изменить запись"))
+                                {
+                                    if let Some(first) = g.members.first() {
+                                        edit_target = Some(*first);
+                                    }
                                 }
                             });
                             // the member entries, one per line (no
@@ -3661,7 +3722,12 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                 );
                                 // ЦВЕТНЫЕ ЭМОДЗИ в заголовке члена
                                 // группы (Lanczos) — поверх глифов
-                                self.paint_emoji_over_text(ui, &resp, &label, 0.0);
+                                let bg = if viewed {
+                                    crate::breeze::pal().selection
+                                } else {
+                                    crate::breeze::pal().bg_window
+                                };
+                                self.paint_emoji_over_text_bg(ui, &resp, &label, 0.0, bg);
                                 if resp.clicked() {
                                     // a member click shows THAT entry
                                     open_group = Some(-(*m));
@@ -3675,9 +3741,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             self.close_dialog_now(&Dialog::LinkGroups);
             self.link_graph_group = None;
         }
-        // кнопка-карандаш: открыть РЕДАКТОР ПЕРВОЙ записи списка
-        // связей (замена диалогов — как «Изменить запись» в панели)
-        if let Some(id) = edit_first {
+        // кнопка-карандаш строки группы: открыть РЕДАКТОР ПЕРВОЙ
+        // записи этой группы (замена диалогов — как «Изменить
+        // запись» в панели)
+        if let Some(id) = edit_target {
             self.open_dialog(Dialog::EditEntry(id));
         }
         if let Some(gid) = open_group {
@@ -4645,19 +4712,39 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                         }
                         match fb.field_type {
                             FieldType::Para => {
-                                ui.add(
+                                let tresp = ui.add(
                                     egui::TextEdit::multiline(&mut self.edit_buf[idx].1)
                                         .desired_width(f32::INFINITY)
                                         .font(egui::TextStyle::Name("field".into())),
+                                );
+                                // ЦВЕТНЫЕ ЭМОДЗИ в редактируемом поле
+                                // (Lanczos): монохромные фолбэки Edit-
+                                // текста маскируются фоном ПОЛЯ, сверху
+                                // текстуры; вёрстку не трогаем
+                                self.paint_emoji_over_text_bg(
+                                    ui,
+                                    &tresp,
+                                    &self.edit_buf[idx].1.clone(),
+                                    0.0,
+                                    crate::breeze::pal().bg_field,
                                 );
                             }
                             FieldType::Choice => {
                                 let allowed = fb.allowed.clone();
                                 if allowed.is_empty() {
-                                    ui.add(
+                                    let tresp = ui.add(
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
                                             .desired_width(f32::INFINITY)
                                             .font(egui::TextStyle::Name("field".into())),
+                                    );
+                                    // ЦВЕТНЫЕ ЭМОДЗИ в редактируемом поле
+                                    // (Lanczos) — как в полях просмотра
+                                    self.paint_emoji_over_text_bg(
+                                        ui,
+                                        &tresp,
+                                        &self.edit_buf[idx].1.clone(),
+                                        0.0,
+                                        crate::breeze::pal().bg_field,
                                     );
                                 } else if fb.allows_multiple() {
                                     // multi-select choice: dropdown with
@@ -4904,7 +4991,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     // имени связи; сам hint-текст поля —
                                     // БЕЗ многоточия «…» (троеточие
                                     // убрано из подсказки поля)
-                                    ui.add(
+                                    let lresp = ui.add(
                                         egui::TextEdit::singleline(
                                             &mut self.edit_link_labels[lslot].1,
                                         )
@@ -4914,6 +5001,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     .on_hover_text(t(
                                         "Имя этой группы связей (необязательно)",
                                     ));
+                                    // ЦВЕТНЫЕ ЭМОДЗИ в редактируемом имени
+                                    // связи (Lanczos) — как в полях
+                                    self.paint_emoji_over_text_bg(
+                                        ui,
+                                        &lresp,
+                                        &self.edit_link_labels[lslot].1.clone(),
+                                        0.0,
+                                        crate::breeze::pal().bg_field,
+                                    );
                                 });
                                 // ширина списка = ДОСТУПНАЯ ширина формы
                                 // (available_width КАЖДЫЙ кадр — размер
@@ -4938,22 +5034,22 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 // («[1] Книга одна»); the GREEN
                                                 // Breeze checkmark at the END of the
                                                 // text — AFTER the name and the
-                                                // parentheses — ТОЛЬКО у ТЕКУЩЕЙ
-                                                // ВЫБРАННОЙ строки списка связей
-                                                // (link_sel_row — клик по строке
-                                                // ПЕРЕНОСИТ галочку; раньше
-                                                // галочка стояла у ПЕРВОЙ записи
-                                                // (edit_id) и не двигалась); пока
-                                                // НИЧЕГО не выбрано — у
-                                                // РЕДАКТИРУЕМОЙ записи (edit_id)
-                                                let is_self = if let Some(sel) = self.link_sel_row {
-                                                    sel == row
+                                                // parentheses — у записи, КОТОРАЯ
+                                                // СЕЙЧАС ОТОБРАЖАЕТСЯ В ПАНЕЛИ
+                                                // ПРОСМОТРА (current_entry):
+                                                // клик по строке-связи меняет
+                                                // просмотр — галочка «идёт» за
+                                                // просматриваемой записью;
+                                                // НИКОГДА не пропадает (не
+                                                // зависит от выбора строки):
+                                                // если панель пуста — у
+                                                // РЕДАКТИРУЕМОЙ записи
+                                                let is_self = if let Some(view) = self.current_entry {
+                                                    *id == view
+                                                } else if self.edit_id != 0 {
+                                                    *id == self.edit_id
                                                 } else {
-                                                    if self.edit_id != 0 {
-                                                        *id == self.edit_id
-                                                    } else {
-                                                        self.current_entry == Some(*id)
-                                                    }
+                                                    false
                                                 };
                                                 let text = format!("[{}] {}", row + 1, title);
                                                 // строка = [selectable-текст]
@@ -4975,7 +5071,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 // ЦВЕТНЫЕ ЭМОДЗИ в заголовке
                                                 // строки-связи (Lanczos) —
                                                 // поверх глифов кнопки
-                                                self.paint_emoji_over_text(ui, &resp, &text, 0.0);
+                                                // фон строки: выбранная строка
+                                                // списка связей — selection,
+                                                // обычная — фон окна
+                                                let bg = if self.link_sel_row == Some(row) {
+                                                    crate::breeze::pal().selection
+                                                } else {
+                                                    crate::breeze::pal().bg_window
+                                                };
+                                                self.paint_emoji_over_text_bg(ui, &resp, &text, 0.0, bg);
                                                 if resp.clicked() {
                                                     self.link_sel_row = Some(row);
                                                     // open the linked entry in the
@@ -5135,11 +5239,20 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 }
                             }
                             _ => {
-                                ui.add(
+                                let tresp = ui.add(
                                         egui::TextEdit::singleline(&mut self.edit_buf[idx].1)
                                             .desired_width(f32::INFINITY)
                                             .font(egui::TextStyle::Name("field".into())),
                                     );
+                                // ЦВЕТНЫЕ ЭМОДЗИ в редактируемом поле
+                                // (Lanczos) — общий кейс текстовых полей
+                                self.paint_emoji_over_text_bg(
+                                    ui,
+                                    &tresp,
+                                    &self.edit_buf[idx].1.clone(),
+                                    0.0,
+                                    crate::breeze::pal().bg_field,
+                                );
                             }
                         }
                         ui.spacing();
