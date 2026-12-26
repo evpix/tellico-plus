@@ -729,6 +729,33 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             app.begin_edit(1);
             app.open_dialog(crate::app::Dialog::EditEntry(1));
         }
+        "viewsync" => {
+            // W48-1 СЦЕНАРИЙ: редактор записи 1 ОТКРЫТ, ЗАТЕМ «клик»
+            // по записи 2 в панели просмотра (current=2, как делает
+            // open_link_target): выделение строки [2] в списке связей
+            // РЕДАКТОРА должно СИНХРОННО перейти к записи 2
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            let mut f = crate::data::field::Field::new("related", "Связи записей");
+            f.field_type = crate::data::field::FieldType::Link;
+            app.doc.cur_mut().add_field(f);
+            // related СРАЗУ после title — список связей виден БЕЗ
+            // прокрутки формы редактора (для скрин-проверки)
+            if let Some(pos) = app.doc.cur().fields.iter()
+                .position(|x| x.borrow().name == "related")
+            {
+                let f = app.doc.cur_mut().fields.remove(pos);
+                app.doc.cur_mut().fields.insert(1, f);
+            }
+            app.add_entry(&[("title".into(), "Книга одна".into())]);
+            app.add_entry(&[("title".into(), "Книга две".into())]);
+            app.update_entry(1, &[("related".into(), "1; 2".into())]);
+            app.begin_edit(1);
+            app.open_dialog(crate::app::Dialog::EditEntry(1));
+            // «клик» в панели просмотра по связи [2] — запись 2
+            // (как open_link_target): W48-1 — выделение строки [2]
+            // списка связей редактора синхронно идёт за записью 2
+            app.current_entry = Some(2);
+        }
         "viewedit" => {
             // РЕДАКТОР записи 1 + ПАНЕЛЬ ПРОСМОТРА записи 2: галочка
             // в списке связей редактора — у ЗАПИСИ 2 (просматриваемой),

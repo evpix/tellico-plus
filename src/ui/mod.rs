@@ -178,6 +178,40 @@ impl TellicoApp {
         )
     }
 
+    /// Строка-связь с галочкой и ЗАДАННОЙ шириной (панель
+    /// просмотра: отступ выделения/наведения СПРАВА = отступу слева).
+    fn full_width_selectable_w(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: bool,
+        text: &str,
+        w: f32,
+        check: Option<(egui::TextureHandle, egui::Vec2)>,
+    ) -> egui::Response {
+        let resp = ui.add(
+            egui::Button::selectable(selected, text)
+                .min_size(egui::vec2(w, 0.0))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+        if check.is_some() {
+            let rect = resp.rect;
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let text_color = pal().text;
+            let text_max = (w - 10.0).max(10.0);
+            let galley = ui
+                .painter()
+                .layout(text.to_string(), font, text_color, text_max);
+            let text_w = galley.size().x;
+            if let Some((_, sz)) = &check {
+                let h = sz.y.max(10.0);
+                let cx = (rect.left() + 8.0 + text_w + 4.0)
+                    .min(rect.right() - h - 2.0);
+                Self::draw_check(ui, cx, rect.center().y, h);
+            }
+        }
+        resp
+    }
+
     fn full_width_selectable_with_check(
         &mut self,
         ui: &mut egui::Ui,
@@ -1669,7 +1703,28 @@ impl TellicoApp {
                         // группу; hover-выделение на всю строку
                         let arrow = if open { "▾" } else { "▸" };
                         let header = format!("{} {}", arrow, wrapped);
-                        let resp = self.full_width_selectable(ui, false, &header);
+                        // ОТСТУП выделения/наведения СПРАВА = отступу
+                        // СЛЕВА (6px): available_width() ВНУТРИ
+                        // ScrollArea уже минус резерв хендла, БЕЗ
+                        // вычитания строка доходит до 6px от края —
+                        // ровно как слева от панели
+                        // отступ справа = отступу слева: строка-
+                        // кнопка ЗАНИМАЕТ всю зону списка полностью —
+                        // «таблетка»/hover от левого отступа списка
+                        // до правого, СИММЕТРИЧНО (хендл скролла
+                        // плавающий и не перекрывает строки)
+                        // СИММЕТРИЯ отступа «таблетки»/hover
+                        // СПРАВА = отступу СЛЕВА (6px от края панели):
+                        // ширина строки от ПРАВОГО КРАЯ ПАНЕЛИ
+                        // (ui.max_rect().right()), НЕ от available
+                        // ВНУТРИ ScrollArea (он меняется с наличием
+                        // скроллбара); хендл скролла ПЛАВАЮЩИЙ и
+                        // РИСУЕТСЯ ПОВЕРХ — строка не перекрывает
+                        // его клип
+                        // СИММЕТРИЯ: «таблетка»/hover хедера — 6px
+                        // от края заливки панели, как СЛЕВА
+                        let row_w = (ui.available_width() - 6.0).max(30.0);
+                        let resp = self.fixed_width_selectable(ui, false, &header, row_w);
                         // ЭМОДЗИ в названии группы — ЦВЕТНЫЕ (Lanczos,
                         // сглаженные края) текстуры ПОВЕРХ монохромных
                         // глифов-фолбэков кнопки: общий helper (тот же
@@ -1705,8 +1760,23 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     // с эмодзи тоже рисуются этим
                                     // виджетом — монохромный фолбэк
                                     // шрифта, спец-ветки нет)
+                                    // отступ строки члена СПРАВА — как
+                                    // СЛЕВА (6px): available внутри
+                                    // ScrollArea уже с резервом хендла
+                                    // скролла — строка БЕЗ вычитания
+                                    // кончается в 6px от края панели
+                                    // отступ строки члена СПРАВА = отступу
+                                    // СЛЕВА (6px от края заливки панели):
+                                    // кнопка НЕ доходит до края
+                                    let member_w =
+                                        (ui.available_width() - 6.0).max(30.0);
                                     let clicked = self
-                                        .full_width_selectable(ui, false, &title)
+                                        .fixed_width_selectable(
+                                            ui,
+                                            false,
+                                            &title,
+                                            member_w,
+                                        )
                                         .clicked();
                                     if clicked {
                                         // like the table: a plain click
@@ -2703,11 +2773,21 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // текущей записи выделяется «таблеткой» И
                         // получает зелёную галочку (раньше selected
                         // был всегда false — галочка не отображалась)
+                        // ОТСТУП выделения/наведения строки-связи
+                        // СПРАВА = отступу СЛЕВА (панель «Просмотр
+                        // записи» слева 6px): «таблетка» и hover НЕ
+                        // доходят до правого края панели
+                        // available_width() внутри ScrollArea УЖЕ
+                        // минус резерв хендла скролла: строка без
+                        // вычитания доходит до 6px от края — как
+                        // слева (inner left 6)
+                        let link_row_w = ui.available_width().max(30.0);
                         let resp = self
-                            .full_width_selectable_with_check(
+                            .full_width_selectable_w(
                                 ui,
                                 lid == id,
                                 &text,
+                                link_row_w,
                                 if lid == id { green_details.clone() } else { None },
                             )
                             .on_hover_text(text.clone());
@@ -3617,7 +3697,16 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     ui,
                                     viewed,
                                     &label,
-                                    green_check_linklist.clone(),
+                                    // галочка ТОЛЬКО у ТЕКУЩЕЙ выбранной
+                                    // записи (показана в панели просмотра/
+                                    // редакторе), НЕ у каждого члена
+                                    // группы: check.is_some() => рисуем
+                                    // лишь для viewed
+                                    if viewed {
+                                        green_check_linklist.clone()
+                                    } else {
+                                        None
+                                    },
                                 );
                                 // ЦВЕТНЫЕ ЭМОДЗИ в заголовке члена
                                 // группы (Lanczos) — поверх глифов
@@ -4921,6 +5010,26 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     ui.set_min_width(ui.available_width());
                                     {
                                         ui.vertical(|ui| {
+                                            // СИНХРОННОЕ ВЫДЕЛЕНИЕ строки списка
+                                            // связей с текущей записью: если
+                                            // запись открыта в панели просмотра
+                                            // (клик по строке-связи панели,
+                                            // «Список связей», таблица — все
+                                            // через open_link_target), выделение
+                                            // строки редактора идёт ЗА НЕЙ; иначе
+                                            // (панель пуста) — остаётся на
+                                            // редактируемой записи. Ручной клик по
+                                            // строке внутри редактора задаёт
+                                            // current_entry и выделение разом.
+                                            let follow_view = if let Some(view) =
+                                                self.current_entry
+                                            {
+                                                ids.iter().position(|i| *i == view)
+                                            } else if self.edit_id != 0 {
+                                                ids.iter().position(|i| *i == self.edit_id)
+                                            } else {
+                                                None
+                                            };
                                             for (row, id) in ids.iter().enumerate() {
                                                 // a member from ANOTHER collection
                                                 // carries its collection name in
@@ -4959,7 +5068,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 let resp = self
                                                     .full_width_selectable_with_check(
                                                         ui,
-                                                        self.link_sel_row == Some(row),
+                                                        self.link_sel_row == Some(row)
+                                                            || follow_view == Some(row),
                                                         &text,
                                                         if is_self {
                                                             green_check.clone()
@@ -4973,7 +5083,9 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 // фон строки: выбранная строка
                                                 // списка связей — selection,
                                                 // обычная — фон окна
-                                                let bg = if self.link_sel_row == Some(row) {
+                                                let bg = if self.link_sel_row == Some(row)
+                                                    || follow_view == Some(row)
+                                                {
                                                     crate::breeze::pal().selection
                                                 } else {
                                                     crate::breeze::pal().bg_window
@@ -4985,6 +5097,13 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                     // VIEW mode (details panel)
                                                     view_id = Some(*id);
                                                 }
+                                                // ВЫДЕЛЕНИЕ СИНХРОННО: строка
+                                                // текущей (просматриваемой)
+                                                // записи выделена, даже если
+                                                // выбор пришёл ИЗ ДРУГОГО окна
+                                                // (панель просмотра, «Список
+                                                // связей», таблица): «таблетка»
+                                                // строки = follow_view
                                                 if resp.double_clicked() {
                                                     open_id = Some(*id);
                                                 }
