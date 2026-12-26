@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Embedded icons: ВЕКТОРНЫЙ набор Breeze (icons-breeze/, SVG,
-//! рендер resvg) для всего интерфейса + РАСТРОВЫЕ PNG (icons/)
+//! Embedded icons: ВЕКТОРНЫЙ набор Breeze (resources/icons-breeze/, SVG,
+//! рендер resvg) для всего интерфейса + РАСТРОВЫЕ PNG (resources/icons/)
 //! только для логотипа, обложек-заглушек nocover_* и иконок
 //! fetch-источников (цветные логотипы сервисов).
 //!
@@ -20,12 +20,12 @@ macro_rules! icon {
     ($name:expr, $file:expr) => {
         EmbeddedIcon {
             name: $name,
-            data: include_bytes!(concat!("../icons/", $file)),
+            data: include_bytes!(concat!("../resources/icons/", $file)),
         }
     };
 }
 
-/// Векторная иконка Breeze (icons-breeze/, SVG): рендерится
+/// Векторная иконка Breeze (resources/icons-breeze/, SVG): рендерится
 /// resvg'ом в RGBA при первой загрузке — «готовый набор из
 /// интернета», KDE Breeze 6.14 (LGPL-3.0), как у оригинального
 /// Tellico на KDE.
@@ -38,7 +38,7 @@ macro_rules! svg_icon {
     ($name:expr, $file:expr) => {
         VectorIcon {
             name: $name,
-            svg: include_str!(concat!("../icons-breeze/", $file, ".svg")),
+            svg: include_str!(concat!("../resources/icons-breeze/", $file, ".svg")),
         }
     };
 }

@@ -5,7 +5,7 @@
 # подменяем class ColorScheme-Text цветом текста при рендере.
 set -e
 BR=${1:-/tmp/breeze/x/breeze-icons-6.14.0}
-OUT=icons-breeze
+OUT=resources/icons-breeze
 rm -rf "$OUT"; mkdir -p "$OUT"
 
 # (breeze-путь в actions/22, целевое имя приложения)
@@ -112,9 +112,9 @@ done
 # stars1..10 остаются векторными через SVG-генерацию ниже)
 python3 - <<'EOF'
 import os
-star = open('icons-breeze/star_on.svg').read()
+star = open('resources/resources/icons-breeze/star_on.svg').read()
 # подчистить: SVG со star_on = view-media-favorite (закрашенная звезда)
-outline = open('icons-breeze/star_off.svg').read()  # draw-star контур
+outline = open('resources/resources/icons-breeze/star_off.svg').read()  # draw-star контур
 for k in range(1, 11):
     # k закрашенных + (10-k) контурных звёзд в ряд — генерируем свой SVG
     parts = []
@@ -130,7 +130,7 @@ for k in range(1, 11):
         inner = inner.rsplit('</svg>', 1)[0]
         parts.append(f'<g transform="translate({i*cell},0)">{inner}</g>')
     parts.append('</svg>')
-    open(f'icons-breeze/stars{k}.svg', 'w').write(''.join(parts))
+    open(f'resources/resources/icons-breeze/stars{k}.svg', 'w').write(''.join(parts))
 print("stars1..10 generated")
 EOF
 

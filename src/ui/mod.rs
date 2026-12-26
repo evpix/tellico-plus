@@ -305,6 +305,9 @@ impl TellicoApp {
     /// middle of the main window.
     pub fn dialog_pos(&mut self) -> egui::Pos2 {
         let screen = self.last_screen_rect;
+        if std::env::var("TEL_DBG49").is_ok() {
+            eprintln!("DBG49P pos_source={:?}", screen);
+        }
         egui::Pos2::new(
             screen.left() + screen.width() * 0.5,
             screen.top() + screen.height() * 0.5,
@@ -320,7 +323,14 @@ impl TellicoApp {
         // apply a finished background file dialog before drawing
         self.last_ctx = Some(ctx.clone());
         // the screen rect of this frame (centers the dialogs)
-        self.last_screen_rect = ctx.input(|i| i.content_rect());
+        // W49-6: «доступная область» для центрирования диалогов —
+        // ЭТО ОКНО ПРОГРАММЫ (viewport.inner_rect), а не монитор:
+        // диалоги открываются по центру вертикали И горизонтали
+        // главного окна, где бы оно ни стояло и каким бы ни было
+        // (content_rect всего монитора игнорировал позицию окна)
+        self.last_screen_rect = ctx
+            .input(|i| i.viewport().inner_rect)
+            .unwrap_or_else(|| ctx.input(|i| i.content_rect()));
         self.poll_file_dialog();
         // current keyboard modifiers (select_entry reads them)
         self.modifiers_now = ui.input(|i| i.modifiers);
@@ -664,8 +674,8 @@ impl TellicoApp {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("unsaved-warning"))
-            .fixed_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно якорится к центру главного окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
@@ -783,8 +793,8 @@ impl TellicoApp {
             // place landed outside. The bottom dock below fixed the
             // old growth bug
             .id(egui::Id::unique("link-picker-v3"))
-            .fixed_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно якорится к центру главного окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_size(egui::vec2(380.0, 420.0))
             .min_size(egui::vec2(300.0, 220.0))
             .open(&mut self.link_pick_open)
@@ -2176,25 +2186,49 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // ПКМ по строке: контекстное меню записи
                         // («Редактировать» перед «Удалить»);
                         // ЛКМ — обычный выбор записи
-                        // ВИД выделения — КАК в панели групп (коммит
-                        // 2924182): НАСТОЯЩИЙ виджет selectable_label
-                        // («таблетка» selection.bg_fill, corner_radius
-                        // 4, hover-заливка), НО растянутый min_size
-                        // на ВСЮ ШИРИНУ ЯЧЕЙКИ-колонки: не шире
-                        // колонки (роста нет) и сужается вместе с
-                        // ней при сужении окна/панелей
-                        // «таблетка» на всю ширину ячейки-колонки:
-                        // Ui::set_min_size растягивает ВЕСЬ ui (и виджет
-                        // selectable_label) на ширину колонки — текст
-                        // при ЛЕВОМ layout остаётся слева, вид «таблет-
-                        // ки» 2924182 (selection.bg_fill, radius 4,
-                        // hover) — НАСТОЯЩИЙ виджет egui
-                        let cell_w = ui.available_width();
-                        ui.set_min_size(egui::vec2(cell_w, 0.0));
-                        let resp = ui.selectable_label(
-                            selected,
-                            egui::RichText::new(&title).color(pal().text),
+                        // ВИД выделения — КАК в коммите 2924182: НАСТО-
+                        // ЯЩИЙ виджет Button::selectable («таблетка»
+                        // selection.bg_fill, corner_radius 4, hover-за-
+                        // ливка), РАСТЯНУТЫЙ min_size ПОЧТИ на всю
+                        // ШИРИНУ ЯЧЕЙКИ-колонки — на всю ширину минус
+                        // ОДИНАКОВЫЙ отступ слева и справа (6px, как у
+                        // панелей): кнопка НЕ шире колонки (роста
+                        // ширины панели НЕТ) и сужается вместе с ней;
+                        // В ячейке таблицы set_min_size сам по себе
+                        // НЕ растягивал selectable_label — «таблетка»
+                        // была размером с текст — теперь min_size
+                        // задаётся У САМОЙ кнопки
+                        // КНОПКА В ПОД-UI С ОТСТУПОМ 6px С ОБОИХ
+                        // краёв ячейки («таблетка»/hover с симмет-
+                        // ричным отступом, как у панелей): scоль-
+                        // пинг UiBuilder выделяет под-зону ячейки,
+                        // кнопка в ней занимает всю ширину
+                        let avail = ui.max_rect();
+                        let inner = egui::Rect::from_min_max(
+                            egui::pos2(avail.left() + 6.0, avail.top()),
+                            egui::pos2(avail.right() - 6.0, avail.bottom()),
                         );
+                        let mut resp = None;
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(inner).layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                            ),
+                            |ui| {
+                                let w = ui.available_width().max(40.0);
+                                resp = Some(
+                                    ui.add(
+                                        egui::Button::selectable(
+                                            selected,
+                                            egui::RichText::new(&title)
+                                                .color(pal().text),
+                                        )
+                                        .min_size(egui::vec2(w, 0.0))
+                                        .wrap_mode(egui::TextWrapMode::Truncate),
+                                    ),
+                                );
+                            },
+                        );
+                        let resp = resp.expect("scope always adds the button");
                         // ЦВЕТНЫЕ ЭМОДЗИ в заголовке записи (Lanczos,
                         // сглаженные края) — текстуры ПОВЕРХ глифов-
                         // фолбэков таблетки: вёрстка не меняется
@@ -2274,15 +2308,15 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                 // ЧИСТЫЙ отступ: 8px ПОСЛЕ последнего
                                 // глифа (раньше иконка прижималась к
                                 // тексту clamp'ом right-h-2 — «слитно»);
-                                // за пределы ячейки НЕ выходим НЕ БОЛЕЕ
-                                // чем на ширину иконки (painter свободен,
-                                // слой Background не клипуется)
+                                // за пределы ячейки НЕ выходим: иконка
+                                // живёт ВНУТРИ «таблетки» выделения/
+                                // наведения — x упирается в её правый
+                                // край минус квадрат-подложка и отступ
                                 let tw_last = galley
                                     .rows
                                     .last()
                                     .map(|r| r.rect().width())
                                     .unwrap_or(galley.size().x);
-                                let x = rect.left() + pad_x + tw_last + 8.0;
                                 // ТА ЖЕ текстура что у КНОПКИ «Связи» на
                                 // панели инструментов (texture_sized с
                                 // цветом АКТИВНОЙ темы, без dilate):
@@ -2291,10 +2325,30 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     .icon_cache
                                     .texture_sized(ui.ctx(), "tb-links", h)
                                 {
+                                    // ЗАКРУГЛЁННЫЙ КВАДРАТ-ПОДЛОЖКА под
+                                    // иконку (W49-2): визуально иконка
+                                    // СТУОИТ ОТДЕЛЬНО после названия —
+                                    // плита чуть больше иконки (по 2px
+                                    // со всех сторон), цвет bg_field
+                                    // (тёмная «вставка» на любой строке:
+                                    // выделенной, hover, обычной), radius 4
+                                    // как у «таблетки»; СНАЧАЛА плита,
+                                    // потом иконка — обе ВНУТРИ «таблетки»
+                                    let box_s = (h + 4.0).max(16.0);
+                                    // x плиты: после текста + 8px; НЕ
+                                    // дальше правого края «таблетки»
+                                    // минус плита минус 2px запас
+                                    let x = (rect.left() + pad_x + tw_last + 8.0)
+                                        .min(rect.right() - box_s - 2.0);
+                                    let cy = rect.center().y;
+                                    let box_rect = egui::Rect::from_min_size(
+                                        egui::pos2(x, cy - box_s / 2.0),
+                                        egui::vec2(box_s, box_s),
+                                    );
                                     let icon_rect = egui::Rect::from_min_size(
                                         egui::pos2(
-                                            x,
-                                            rect.center().y - sz.y / 2.0,
+                                            x + (box_s - sz.x) / 2.0,
+                                            cy - sz.y / 2.0,
                                         ),
                                         sz,
                                     );
@@ -2310,6 +2364,11 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                             egui::Id::new("links-icon")
                                                 .with(id),
                                         ),
+                                    );
+                                    p.rect_filled(
+                                        box_rect,
+                                        egui::CornerRadius::same(4),
+                                        crate::breeze::pal().bg_field,
                                     );
                                     p.image(
                                         tex.id(),
@@ -2774,20 +2833,20 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // получает зелёную галочку (раньше selected
                         // был всегда false — галочка не отображалась)
                         // ОТСТУП выделения/наведения строки-связи
-                        // СПРАВА = отступу СЛЕВА (панель «Просмотр
-                        // записи» слева 6px): «таблетка» и hover НЕ
-                        // доходят до правого края панели
-                        // available_width() внутри ScrollArea УЖЕ
-                        // минус резерв хендла скролла: строка без
-                        // вычитания доходит до 6px от края — как
-                        // слева (inner left 6)
-                        let link_row_w = ui.available_width().max(30.0);
+                        // СПРАВА = отступу СЛЕВА: ширина кнопки =
+                        // ШИРИНА КЛИПА ScrollArea минус 6px со всех
+                        // сторон (клип = полная ширина панели,
+                        // cursor внутри уже сдвинут слева контентом
+                        // — строка центрируется между краями клипа
+                        // симметрично: слева и справа ОДИНАКОВО)
+                        let clip = ui.max_rect();
+                        let w = (clip.width() - 12.0).max(30.0);
                         let resp = self
                             .full_width_selectable_w(
                                 ui,
                                 lid == id,
                                 &text,
-                                link_row_w,
+                                w,
                                 if lid == id { green_details.clone() } else { None },
                             )
                             .on_hover_text(text.clone());
@@ -3325,8 +3384,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("create-collection"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
                 // the NAME the collection is stored by (
@@ -3441,8 +3502,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("rename-collection"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
                 // the FIRST field: which collection to rename; with
@@ -3506,8 +3569,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("delete-collection"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(t("Выберите коллекцию для удаления:"));
@@ -3609,8 +3674,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("link-groups"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_size(egui::vec2(420.0, 420.0))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -3838,11 +3905,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("link-graph"))
-            .default_pos(egui::pos2(
-                screen.width() * 0.5,
-                screen.height() * 0.5,
-            ))
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно якорится к центру главного окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_size(def)
             .min_size(egui::vec2(360.0, 280.0))
             .resizable(true)
@@ -4209,8 +4273,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("about"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             // фикс: без явного размера egui сжал окно до одного
             // заголовка (контент не влез); задать рамер, вмещающий
             // логотип + текст + кнопку
@@ -4323,8 +4389,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("delete-entries"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(tf("Удалить {} выбранных записей?", &[&n]));
@@ -4358,8 +4426,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("lend-entry"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
                 let e = self
@@ -4397,8 +4467,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("borrowers"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .default_width(420.0)
             .show(ctx, |ui| {
@@ -4463,8 +4535,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("print-preview"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
+            // (anchor CENTER_CENTER) — открытие по центру вертикали
+            // И горизонтали доступной области окна программы
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_size(egui::vec2(520.0, 640.0))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -4628,8 +4702,12 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // записи» and the window would reset its position (the
             // «jump to the center/cascade on first save» bug,
             .id(egui::Id::unique("entry-editor-window"))
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            // W49-6: окно ЯКОРИТСЯ к ЦЕНТРУ главного окна прог-
+            // раммы (anchor CENTER_CENTER) — egui держит его по
+            // центру вертикали И горизонтали каждый кадр, в каких
+            // бы координатах ни рисовал рендер (default_pos ведёт
+            // себя нестабильно из-за каскада новых окон)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .default_width(460.0)
             .default_height(640.0)

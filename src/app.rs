@@ -1917,8 +1917,8 @@ fn write_text(path: &std::path::Path, text: &str) -> Result<(), String> {
 }
 
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    // the logo is compiled in (icons/48-apps-tellico.png) — no disk lookup
-    let data: &[u8] = include_bytes!("../icons/48-apps-tellico.png");
+    // the logo is compiled in (resources/icons/48-apps-tellico.png) — no disk lookup
+    let data: &[u8] = include_bytes!("../resources/icons/48-apps-tellico.png");
     if let Ok(decoded) = image::load_from_memory(data) {
         let rgba = decoded.to_rgba8();
         let (w, h) = (rgba.width() as usize, rgba.height() as usize);

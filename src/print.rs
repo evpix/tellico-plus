@@ -240,8 +240,8 @@ impl TtfFont {
 /// produced PDF pages with no visible record text — the embedded
 /// font makes the export work everywhere and keeps the Cyrillic.
 pub fn load_print_fonts() -> Option<(TtfFont, TtfFont)> {
-    let reg: &[u8] = include_bytes!("../fonts/DejaVuSans.ttf");
-    let bold: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
+    let reg: &[u8] = include_bytes!("../resources/fonts/DejaVuSans.ttf");
+    let bold: &[u8] = include_bytes!("../resources/fonts/DejaVuSans-Bold.ttf");
     let r = TtfFont::parse(reg.to_vec(), "PrintFont");
     let b = TtfFont::parse(bold.to_vec(), "PrintFont-Bold");
     if let (Some(r), Some(b)) = (r, b) {

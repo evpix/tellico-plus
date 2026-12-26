@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Bibtex utilities — port of src/utils/bibtexhandler.cpp:
 //! cite-key generation, LaTeX ↔ UTF-8 translation, value export
-//! quoting. The translation table is data/bibtex-translation.xml.
+//! quoting. The translation table is resources/data/bibtex-translation.xml.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -15,7 +15,7 @@ pub enum QuoteStyle {
 
 fn load_translation() -> HashMap<char, Vec<String>> {
     let mut map: HashMap<char, Vec<String>> = HashMap::new();
-    let xml = include_str!("../../data/bibtex-translation.xml");
+    let xml = include_str!("../../resources/data/bibtex-translation.xml");
     let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();

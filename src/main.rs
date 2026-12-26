@@ -48,15 +48,32 @@ fn main() -> eframe::Result<()> {
         viewport: {
             // TELLICO_WIN_W/H: узкое окно для скриншот-проверок
             // сжатия колонок и переносов в панели Группа
-            let w = std::env::var("TELLICO_WIN_W")
+            let env_w = std::env::var("TELLICO_WIN_W")
                 .ok()
-                .and_then(|v| v.parse::<f32>().ok())
-                .unwrap_or(1100.0);
-            let h = std::env::var("TELLICO_WIN_H")
+                .and_then(|v| v.parse::<f32>().ok());
+            let env_h = std::env::var("TELLICO_WIN_H")
                 .ok()
-                .and_then(|v| v.parse::<f32>().ok())
-                .unwrap_or(700.0);
-            egui::ViewportBuilder::default().with_inner_size([w, h])
+                .and_then(|v| v.parse::<f32>().ok());
+            // W49-3: ЗАПОМИНАНИЕ ГЕОМЕТРИИ ОКНА: при прошлом выходе
+            // в config.json записаны позиция/размер/развёрнутость
+            // (сохраняются каждый кадр закрытия); восстанавливаем их,
+            // чтобы пользователю не приходилось снова двигать окно
+            // и жать «развернуть». Переменные TELLICO_WIN_W/H (скрин-
+            // шот-тесты) имеют приоритет, как и развёрнутость.
+            let saved = crate::config::get("win_maximized") == "true";
+            let sw = crate::config::get("win_w").parse::<f32>().ok();
+            let sh = crate::config::get("win_h").parse::<f32>().ok();
+            let sx = crate::config::get("win_x").parse::<f32>().ok();
+            let sy = crate::config::get("win_y").parse::<f32>().ok();
+            let w = env_w.or(sw).unwrap_or(1100.0);
+            let h = env_h.or(sh).unwrap_or(700.0);
+            let mut vb = egui::ViewportBuilder::default().with_inner_size([w, h]);
+            if saved {
+                vb = vb.with_maximized(true);
+            } else if let (Some(x), Some(y)) = (sx, sy) {
+                vb = vb.with_position([x, y]);
+            }
+            vb
         }
             .with_min_inner_size([700.0, 450.0])
             .with_icon(load_icon()),
@@ -987,10 +1004,10 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
     app.shot_mode.clear();
 }
 
-/// App icon = the embedded icons/32-apps-tellico.png (KDE app icon),
+/// App icon = the embedded resources/icons/32-apps-tellico.png (KDE app icon),
 /// no filesystem lookups: the binary is self-contained.
 fn load_icon() -> egui::IconData {
-    let data: &[u8] = include_bytes!("../icons/32-apps-tellico.png");
+    let data: &[u8] = include_bytes!("../resources/icons/32-apps-tellico.png");
     if let Ok(img) = image::load_from_memory(data) {
         let rgba = img.to_rgba8();
         let (w, h) = (rgba.width(), rgba.height());

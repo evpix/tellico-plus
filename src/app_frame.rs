@@ -99,6 +99,27 @@ impl eframe::App for crate::app::TellicoApp {
             }
         }
 
+        // W49-3: запоминаем геометрию главного окна (позиция,
+        // размер, развёрнутость): пишем в config.json каждый кадр
+        // (запись мала и атомарна; при закрытии/выходе последнее
+        // значение уже сохранено) — при следующем запуске окно
+        // открывается там же и в том же размере, развёрнутость
+        // восстанавливается (никакого «развернуть» вручную)
+        // i.viewport(): ViewportInfo — outer_rect/maximized — опции
+        let (outer_rect, maximized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.maximized.unwrap_or(false))
+        });
+        if let Some(rect) = outer_rect {
+            if !maximized {
+                crate::config::set("win_x", &format!("{}", rect.left()));
+                crate::config::set("win_y", &format!("{}", rect.top()));
+                crate::config::set("win_w", &format!("{}", rect.width()));
+                crate::config::set("win_h", &format!("{}", rect.height()));
+            }
+            crate::config::set("win_maximized", if maximized { "true" } else { "false" });
+        }
+
         self.draw(ui);
     }
 }

@@ -249,7 +249,7 @@ fn chart_font() -> Option<Vec<u8>> {
     // saved chart image no longer depends on the system font paths
     // («не найден системный шрифт для подписей» on systems without
     // them)
-    let reg: &[u8] = include_bytes!("../fonts/DejaVuSans.ttf");
+    let reg: &[u8] = include_bytes!("../resources/fonts/DejaVuSans.ttf");
     if FontRef::from_index(reg, 0).is_some() {
         return Some(reg.to_vec());
     }
