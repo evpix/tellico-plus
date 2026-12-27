@@ -505,6 +505,14 @@ impl TellicoApp {
         if let Dialog::Fields = d {
             self.take_fields_snapshot();
         }
+        // W53-5: при ОТКРЫТИИ настроек снимаем СНАПШОТ всех
+        // значений (язык/тема/размеры/экспорт): «Отмена» и закрытие
+        // окна [x] ВОССТАНОВИЮТ их (в config и в runtime), а «Сохра-
+        // нить» — фиксирует; сейчас каждая правка пишется в config
+        // сразу, и «Отмена» оставляла их «сохранёнными»
+        if let Dialog::Settings = d {
+            self.settings_backup = Some(crate::app::settings_snapshot());
+        }
         // replace an existing slot (re-open = focus) or push on top
         self.dialog_z.retain(|x| *x != d);
         self.dialog_z.push(d);
@@ -593,7 +601,18 @@ impl TellicoApp {
         if let Dialog::Fields = d {
             if !self.fields_backup.is_empty() {
                 self.doc.cur_mut().fields = self.fields_backup.clone();
+                // W53-2: после ОТКАТА структуры помечаем файл чистым
+                // РОВНО НАСТОЛЬКО, насколько его «испачкали» живые
+                // правки окна полей (создать/удалить/стрелки пишут в
+                // doc.cur_mut().fields сразу и взводят doc.dirty):
+                // отменив их, возвращаем файлу исходную чистоту —
+                // иначе «Отмена»/«Не сохранять» УТЕКАЛИ в файл через
+                // вопрос «Сохранить файл?» при закрытии программы
+                self.doc.dirty = self.fields_dirty_before;
             }
+            // одноразовый откат: повторное закрытие не должно
+            // восстанавливать уже восстановленное
+            self.fields_backup.clear();
         }
     }
 
@@ -1973,9 +1992,19 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
         // НИ одна, включая ПОСЛЕДНЮЮ, не исчезает: минимум 4
         // символа держит Column::range снизу
         {
-            let sum = title_w + extra_w.iter().sum::<f32>();
-            if sum > avail_w - 6.0 && sum > 0.0 {
-                let k = (avail_w - 6.0) / sum;
+            // W53-8: сжатие ПОВТОРЯЕТСЯ, пока колонки реально не
+            // влезают в доступную ширину: первый проход мог упереться
+            // в min_col_w и оставить сумму шире avail (таблица заводила
+            // горизонтальный скролл, и текст «уезжал» под панель
+            // просмотра вместо переноса в ячейке); при невозможности
+            // сузить всё (окно меньше минимума колонок) выходим
+            let target = (avail_w - 6.0).max(min_col_w);
+            for _ in 0..8 {
+                let sum = title_w + extra_w.iter().sum::<f32>();
+                if sum <= target || sum <= 0.0 {
+                    break;
+                }
+                let k = target / sum;
                 title_w = (title_w * k).max(min_col_w);
                 for w in extra_w.iter_mut() {
                     *w = (*w * k).max(min_col_w);
@@ -2095,7 +2124,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // текст идёт слева; с left_to_right(Center) атом
             // кнопки усаживался к тексту («таблетка» 219..319
             // вместо 214..343)
-            .cell_layout(egui::Layout::top_down(egui::Align::Min))
+            // W53-3: вертикальное ВЫРАВНИВАНИЕ контента ячейки —
+            // ЦЕНТР (Min прижимал «таблетку»/текст к верху полосы:
+            // замер — 10px сверху / 0 снизу; сейчас — одинаково)
+            .cell_layout(egui::Layout::top_down(egui::Align::Center))
             // РУЧНОЕ СУЖЕНИЕ КОЛОНОК — СВОИМИ разделителями ниже
             // (resizable egui менял только ОДНУ колонку, последняя
             // «remainder» поглощала остаток и могла исчезать;
@@ -2236,6 +2268,15 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // ровно те же отступы выделения/наведения;
                         // кнопка в под-зоне занимает всю ширину
                         let avail = ui.max_rect();
+                        // W53-3/9: «таблетка» = РОВНО ЯЧЕЙКА (как у
+                        // строк списка ГРУПП: fixed_width_selectable —
+                        // кнопка на всю строку): кнопка-АТОМ min_size =
+                        // размер ячейки: выделение/наведение занимает
+                        // ВСЮ высоту чередующейся полосы, расстояние от
+                        // верха и низа полосы ОДИНАКОВОЕ (маржины
+                        // ячейки 2/2); текст галлеем — по центру
+                        // кнопки. Прежний явный btn_h делал «таблетку»
+                        // меньше полосы и смещённой (10px/1px)
                         let inner = egui::Rect::from_min_max(
                             egui::pos2(avail.left() + 6.0, avail.top()),
                             egui::pos2(avail.right() - 6.0, avail.bottom()),
@@ -2259,37 +2300,36 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                             title.clone(),
                             text_w,
                         );
-                        // W52-2: кнопка-«таблетка» высотой галлей+6 —
-                        // по центру строки (поля ~3/3: оба края видны)
-                        let btn_h = galley.size().y + 6.0;
-                        let mut resp = None;
-                        {
-                            let w = inner.width().max(40.0);
-                            ui.scope_builder(
-                                egui::UiBuilder::new()
-                                    .max_rect(inner)
-                                    .layout(egui::Layout::left_to_right(
-                                        egui::Align::Min,
-                                    )),
-                                |ui| {
-                                    ui.push_id(id, |ui| {
-                                        resp = Some(
-                                            ui.add(
-                                                egui::Button::selectable(
-                                                    selected,
-                                                    egui::Atom::custom(
-                                                        egui::IdSalt::new("row-atom"),
-                                                        egui::vec2(w - 12.0, btn_h),
-                                                    ),
-                                                )
-                                                .min_size(egui::vec2(w, btn_h)),
-                                            ),
-                                        );
-                                    });
-                                },
-                            );
-                        }
-                        let resp = resp.expect("scope always adds the button");
+                        // W53-9: кнопка-«таблетка» — ВСЯ высота
+                        // ячейки (как у групп): ровно полоса строки
+                        // W53-3/9: КНОПКА = СТРОКА-ЯЧЕЙКА, КАК У
+                        // ГРУПП (fixed_width_selectable: обычная
+                        // Кнопка В ПОТОКЕ, min_size по ширине, высота
+                        // ЕСТЕСТВЕННАЯ): Layout колонки центрирует
+                        // её по вертикали ячейки — расстояние от
+                        // верха и низа полосы ОДИНАКОВОЕ; «таблетка»
+                        // выделения/наведения = высота кнопки (как
+                        // в списке групп). Текст рисуем painter-галлеем
+                        // от ЛЕВОГО края кнопки по центру вертикали
+                        let w = inner.width().max(40.0);
+                        // высота кнопки = высота галлея + паддинги
+                        // кнопки (как у строк групп: текст задаёт
+                        // высоту «таблетки»)
+                        let bh = galley.size().y + 8.0;
+                        let resp = ui
+                            .push_id(id, |ui| {
+                                ui.add(
+                                    egui::Button::selectable(
+                                        selected,
+                                        egui::Atom::custom(
+                                            egui::IdSalt::new("row-atom"),
+                                            egui::vec2(w - 8.0, bh),
+                                        ),
+                                    )
+                                    .min_size(egui::vec2(w, bh)),
+                                )
+                            })
+                            .inner;
                         // ТЕКСТ: painter-галлей ПОВЕРХ «таблетки»,
                         // от ЛЕВОГО края (6px от края ячейки),
                         // вертикально ЦЕНТР кнопки
@@ -2900,7 +2940,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                     // ЗЕЛЁНАЯ breeze-галочка для ТЕКУЩЕЙ записи —
                     // рендер ДО цикла (borrow: icon_cache в цикле по
                     // doc итерациям недоступен)
-                    let green_details = self.green_checkmark(ui.ctx(), 14.0);
+                    // W53-4: галочка строки-связи — НОВАЯ (штрих
+                    // draw_check, как в окне «Добавить связь»);
+                    // прежняя текстура checkmark после апскейла
+                    // выглядела «сдвоенной и тусклой»
                     for (n, lid) in ids.iter().enumerate() {
                         let lid = *lid;
                         let title = self.link_member_title(lid, self.doc.active);
@@ -2936,6 +2979,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         let galley = ui
                             .painter()
                             .layout(text.clone(), font, pal().text, text_w);
+                        // W53-9: высота «таблетки» = галлей + паддинги
+                        // кнопки (8) — РОВНО как в списке групп и в
+                        // строках списка записей (одинаковый вид
+                        // выделения/наведения во всех трёх списках)
                         let btn_h = galley.size().y + 8.0;
                         let mut resp = None;
                         {
@@ -2972,23 +3019,19 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // галочка текущей записи — ПОСЛЕ текста
                         // строки (как в списке связей окна)
                         if lid == id {
-                            if let Some((tex, sz)) = green_details.clone() {
-                                let tw = galley.size().x;
-                                let p = ui.painter();
-                                let pos = egui::pos2(
-                                    resp.rect.left() + 6.0 + tw + 8.0,
-                                    resp.rect.center().y - sz.y / 2.0,
-                                );
-                                p.image(
-                                    tex.id(),
-                                    egui::Rect::from_min_size(pos, sz),
-                                    egui::Rect::from_min_size(
-                                        egui::pos2(0.0, 0.0),
-                                        egui::vec2(1.0, 1.0),
-                                    ),
-                                    egui::Color32::WHITE,
-                                );
-                            }
+                            // W53-4: draw_check — та же НОВАЯ галочка,
+                            // что у строк окна «Добавить связь» (окно
+                            // изменения записи): яркий штрих ✓ #48e5a0
+                            let tw = galley.size().x;
+                            let h = 14.0;
+                            let cx = (resp.rect.left() + 6.0 + tw + 8.0)
+                                .min(resp.rect.right() - h - 2.0);
+                            Self::draw_check(
+                                ui,
+                                cx,
+                                resp.rect.center().y,
+                                h,
+                            );
                         }
                         // ЦВЕТНЫЕ ЭМОДЗИ в заголовке строки-связи
                         // (Lanczos) — поверх глифов кнопки
@@ -4843,8 +4886,6 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         // ЗЕЛЁНАЯ breeze-галочка для ряда РЕДАКТИРУЕМОЙ записи в
         // списке связей — рендер до окна (self занят .show)
         let green_check = self.green_checkmark(ctx, 16.0);
-        // W52-5: пределы ресайза — от фактической высоты ЭКРАНА
-        let screen_h = ctx.input(|i| i.content_rect().height());
         let window = egui::Window::new(if id == 0 {
                     t("Новая запись")
                 } else {
@@ -4868,14 +4909,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // resize() оставляли окно «неживым» по высоте —
             // egui-Resize state не включался); размер задан парой
             .default_size(egui::vec2(460.0, 640.0))
-            // W52-5: ПОЛНОЦЕННЫЙ вертикальный ресайз: высота окна
-            // от 240 (компактное окно — форма скроллится) до
-            // 0.9 экрана (окно не упирается в самый низ экрана);
-            // ранее min 480 + контент-кап держали высоту «неживой»
+            // W53-7: вертикальный ресайз — БЕЗ верхнего капа:
+            // высота меняется СВОБОДНО и вниз (минимум 240 — форма
+            // скроллится внутри), и вверх без ограничений; прежний
+            // потолок 0.9·экрана не давал растянуть окно «незави-
+            // симо», как хочет пользователь. Контент — ScrollArea,
+            // окно никогда не распирает формой
             .resize(|r| {
-                r.min_size(egui::vec2(420.0, 240.0))
-                    .max_size(egui::vec2(f32::INFINITY, screen_h * 0.9))
-                    .resizable(true)
+                r.min_size(egui::vec2(420.0, 240.0)).resizable(true)
             })
             .show(ctx, |ui| {
                 // the "Общее" tab (screenshot 3): an egui::TextEdit-like
@@ -5716,6 +5757,12 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     .resizable(true)
                     .default_size(230.0)
                     .min_size(180.0)
+                    // W53-6: верхний предел панели — иначе при сильном
+                    // сдвиге вправо правая колонка не помещается в
+                    // окно, desired-ширина контента растёт и окно
+                    // растягивается в обе стороны; с потолком панель
+                    // просто упирается, а окно стоит на месте
+                    .max_size(430.0)
                     .show(ui, |ui| {
                         ui.set_min_width(180.0);
                         ui.label(egui::RichText::new(t("Текущие поля")).strong());
@@ -6696,4 +6743,68 @@ mod tests {
         assert_eq!(parse_rating(""), None);
         assert_eq!(parse_rating("abc"), None);
     }
+
+
+#[cfg(test)]
+mod w53_tests {
+    use super::*;
+
+    /// W53-1: «Не сохранять» окна «Несохранённые изменения» —
+    /// правки редактора записи НЕ записываются в саму запись
+    /// (запись остаётся со старым значением; это делает только
+    /// «Сохранить»)
+    #[test]
+    fn discard_keeps_entry_untouched() {
+        let mut app = TellicoApp::new_for_test();
+        app.add_entry(&[("title".into(), "Было".into())]);
+        let id = app.doc.cur().entries[0].borrow().id;
+        app.begin_edit(id);
+        // пользователь правит буфер редактора (не сохраняя)
+        app.edit_buf = vec![("title".into(), "Стало".into())];
+        // «Не сохранять»: закрыть диалог без записи правок
+        app.request_close_dialog(&Dialog::EditEntry(id));
+        // (грязный буфер => warn_close; сцена «Не сохранять»)
+        app.warn_close = None;
+        app.close_dialog_now(&Dialog::EditEntry(id));
+        app.restore_fields_on_discard(&Dialog::EditEntry(id));
+        let title = app.doc.cur().entries[0].borrow().field("title");
+        assert_eq!(title, "Было", "правка просочилась в запись!");
+    }
+
+    /// W53-5: «Отмена» настроек восстанавливает снапшот (тему/
+    /// язык/размеры) — в config пишется ТОЛЬКО «Сохранить»
+    #[test]
+    fn settings_cancel_restores_snapshot() {
+        let app = TellicoApp::new_for_test();
+        // снапшот пуст до открытия окна и берётся при открытии
+        assert!(app.settings_backup.is_none());
+        let snap = crate::app::settings_snapshot();
+        // тема в снапшоте совпадает с текущим значением config
+        assert_eq!(snap.theme, crate::config::get("theme"));
+        // после «Отмена» снапшот восстанавливает прежние значения
+        // (проверяем через restore: ключи возвращаются)
+        // (runtime-эффекты темы/языка в тесте не проверяются —
+        // egui::Context вне eframe создать нельзя)
+        assert_eq!(snap.lang, crate::config::get("lang"));
+    }
+
+    /// W53-2: «Отмена» окна «Поля коллекции» после «Удалить поле»:
+    /// поле возвращается, doc.dirty возвращается к исходному
+    /// (false) — «Отмена» не оставляет файл «грязным»
+    #[test]
+    fn cancel_fields_restores_field_and_dirty() {
+        let mut app = TellicoApp::new_for_test();
+        // открываем окно Поля коллекции (снимок + backup)
+        app.open_fields_dialog();
+        let n_before = app.doc.cur().fields.len();
+        // «Удалить» — живая правка: поле удаляется из doc, dirty=true
+        app.doc.cur_mut().fields.remove(1);
+        app.doc.dirty = true;
+        // «Отмена»: откат
+        app.restore_fields_on_discard(&Dialog::Fields);
+        assert_eq!(app.doc.cur().fields.len(), n_before, "поле не вернулось");
+        assert!(!app.doc.dirty, "doc.dirty остался взведённым после отмены");
+    }
+}
+
 }

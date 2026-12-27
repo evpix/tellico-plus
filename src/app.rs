@@ -74,6 +74,47 @@ struct DocSnapshot {
     active: usize,
 }
 
+/// W53-5: снимок всех пользовательских настроек окна «Настройки».
+/// «Отмена»/закрытие окна восстанавливает снапшот (config+runtime),
+/// «Сохранить» фиксирует текущие значения (пишет их окончательно).
+#[derive(Clone)]
+pub struct SettingsSnapshot {
+    pub lang: String,
+    pub theme: String,
+    pub text_button: f32,
+    pub text_panel: f32,
+    pub text_field: f32,
+    pub html_grouped: String,
+    pub text_grouped: String,
+}
+
+pub fn settings_snapshot() -> SettingsSnapshot {
+    SettingsSnapshot {
+        lang: crate::config::get("lang"),
+        theme: crate::config::get("theme"),
+        text_button: crate::textsize::button(),
+        text_panel: crate::textsize::panel(),
+        text_field: crate::textsize::field(),
+        html_grouped: crate::config::get("html_grouped"),
+        text_grouped: crate::config::get("text_grouped"),
+    }
+}
+
+impl SettingsSnapshot {
+    /// вернуть все значения: config-ключи + живые runtime-значения
+    /// (язык/тема/размеры применяются немедленно, как живые правки)
+    pub fn restore(&self, ctx: &egui::Context) {
+        crate::config::set("lang", &self.lang);
+        crate::i18n::set_lang(&self.lang);
+        crate::config::set("theme", &self.theme);
+        crate::breeze::set_light_mode(self.theme == "light");
+        crate::textsize::set_all(self.text_button, self.text_panel, self.text_field);
+        crate::config::set("html_grouped", &self.html_grouped);
+        crate::config::set("text_grouped", &self.text_grouped);
+        crate::breeze::apply(ctx);
+    }
+}
+
 pub struct TellicoApp {
     pub doc: Document,
     pub dialog: Dialog,
@@ -95,6 +136,15 @@ pub struct TellicoApp {
     /// previous fields back (the dialog edits the live list, and
     /// «По умолчанию» overwrites it)
     pub fields_backup: Vec<std::rc::Rc<std::cell::RefCell<crate::data::field::Field>>>,
+    /// W53-2: был ли файл ГРЯЗНЫМ до открытия окна «Поля
+    /// коллекции» — после «Отмена»/«Не сохранять» (откат живых
+    /// правок окна: создать/удалить/переместить поле) doc.dirty
+    /// возвращается к этому значению, а не остаётся взведённым
+    pub fields_dirty_before: bool,
+    /// W53-5: снапшот НАСТРОЕК при открытии окна «Настройки»:
+    /// «Отмена»/закрытие [x] восстанавливают их (в config и
+    /// runtime), «Сохранить» — фиксирует текущие
+    pub settings_backup: Option<SettingsSnapshot>,
     /// snapshot of the edited entry's buffers taken when the editor
     /// opened (for the unsaved-changes check)
     pub edit_snapshot: Vec<(String, String)>,
@@ -316,6 +366,8 @@ impl TellicoApp {
             warn_close: None,
             fields_snapshot: Vec::new(),
             fields_backup: Vec::new(),
+            fields_dirty_before: false,
+            settings_backup: None,
             edit_snapshot: Vec::new(),
             warn_new_after: false,
             warn_open_after: None,
@@ -420,6 +472,8 @@ impl TellicoApp {
             warn_close: None,
             fields_snapshot: Vec::new(),
             fields_backup: Vec::new(),
+            fields_dirty_before: false,
+            settings_backup: None,
             edit_snapshot: Vec::new(),
             warn_new_after: false,
             warn_open_after: None,
@@ -566,6 +620,10 @@ impl TellicoApp {
 
     /// Open the Поля коллекции dialog prefilled (screenshot/test helper).
     pub fn open_fields_dialog(&mut self) {
+        // W53-2: исходная чистота файла — «Отмена»/«Не сохранять»
+        // вернут doc.dirty к ней (живые правки окна взводят его
+        // заранее, и без этого флага откат не снимал метку)
+        self.fields_dirty_before = self.doc.dirty;
         self.take_fields_snapshot();
         // a RESTORABLE copy of the whole field list: «Отмена» /
         // closing without saving must put every previous field back

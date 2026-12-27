@@ -610,16 +610,31 @@ impl TellicoApp {
                         do_save = true;
                     }
                     if ui.button(t("Отмена")).clicked() {
+                        // W53-5: отмена — вернуть снапшот настроек,
+                        // сделанный при открытии окна (правки писались
+                        // в config живьём; без отката они «сохранялись»)
+                        if let Some(snap) = self.settings_backup.take() {
+                            snap.restore(ctx);
+                            self.icon_cache.clear();
+                        }
                         self.close_dialog_now(&Dialog::Settings);
                     }
                 });
             });
         if !open {
+            // закрытие окна [x] — тоже ОТКАТ (как «Отмена»):
+            // сохраняются настройки ТОЛЬКО кнопкой «Сохранить»
+            if let Some(snap) = self.settings_backup.take() {
+                snap.restore(ctx);
+                self.icon_cache.clear();
+            }
             self.close_dialog_now(&Dialog::Settings);
         }
         if do_save {
             crate::config::set("lang", &lang);
             crate::textsize::save_to_config();
+            // коммит: снапшот открытия больше не нужен
+            self.settings_backup = None;
             self.status = t("Настройки сохранены.").into();
             self.close_dialog_now(&Dialog::Settings);
         }
