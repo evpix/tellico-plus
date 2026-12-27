@@ -142,6 +142,10 @@ pub struct TellicoApp {
     /// ОК/Применить; Отмена/закрытие сбрасывают буфер, doc не
     /// трогается вовсе (раньше правки писались живьём)
     pub fields_buf: Vec<std::rc::Rc<std::cell::RefCell<crate::data::field::Field>>>,
+    /// W55-4: ВЫСОТА ОКНА «Изменение записи» С ПРОШЛОГО КАДРА —
+    /// стабильный источник высоты скролла формы (avail ползёт
+    /// и замыкает цикл авто-роста окна; rect — не ползёт)
+    pub edit_wnd_h: Option<f32>,
     /// W53-2: был ли файл ГРЯЗНЫМ до открытия окна «Поля
     /// коллекции» — после «Отмена»/«Не сохранять» (откат живых
     /// правок окна: создать/удалить/переместить поле) doc.dirty
@@ -373,6 +377,7 @@ impl TellicoApp {
             fields_snapshot: Vec::new(),
             fields_backup: Vec::new(),
             fields_buf: Vec::new(),
+            edit_wnd_h: None,
             fields_dirty_before: false,
             settings_backup: None,
             edit_snapshot: Vec::new(),
@@ -480,6 +485,7 @@ impl TellicoApp {
             fields_snapshot: Vec::new(),
             fields_backup: Vec::new(),
             fields_buf: Vec::new(),
+            edit_wnd_h: None,
             fields_dirty_before: false,
             settings_backup: None,
             edit_snapshot: Vec::new(),

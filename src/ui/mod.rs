@@ -465,7 +465,15 @@ impl TellicoApp {
         // switching away from a dirty editor asks about unsaved changes
         let cur = self.dialog_z.last().cloned();
         if let Some(ref cur) = cur {
-            if *cur != d && self.dialog_is_dirty(cur) {
+            // W55-3: «Создать» (Fields -> AddField) — НЕ «уход с
+            // окна»: AddField — подокно «Поля коллекции», правки
+            // буфера остаются при нём; вопрос «Несохранённые
+            // изменения» — только при ЗАКРЫТИИ окна полей
+            let is_subdialog = matches!(
+                (cur, &d),
+                (Dialog::Fields, Dialog::AddField)
+            );
+            if *cur != d && !is_subdialog && self.dialog_is_dirty(cur) {
                 self.warn_close = Some(cur.clone());
                 self.warn_open_after = Some(d);
                 return;
@@ -652,19 +660,26 @@ impl TellicoApp {
     }
 
     /// Сигнатура РАБОЧЕГО БУФЕРА полей (для dirty-сравнения с doc)
+    /// W55-2: состав должен ТОЧНО совпадать с fields_signature
+    /// (8 компонентов, тот же порядок) — прежде буферная сигнатура
+    /// теряла format и default_value: сравнение было ALWAYS-«разные»,
+    /// «Применить» была вечно активна, а закрытие окна спрашивало
+    /// «сохранить изменения», хотя изменений не делали
     fn buf_signature(&self) -> Vec<String> {
         self.fields_buf
             .iter()
             .map(|f| {
                 let fb = f.borrow();
                 format!(
-                    "{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}|{}|{}",
                     fb.name,
                     fb.title,
                     fb.category,
                     fb.field_type.to_int(),
                     fb.flags,
-                    fb.allowed.join(";")
+                    fb.allowed.join(";"),
+                    fb.format.to_int(),
+                    fb.default_value,
                 )
             })
             .collect()
@@ -2151,13 +2166,14 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             .iter()
             .map(|e| {
                 let t = e.borrow().field(&first_col_name);
-                // W54-8: тот же резерв под иконку связей, что у
-                // текста строки (иначе высота строки считалась по
-                // более широкому галлею и «била» с фактическим
-                // текстом)
+                // W55-7/8: тот же резерв ПРАВОЙ колонки иконки
+                // связей (22px), что у текст-кнопки строки — высота
+                // полосы растёт ВМЕСТЕ с переносом текста той же
+                // ширины: «таблетка», полоса и текст СИНХРОННЫ
+                // (текст не прячется за край)
                 let cell_w = (title_w - 12.0).max(30.0);
                 let cell_w = if has_link_field {
-                    (cell_w - 30.0).max(30.0)
+                    (cell_w - 22.0).max(30.0)
                 } else {
                     cell_w
                 };
@@ -2355,59 +2371,71 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // галлея) — «таблетка» РАСТЯНУТА и в ширину,
                         // и в высоту (под перенос: высота = высота
                         // нашего галлея + паддинги)
-                        // W54-8: если у записи ЕСТЬ связи — текст и
-                        // иконка связей ДВА ОТДЕЛЬНЫХ элемента с малым
-                        // отступом: у галлея текста ЗАРАНЕЕ резерв
-                        // (плита иконки 18px + отступы 6+6): текст
-                        // переносится РАНЬШЕ, иконка после последней
-                        // строки всегда со своим местом — не наезжает
-                        let text_w = (inner.width() - 12.0).max(10.0);
-                        let text_w = if has_link_field {
-                            (text_w - 30.0).max(30.0)
-                        } else {
-                            text_w
+                        // W55-7: строка записи = ДВЕ ВНУТРЕННИЕ
+                        // КОЛОНКИ: слева КНОПКА-текст (flex), справа
+                        // ячейка ИКОНКИ СВЯЗЕЙ (фикс. 22px) — как
+                        // просил пользователь («текст в левой
+                        // колонке, иконка в правой колонке внутри
+                        // элемента записи»). Левая кнопка сжимается
+                        // при сужении списка, иконка всегда СВОЁ
+                        // место — НЕ наезжает на текст ни при какой
+                        // ширине колонки.
+                        let has_links_row = has_link_field && {
+                            let lname = self
+                                .doc
+                                .cur()
+                                .fields
+                                .iter()
+                                .find(|f| {
+                                    f.borrow().field_type == FieldType::Link
+                                })
+                                .map(|f| f.borrow().name.clone())
+                                .unwrap_or_default();
+                            !e.borrow().link_ids(&lname).is_empty()
+                                || !crate::data::links::member_ids(
+                                    &self.doc,
+                                    e.borrow().id,
+                                    &lname,
+                                )
+                                .is_empty()
                         };
+                        let icon_w = if has_links_row { 22.0 } else { 0.0 };
+                        let text_w = (inner.width() - 12.0 - icon_w).max(10.0);
                         let galley = self.entry_title_galley(
                             ui,
                             title.clone(),
                             text_w,
                         );
-                        // W53-9: кнопка-«таблетка» — ВСЯ высота
-                        // ячейки (как у групп): ровно полоса строки
-                        // W53-3/9: КНОПКА = СТРОКА-ЯЧЕЙКА, КАК У
-                        // ГРУПП (fixed_width_selectable: обычная
-                        // Кнопка В ПОТОКЕ, min_size по ширине, высота
-                        // ЕСТЕСТВЕННАЯ): Layout колонки центрирует
-                        // её по вертикали ячейки — расстояние от
-                        // верха и низа полосы ОДИНАКОВОЕ; «таблетка»
-                        // выделения/наведения = высота кнопки (как
-                        // в списке групп). Текст рисуем painter-галлеем
-                        // от ЛЕВОГО края кнопки по центру вертикали
                         let w = inner.width().max(40.0);
-                        // W54-2: высота кнопки = галлей + 6: строка
-                        // полосы = галлей + 12, у кнопки остаются
-                        // ПОЛЯ ~3px сверху и снизу — нижний край
-                        // «таблетки» ВИДЕН и НЕ заезжает под череду-
-                        // ющийся фон следующей строки (галлей+8
-                        // прижимал край вплотную к полосе)
+                        // W54-2/W55-8: высота кнопки = галлей + 6 (поля
+                        // ~3px сверху/снизу: нижний край «таблетки» ВИ-
+                        // ДЕН); ВЫСОТА СТРОКИ (galley_heights) считается
+                        // по ТОЙ ЖЕ ширине с тем же резервом иконки —
+                        // полоса и «таблетка» РАСТУТ ОДНОВРЕМЕННО с
+                        // переносом: текст не прячется за край
                         let bh = galley.size().y + 6.0;
                         let resp = ui
                             .push_id(id, |ui| {
-                                ui.add(
-                                    egui::Button::selectable(
-                                        selected,
-                                        egui::Atom::custom(
-                                            egui::IdSalt::new("row-atom"),
-                                            egui::vec2(w - 8.0, bh),
-                                        ),
+                                ui.horizontal(|ui| {
+                                    ui.set_min_height(bh);
+                                    // левая колонка — кнопка-«таблетка»
+                                    let btn_w = (w - 8.0 - icon_w).max(30.0);
+                                    ui.add(
+                                        egui::Button::selectable(
+                                            selected,
+                                            egui::Atom::custom(
+                                                egui::IdSalt::new("row-atom"),
+                                                egui::vec2(btn_w, bh),
+                                            ),
+                                        )
+                                        .min_size(egui::vec2(btn_w, bh)),
                                     )
-                                    .min_size(egui::vec2(w, bh)),
-                                )
+                                })
                             })
-                            .inner;
+                            .inner
+                            .response;
                         // ТЕКСТ: painter-галлей ПОВЕРХ «таблетки»,
-                        // от ЛЕВОГО края (6px от края ячейки),
-                        // вертикально ЦЕНТР кнопки
+                        // от ЛЕВОГО края кнопки
                         {
                             let p = ui.painter();
                             let pos = egui::pos2(
@@ -2516,27 +2544,18 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     .texture_sized(ui.ctx(), "tb-links", h)
                                 {
                                     // ЗАКРУГЛЁННЫЙ КВАДРАТ-ПОДЛОЖКА под
-                                    // иконку (W49-2): визуально иконка
-                                    // СТУОИТ ОТДЕЛЬНО после названия —
-                                    // плита чуть больше иконки (по 2px
-                                    // со всех сторон), цвет bg_field
-                                    // (тёмная «вставка» на любой строке:
-                                    // выделенной, hover, обычной), radius 4
-                                    // как у «таблетки»; СНАЧАЛА плита,
-                                    // потом иконка — обе ВНУТРИ «таблетки»
+                                    // иконку (W49-2): плита чуть больше
+                                    // иконки (по 2px со всех сторон), цвет
+                                    // bg_field, radius 4 как у «таблетки»
                                     let box_s = (h + 4.0).max(16.0);
-                                    // W54-8: x плиты — строго ПОСЛЕ
-                                    // последней строки текста + отступ 6px
-                                    // (два отдельных элемента, между ними
-                                    // небольшой отступ); правым краем НЕ
-                                    // прижимаем (прежде clamp ставил
-                                    // иконку впритычку на текст при узкой
-                                    // первой колонке — «наезжала»).
-                                    // Текст заранее у́же на box+отступы,
-                                    // поэтому место всегда есть; если всё
-                                    // же край — не дальше него
-                                    let x = (rect.left() + pad_x + tw_last + 6.0)
-                                        .min(rect.right() - box_s - 2.0);
+                                    // W55-7: иконка живёт в ПРАВОЙ КОЛОНКЕ
+                                    // ячейки (своя зона 22px ПОСЛЕ
+                                    // текст-колонки): x НЕ зависит от
+                                    // длины текста — строго правая зона
+                                    // с малым отступом от таблетки;
+                                    // при любой ширине колонки иконка
+                                    // занимает СВОЁ место (не наезжает)
+                                    let x = rect.right() - box_s - 4.0;
                                     let cy = rect.center().y;
                                     let box_rect = egui::Rect::from_min_size(
                                         egui::pos2(x, cy - box_s / 2.0),
@@ -2554,13 +2573,14 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     // иконка НИКОГДА не висит над окнами;
                                     // ячейки таблицы не заливают фон (кроме
                                     // hover/выделения), иконка видна
+                                    // W55-7: painter СЛОЯ таблицы
+                                    // (layer_id текущего ui — рисует
+                                    // ПОВЕРХ уже отрисованной кнопки
+                                    // «таблетки»; отдельный слой
+                                    // (Background/Middle) рисовался
+                                    // ДО кнопки и пропадал под ней)
                                     let p = ui.ctx().layer_painter(
-                                        egui::LayerId::new(
-                                            egui::Order::Background,
-                                            #[allow(deprecated)]
-                                            egui::Id::new("links-icon")
-                                                .with(id),
-                                        ),
+                                        ui.layer_id(),
                                     );
                                     p.rect_filled(
                                         box_rect,
@@ -4896,7 +4916,12 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                         .push((text.clone(), *bold, *size));
                 }
                 let n_pages = pages.len();
-                let preview_h = (ui.available_height() - 64.0).max(160.0);
+                // W55-4: ЖЁСТКИЙ потолок предпросмотра обложки:
+                // внутри авто-высокой ScrollArea available_height
+                // бесконечна, и вложенный скролл РАСПИРАЛ окно
+                // редактора (рост 679→739); фикс — потолок 460
+                let preview_h = (ui.available_height() - 64.0)
+                    .clamp(160.0, 460.0);
                 egui::ScrollArea::vertical()
                     .max_height(preview_h)
                     .show(ui, |ui| {
@@ -5019,13 +5044,28 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // прежний cap (экран−220) держал контент строго
                 // одной высоты — окно нельзя было ни увеличить,
                 // ни уменьшить дальше капа («неживое» по высоте)
-                egui::ScrollArea::vertical()
-                    // W54-3: auto_shrink [true; 2]: окно НЕ растёт от
-                    // контента — Resize state держит размер (прежде
-                    // [false; 2] давал «+20px каждый кадр» — скроллбар
-                    // и форма распирали окно, высоту нельзя было
-                    // уменьшить). Вертикальная прокрутка формы сохранена
+                // W55-4: ЖЁСТКАЯ ВЫСОТА скролла = ВСЯ оставшаяся
+                // высота окна РЕЗИСТОМ (у ScrollArea её нет): available:
+                // ScrollArea авто-размером СВОБОДЕН: внутри Resize
+                // state окно с auto_shrink [true;2] всё равно ПОЛЗЛО
+                // (+39/+21: скроллбар + separator + кнопки считались в
+                // desired повторно): теперь desired окна = СТАРТОВЫЙ
+                // размер + РУЧНОЙ РЕСАЙЗ ТОЛЬКО
+                // W55-4 (финал): высота скролла = высота ОКНА С
+                // ПРОШЛОГО КАДРА минус ХОРОШО ИЗВЕСТНЫЕ верх (заго-
+                // ловок окна + «Общее» + разделитель + паддинги, 112)
+                // и низ (сепаратор + кнопки, 27): СТАБИЛЬНЫЙ источник —
+                // rect окна НЕ ползёт сам по себе, поэтому ЦИКЛ
+                // авто-роста (640→667→670→727: avail полз и тянул
+                // min_rect) РАЗОРВАН: окно НЕ растёт, а при растя-
+                // гивании вручную форма ЗАПОЛНЯЕТ окно
+                let scroll_h = self
+                    .edit_wnd_h
+                    .map(|h| (h - 139.0).clamp(160.0, 2000.0))
+                    .unwrap_or(460.0);
+                let scroll_out = egui::ScrollArea::vertical()
                     .auto_shrink([true; 2])
+                    .max_height(scroll_h)
                     .show(ui, |ui| {
                     let field_names: Vec<String> = self.doc.cur().field_names();
                     for fname in field_names {
@@ -5677,6 +5717,11 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         }
         // clicking the window body raises it to the top
         if let Some(ir) = &window {
+            // W55-4: запоминаем ВЫСОТУ ОКНА — на СЛЕДУЮЩИЙ кадр она
+            // задаёт высоту скролла формы (стабильный источник: rect
+            // не ползёт, в отличие от avail, который замыкал цикл
+            // авто-роста окна)
+            self.edit_wnd_h = Some(ir.response.rect.height());
             if ir.response.clicked() {
                 self.raise_dialog(&Dialog::EditEntry(id));
             }
@@ -5811,11 +5856,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.button(t("Справка")).clicked() {
-                                        self.status =
-                                            t("Поля коллекции: настройка структуры полей.")
-                                                .into();
-                                    }
+                                    // W55-1: кнопка «Справка» УДАЛЕНА из
+                                    // окна «Поля коллекции» по запросу
                                     // Apply is enabled only when the structure
                                     // actually differs from the saved one
                                     if ui
@@ -6936,6 +6978,35 @@ mod w53_tests {
         app.doc.cur_mut().fields = app.fields_buf.clone();
         app.doc.cur_mut().pin_system_fields_to_end();
         assert_eq!(app.doc.cur().fields.len(), n0 - 1, "буфер не применился");
+    }
+
+    /// W55-2: после ПРОСТОГО открытия окна «Поля коллекции» (без
+    /// правок) dirty=false: «Применить» не активна, закрытие НЕ
+    /// спрашивает про несохранённые изменения (прежде буферная
+    /// сигнатура теряла format/default_value и была всегда «грязной»)
+    #[test]
+    fn fields_dialog_clean_after_open() {
+        let mut app = TellicoApp::new_for_test();
+        app.open_fields_dialog();
+        // окно открыто, правок нет
+        assert!(!app.fields_editor_dirty(),
+                "после открытия dirty должно быть false");
+        // правка буфера делает dirty
+        app.fields_buf[0].borrow_mut().title = "Другое".into();
+        assert!(app.fields_editor_dirty(), "правка буфера должна дать dirty");
+    }
+
+    /// W55-3: «Создать» в окне «Поля коллекции» не должно давать
+    /// «Несохранённые изменения» (переход к окну «Добавить поле»
+    /// без вопроса — предупреждение только при ЗАКРЫТИИ окна полей)
+    #[test]
+    fn create_button_no_warn_prompt() {
+        let mut app = TellicoApp::new_for_test();
+        app.open_fields_dialog();
+        // «Создать» = просто открыть окно Добавить поле
+        app.open_dialog(Dialog::AddField);
+        // никакого warn_close не должно взводиться
+        assert!(app.warn_close.is_none(), "«Создать» не должен спрашивать про несохранённые изменения");
     }
 
     /// W53-2: «Отмена» окна «Поля коллекции» после «Удалить поле»:
