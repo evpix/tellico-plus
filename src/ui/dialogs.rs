@@ -17,8 +17,8 @@ impl TellicoApp {
         let mut open = true;
         let mut do_apply = false;
         egui::Window::new("Edit Filter")
-            .default_pos(self.dialog_pos())
-                .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(260.0, 150.0))
+                .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
@@ -98,8 +98,8 @@ impl TellicoApp {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("chart-report"))
-            .default_pos(self.dialog_pos())
-                .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(260.0, 150.0))
+                .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .default_width(520.0)
             .show(ctx, |ui| {
@@ -314,8 +314,8 @@ impl TellicoApp {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("export-dialog"))
-            .default_pos(self.dialog_pos())
-                .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 100.0))
+                .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .show(ctx, |ui| {
                 let mut formats = vec!["CSV", "HTML", "Text", "XML"];
@@ -373,8 +373,8 @@ impl TellicoApp {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("import-dialog"))
-            .default_pos(self.dialog_pos())
-                .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 100.0))
+                .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .show(ctx, |ui| {
                 // only Tellico and CSV stay in the import formats (the
@@ -421,8 +421,8 @@ impl TellicoApp {
         let open = true;
         let mut do_merge = false;
         egui::Window::new("Merge Entries")
-            .default_pos(self.dialog_pos())
-                .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 80.0))
+                .pivot(egui::Align2::LEFT_TOP)
             .show(ctx, |ui| {
                 ui.label(tf("Объединить {} выбранных записей в первую?", &[&self.selected.len()]));
                 ui.label(t("Пустые поля заполняются из остальных; многозначные поля объединяются; конфликтующие значения берутся из первой записи."));
@@ -457,8 +457,8 @@ impl TellicoApp {
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("settings-dialog"))
-            .default_pos(self.dialog_pos())
-                .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(230.0, 150.0))
+                .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .default_width(460.0)
             .show(ctx, |ui| {

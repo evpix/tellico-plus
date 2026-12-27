@@ -136,6 +136,12 @@ pub struct TellicoApp {
     /// previous fields back (the dialog edits the live list, and
     /// «По умолчанию» overwrites it)
     pub fields_backup: Vec<std::rc::Rc<std::cell::RefCell<crate::data::field::Field>>>,
+    /// W54-9/10: РАБОЧИЙ БУФЕР полей окна «Поля коллекции»:
+    /// правки (создать/удалить/сдвиг/свойства) живут в нём, а НЕ
+    /// в doc.cur().fields — применяются только кнопками
+    /// ОК/Применить; Отмена/закрытие сбрасывают буфер, doc не
+    /// трогается вовсе (раньше правки писались живьём)
+    pub fields_buf: Vec<std::rc::Rc<std::cell::RefCell<crate::data::field::Field>>>,
     /// W53-2: был ли файл ГРЯЗНЫМ до открытия окна «Поля
     /// коллекции» — после «Отмена»/«Не сохранять» (откат живых
     /// правок окна: создать/удалить/переместить поле) doc.dirty
@@ -366,6 +372,7 @@ impl TellicoApp {
             warn_close: None,
             fields_snapshot: Vec::new(),
             fields_backup: Vec::new(),
+            fields_buf: Vec::new(),
             fields_dirty_before: false,
             settings_backup: None,
             edit_snapshot: Vec::new(),
@@ -472,6 +479,7 @@ impl TellicoApp {
             warn_close: None,
             fields_snapshot: Vec::new(),
             fields_backup: Vec::new(),
+            fields_buf: Vec::new(),
             fields_dirty_before: false,
             settings_backup: None,
             edit_snapshot: Vec::new(),
@@ -636,6 +644,9 @@ impl TellicoApp {
             .iter()
             .map(|f| std::rc::Rc::new(std::cell::RefCell::new(f.borrow().clone())))
             .collect();
+        // W54-9/10: рабочий буфер = копия полей; все правки окна
+        // идут в НЕГО (doc не трогается до ОК/Применить)
+        self.fields_buf = self.fields_backup.clone();
         self.field_editor = self
             .doc
             .cur()

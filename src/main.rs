@@ -79,7 +79,16 @@ fn main() -> eframe::Result<()> {
             }
             vb
         }
-            .with_min_inner_size([700.0, 450.0])
+            // W54-тесты: если задан TELLICO_WIN_W/H (скриншот-
+            // проверки узких окон), минимум окна НЕ мешает тесту
+            .with_min_inner_size([
+                std::env::var("TELLICO_WIN_W")
+                    .ok()
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .map(|w| w.min(700.0))
+                    .unwrap_or(700.0),
+                450.0,
+            ])
             .with_icon(load_icon()),
         // glow = OpenGL backend; no wgpu/Vulkan anywhere
         renderer: eframe::Renderer::Glow,

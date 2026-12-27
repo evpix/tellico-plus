@@ -289,6 +289,16 @@ impl TellicoApp {
     /// Position for the next dialog window: the CENTER of the screen
     /// (both width and height) — every window that opens lands in the
     /// middle of the main window.
+    /// W54-5: ЛЕВЫЙ-ВЕРХНИЙ угол диалога (центр окна программы
+    /// минус полразмера диалога): с pivot LEFT_TOP окно при
+    /// уменьшении/увеличении НЕ перескакивает (прежний pivot
+    /// CENTER_CENTER пересчитывал позицию при каждом изменении
+    /// размера — окно «съезжало» при сжатии до минимума)
+    pub fn dialog_pos_lt(&mut self, hw: f32, hh: f32) -> egui::Pos2 {
+        let c = self.dialog_pos();
+        egui::Pos2::new((c.x - hw).max(20.0), (c.y - hh).max(20.0))
+    }
+
     pub fn dialog_pos(&mut self) -> egui::Pos2 {
         let screen = self.last_screen_rect;
         // W50-1: eframe-0.38: ctx.screen_rect() — ГЛОБАЛЬНЫЙ
@@ -599,20 +609,19 @@ impl TellicoApp {
     /// «По умолчанию» restore never persists by itself.
     fn restore_fields_on_discard(&mut self, d: &Dialog) {
         if let Dialog::Fields = d {
+            // W54-9: doc при правках НЕ трогался (всё шло в буфер),
+            // поэтому отмена = просто сбросить буфер; doc.dirty
+            // остаётся каким был до окна. backup-присваивание
+            // оставлено как страховка старых состояний
             if !self.fields_backup.is_empty() {
                 self.doc.cur_mut().fields = self.fields_backup.clone();
-                // W53-2: после ОТКАТА структуры помечаем файл чистым
-                // РОВНО НАСТОЛЬКО, насколько его «испачкали» живые
-                // правки окна полей (создать/удалить/стрелки пишут в
-                // doc.cur_mut().fields сразу и взводят doc.dirty):
-                // отменив их, возвращаем файлу исходную чистоту —
-                // иначе «Отмена»/«Не сохранять» УТЕКАЛИ в файл через
-                // вопрос «Сохранить файл?» при закрытии программы
                 self.doc.dirty = self.fields_dirty_before;
             }
-            // одноразовый откат: повторное закрытие не должно
-            // восстанавливать уже восстановленное
+            self.fields_buf.clear();
             self.fields_backup.clear();
+            // окно может остаться открытым («Не сохранять» при
+            // закрытии другого поверх) — refill сделает self-heal
+            // в начале следующего кадра диалога
         }
     }
 
@@ -632,7 +641,33 @@ impl TellicoApp {
         if self.dialog_z.iter().all(|d| *d != Dialog::Fields) {
             return false; // window not open — nothing to warn about
         }
-        self.fields_signature() != self.fields_snapshot
+        // W54-9: dirty = БУФЕР отличается от doc-полей (правки
+        // буфера ещё не применены); после ОК/Применить буфер = doc
+        // и кнопка Применить гаснет. ПУСТОЙ буфер (после отмены)
+        // эквивалентен doc — self-heal наполнит его копией
+        if self.fields_buf.is_empty() {
+            return false;
+        }
+        self.fields_signature() != self.buf_signature()
+    }
+
+    /// Сигнатура РАБОЧЕГО БУФЕРА полей (для dirty-сравнения с doc)
+    fn buf_signature(&self) -> Vec<String> {
+        self.fields_buf
+            .iter()
+            .map(|f| {
+                let fb = f.borrow();
+                format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    fb.name,
+                    fb.title,
+                    fb.category,
+                    fb.field_type.to_int(),
+                    fb.flags,
+                    fb.allowed.join(";")
+                )
+            })
+            .collect()
     }
 
     /// Dirty check by entry id (used from do_new where the id is
@@ -681,8 +716,8 @@ impl TellicoApp {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("unsaved-warning"))
             // W49-6: окно якорится к центру главного окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 130.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
@@ -801,8 +836,8 @@ impl TellicoApp {
             // old growth bug
             .id(egui::Id::unique("link-picker-v3"))
             // W49-6: окно якорится к центру главного окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(190.0, 210.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .default_size(egui::vec2(380.0, 420.0))
             .min_size(egui::vec2(300.0, 220.0))
             .open(&mut self.link_pick_open)
@@ -2038,6 +2073,15 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                     .max(min_col_w);
                 col_w[want - 1] = last;
             }
+            // W54-4: при ОДНОЙ колонке «Название» (= вся ширина
+            // списка) колонка следует за сужением/расширением СПИСКА
+            // (иначе старая ширина держалась, и текст скрывался за
+            // панелью просмотра вместо переноса); сохранённая
+            // пользовательская ширина таблицы тут не нужна — колонка
+            // одна, подгоняем под доступное место
+            if want == 1 {
+                col_w[0] = target.max(min_col_w);
+            }
             title_w = col_w[0];
             extra_w = col_w[1..].to_vec();
         }
@@ -2087,6 +2131,14 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             .first()
             .map(|f| f.borrow().name.clone())
             .unwrap_or_else(|| "title".to_string());
+        // W54-8: есть ли у коллекции ПОЛЯ-связи (для резерва
+        // ширины текста под иконку связей в строках списка)
+        let has_link_field = self
+            .doc
+            .cur()
+            .fields
+            .iter()
+            .any(|f| f.borrow().field_type == FieldType::Link);
         // W51-5: heterogeneous_rows: высота КАЖДОЙ строки — по
         // ВЫСОТЕ перенесённого текста (галлей Wrap той же ширины,
         // что текст кнопки): при сужении списка длинные названия
@@ -2099,7 +2151,16 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             .iter()
             .map(|e| {
                 let t = e.borrow().field(&first_col_name);
+                // W54-8: тот же резерв под иконку связей, что у
+                // текста строки (иначе высота строки считалась по
+                // более широкому галлею и «била» с фактическим
+                // текстом)
                 let cell_w = (title_w - 12.0).max(30.0);
+                let cell_w = if has_link_field {
+                    (cell_w - 30.0).max(30.0)
+                } else {
+                    cell_w
+                };
                 let g = ctx
                     .fonts_mut(|f| f.layout(t, body_font.clone(), pal().text, cell_w));
                 // W52-2: высота строки — галлей + 12: «таблетка»
@@ -2294,7 +2355,18 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // галлея) — «таблетка» РАСТЯНУТА и в ширину,
                         // и в высоту (под перенос: высота = высота
                         // нашего галлея + паддинги)
+                        // W54-8: если у записи ЕСТЬ связи — текст и
+                        // иконка связей ДВА ОТДЕЛЬНЫХ элемента с малым
+                        // отступом: у галлея текста ЗАРАНЕЕ резерв
+                        // (плита иконки 18px + отступы 6+6): текст
+                        // переносится РАНЬШЕ, иконка после последней
+                        // строки всегда со своим местом — не наезжает
                         let text_w = (inner.width() - 12.0).max(10.0);
+                        let text_w = if has_link_field {
+                            (text_w - 30.0).max(30.0)
+                        } else {
+                            text_w
+                        };
                         let galley = self.entry_title_galley(
                             ui,
                             title.clone(),
@@ -2312,10 +2384,13 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // в списке групп). Текст рисуем painter-галлеем
                         // от ЛЕВОГО края кнопки по центру вертикали
                         let w = inner.width().max(40.0);
-                        // высота кнопки = высота галлея + паддинги
-                        // кнопки (как у строк групп: текст задаёт
-                        // высоту «таблетки»)
-                        let bh = galley.size().y + 8.0;
+                        // W54-2: высота кнопки = галлей + 6: строка
+                        // полосы = галлей + 12, у кнопки остаются
+                        // ПОЛЯ ~3px сверху и снизу — нижний край
+                        // «таблетки» ВИДЕН и НЕ заезжает под череду-
+                        // ющийся фон следующей строки (галлей+8
+                        // прижимал край вплотную к полосе)
+                        let bh = galley.size().y + 6.0;
                         let resp = ui
                             .push_id(id, |ui| {
                                 ui.add(
@@ -2450,10 +2525,17 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     // как у «таблетки»; СНАЧАЛА плита,
                                     // потом иконка — обе ВНУТРИ «таблетки»
                                     let box_s = (h + 4.0).max(16.0);
-                                    // x плиты: после текста + 8px; НЕ
-                                    // дальше правого края «таблетки»
-                                    // минус плита минус 2px запас
-                                    let x = (rect.left() + pad_x + tw_last + 8.0)
+                                    // W54-8: x плиты — строго ПОСЛЕ
+                                    // последней строки текста + отступ 6px
+                                    // (два отдельных элемента, между ними
+                                    // небольшой отступ); правым краем НЕ
+                                    // прижимаем (прежде clamp ставил
+                                    // иконку впритычку на текст при узкой
+                                    // первой колонке — «наезжала»).
+                                    // Текст заранее у́же на box+отступы,
+                                    // поэтому место всегда есть; если всё
+                                    // же край — не дальше него
+                                    let x = (rect.left() + pad_x + tw_last + 6.0)
                                         .min(rect.right() - box_s - 2.0);
                                     let cy = rect.center().y;
                                     let box_rect = egui::Rect::from_min_size(
@@ -2979,11 +3061,11 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         let galley = ui
                             .painter()
                             .layout(text.clone(), font, pal().text, text_w);
-                        // W53-9: высота «таблетки» = галлей + паддинги
-                        // кнопки (8) — РОВНО как в списке групп и в
-                        // строках списка записей (одинаковый вид
-                        // выделения/наведения во всех трёх списках)
-                        let btn_h = galley.size().y + 8.0;
+                        // W54-7: высота «таблетки» = галлей + 6 —
+                        // РОВНО как в списке записей (высота кнопки
+                        // одинаковая во всех списках; замер показывал
+                        // 29px у записей против 31px у связей)
+                        let btn_h = galley.size().y + 6.0;
                         let mut resp = None;
                         {
                             ui.allocate_ui_with_layout(
@@ -3570,8 +3652,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 130.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .show(ctx, |ui| {
                 // the NAME the collection is stored by (
@@ -3689,8 +3771,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 130.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .show(ctx, |ui| {
                 // the FIRST field: which collection to rename; with
@@ -3757,8 +3839,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 130.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(t("Выберите коллекцию для удаления:"));
@@ -3863,8 +3945,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(210.0, 210.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .default_size(egui::vec2(420.0, 420.0))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -4093,8 +4175,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // NEW on every switch (the window jumped to a cascade slot)
             .id(egui::Id::unique("link-graph"))
             // W49-6: окно якорится к центру главного окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 130.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .default_size(def)
             .min_size(egui::vec2(360.0, 280.0))
             .resizable(true)
@@ -4464,8 +4546,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(180.0, 180.0))
+            .pivot(egui::Align2::LEFT_TOP)
             // фикс: без явного размера egui сжал окно до одного
             // заголовка (контент не влез); задать рамер, вмещающий
             // логотип + текст + кнопку
@@ -4521,8 +4603,8 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(215.0, 65.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .default_size(egui::vec2(430.0, 130.0))
             .show(ctx, |ui| {
                 ui.set_min_width(420.0);
@@ -4582,8 +4664,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 130.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(tf("Удалить {} выбранных записей?", &[&n]));
@@ -4620,8 +4702,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(200.0, 130.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .show(ctx, |ui| {
                 let e = self
@@ -4662,8 +4744,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(210.0, 150.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .default_width(420.0)
             .show(ctx, |ui| {
@@ -4731,8 +4813,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(260.0, 320.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .default_size(egui::vec2(520.0, 640.0))
             .open(&mut open)
             .show(ctx, |ui| {
@@ -4901,8 +4983,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // центру вертикали И горизонтали каждый кадр, в каких
             // бы координатах ни рисовал рендер (default_pos ведёт
             // себя нестабильно из-за каскада новых окон)
-            .default_pos(self.dialog_pos())
-            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(self.dialog_pos_lt(230.0, 320.0))
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             // W51-2: окно редактора записи ЯВНО resizable по ОБОИМ
             // осям (default_width + default_height без явного
@@ -4938,7 +5020,12 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // одной высоты — окно нельзя было ни увеличить,
                 // ни уменьшить дальше капа («неживое» по высоте)
                 egui::ScrollArea::vertical()
-                    .auto_shrink([false; 2])
+                    // W54-3: auto_shrink [true; 2]: окно НЕ растёт от
+                    // контента — Resize state держит размер (прежде
+                    // [false; 2] давал «+20px каждый кадр» — скроллбар
+                    // и форма распирали окно, высоту нельзя было
+                    // уменьшить). Вертикальная прокрутка формы сохранена
+                    .auto_shrink([true; 2])
                     .show(ui, |ui| {
                     let field_names: Vec<String> = self.doc.cur().field_names();
                     for fname in field_names {
@@ -5663,28 +5750,37 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         // selected (an old selection on them falls back to the first
         // visible field)
         let is_system = |n: &str| n == "cdate" || n == "mdate";
+        // W54-9/10: окно работает с РАБОЧИМ БУФЕРОМ полей, а не с
+        // doc: все правки (создать/удалить/сдвиг/свойства) живут в
+        // буфере и применяются к doc только кнопками ОК/Применить;
+        // self-heal: окно могло открыться через open_dialog (без
+        // open_fields_dialog) с пустым буфером — заполняем копией
+        if self.fields_buf.is_empty() && !self.doc.cur().fields.is_empty() {
+            self.fields_buf = self
+                .doc
+                .cur()
+                .fields
+                .iter()
+                .map(|f| std::rc::Rc::new(std::cell::RefCell::new(f.borrow().clone())))
+                .collect();
+        }
+        let fields_buf = self.fields_buf.clone();
         if self
             .field_sel
             .as_deref()
             .map(is_system)
             .unwrap_or(true)
         {
-            self.field_sel = self
-                .doc
-                .cur()
-                .fields
+            self.field_sel = fields_buf
                 .iter()
                 .map(|f| f.borrow().name.clone())
                 .find(|n| !is_system(n));
         }
         let sel_name = self.field_sel.clone().unwrap_or_default();
-        let sel_idx = self
-            .doc
-            .cur()
-            .fields
+        let sel_idx = fields_buf
             .iter()
             .position(|f| f.borrow().name == sel_name);
-        let field_count = self.doc.cur().fields.len();
+        let field_count = fields_buf.len();
 
         // clicking the window raises it to the top of the z-order
         let mut raise = false;
@@ -5700,7 +5796,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // dialog_pos, а не левым-верхним углом с клампом к
             // правому краю (центр уезжал вправо)
             .default_pos(pos)
-            .pivot(egui::Align2::CENTER_CENTER)
+            .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
             .default_size(egui::vec2(760.0, 560.0))
             .resize(|r| r.min_size(egui::vec2(700.0, 560.0)).resizable(true))
@@ -5798,8 +5894,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             let can_down = sel_idx
                                 .map(|i| {
                                     i + 1 < field_count
-                                        && self.doc.cur().fields[i + 1].borrow().name != "cdate"
-                                        && self.doc.cur().fields[i + 1].borrow().name != "mdate"
+                                        && fields_buf[i + 1].borrow().name != "cdate"
+                                        && fields_buf[i + 1].borrow().name != "mdate"
                                 })
                                 .unwrap_or(false);
                             if ui
@@ -5819,7 +5915,9 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                         // the whole width and height
                         egui::ScrollArea::vertical()
                             .id_salt("fields-list")
-                            .auto_shrink([false; 2])
+                            // W54-6: как и правая колонка — окно не
+                            // растёт по ширине от списка полей
+                            .auto_shrink([true; 2])
                             .show(ui, |ui| {
                                 for i in 0..field_count {
                                     // значения поля — СРАЗУ в локальные
@@ -5827,8 +5925,9 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                     // helper эмодзи берёт self (emoji_
                                     // cache), это конфликтовало бы с
                                     // живым f (RefCell borrow)
+                                    // W54-9: читаем из БУФЕРА
                                     let (f_title, f_name) = {
-                                        let f = self.doc.cur().fields[i].borrow();
+                                        let f = fields_buf[i].borrow();
                                         (
                                             f.title.clone(),
                                             f.name.clone(),
@@ -5864,7 +5963,11 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // from the separator — it used to sit flush against it
                 egui::ScrollArea::vertical()
                     .id_salt("field-props-scroll")
-                    .auto_shrink([false; 2])
+                    // W54-6: auto_shrink [true; 2]: окно НЕ растёт
+                    // по ширине от контента правой колонки (прежде
+                    // [false; 2] распирало desired-ширину при сдвиге
+                    // панели «Текущие поля» — окно расширялось)
+                    .auto_shrink([true; 2])
                     .show(ui, |ui| {
                         egui::Frame::default()
                             .inner_margin(egui::Margin {
@@ -5879,7 +5982,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 ui.label(t("Выберите поле слева."));
                             }
                             Some(i) => {
-                                let fdef = self.doc.cur().fields[i].clone();
+                                // W54-9: правится КОПИЯ из буфера
+                                let fdef = fields_buf[i].clone();
                                 let mut fb = fdef.borrow().clone();
 
                                 // (a) Свойства поля
@@ -6042,8 +6146,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                 } else {
                                     fb.flags &= !crate::data::field::ALLOW_GROUPED;
                                 }
-                                // write back the edited field
-                                *self.doc.cur().fields[i].borrow_mut() = fb;
+                                // W54-9: пишем в БУФЕР (doc не трогаем)
+                                *fields_buf[i].borrow_mut() = fb;
                             }
                         }
                             }); // inner margin Frame::show
@@ -6062,58 +6166,59 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // the [x] button: unsaved-changes check
             self.request_close_dialog(&Dialog::Fields);
         }
+        // W54-9/10: правки Создать/Удалить/↑/↓ идут ТОЛЬКО в
+        // рабочий буфер; doc.cur().fields не меняется вовсе (раньше
+        // удаление/сдвиг писались живьём и «Отмена» не отменяла их)
         if let Some(i) = do_delete {
             // like the C++ removeField: refuse to remove mandatory fields
-            let name = self.doc.cur().fields[i].borrow().name.clone();
+            let name = self.fields_buf[i].borrow().name.clone();
             if ["title", "cdate", "mdate"].contains(&name.as_str()) {
                 self.status = tf("Поле «{}» нельзя удалить.", &[&name]);
             } else {
-                self.doc.cur_mut().fields.remove(i);
+                self.fields_buf.remove(i);
                 self.field_sel = None;
-                self.doc.dirty = true;
                 self.status = tf("Поле «{}» удалено.", &[&name]);
             }
-            // the system date fields stay at the very end
-            self.doc.cur_mut().pin_system_fields_to_end();
         }
         if let Some(i) = do_up {
             if i > 0 {
-                self.doc.cur_mut().fields.swap(i, i - 1);
-                // the system date fields stay at the very end
-                self.doc.cur_mut().pin_system_fields_to_end();
+                self.fields_buf.swap(i, i - 1);
                 // keep the selection on the moved field so repeated
                 // ↑ presses keep moving it without re-clicking
-                self.field_sel = self.doc.cur().fields[i - 1]
+                self.field_sel = self.fields_buf[i - 1]
                     .borrow()
                     .name
                     .clone()
                     .into();
-                self.doc.dirty = true;
             }
         }
         if let Some(i) = do_down {
-            if i + 1 < self.doc.cur().fields.len() {
-                self.doc.cur_mut().fields.swap(i, i + 1);
-                // the system date fields stay at the very end
-                self.doc.cur_mut().pin_system_fields_to_end();
-                self.field_sel = self.doc.cur().fields[i + 1]
+            if i + 1 < self.fields_buf.len() {
+                self.fields_buf.swap(i, i + 1);
+                self.field_sel = self.fields_buf[i + 1]
                     .borrow()
                     .name
                     .clone()
                     .into();
-                self.doc.dirty = true;
             }
         }
         if do_add {
             self.open_dialog(Dialog::AddField);
         }
         if do_apply || do_ok {
+            // W54-9: буфер => doc: структура применяется ТОЛЬКО
+            // здесь (кнопки ОК/Применить); системные даты — в конец
+            self.doc.cur_mut().fields = self.fields_buf.clone();
+            self.doc.cur_mut().pin_system_fields_to_end();
             self.doc.dirty = true;
             self.status = t("Структура полей обновлена.").into();
             // the structure was committed — the new baseline. Without
             // this «Применить» stayed ENABLED after applying (the
             // signature still differed from the stale snapshot)
             self.take_fields_snapshot();
+            // коммит обновляет и backup (новая точка отката —
+            // текущая структура)
+            self.fields_backup = self.fields_buf.clone();
         }
         if raise {
             self.raise_dialog(&Dialog::Fields);
@@ -6285,8 +6390,17 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                 if f.field_type == crate::data::field::FieldType::Table {
                     f.set_property("columns", "2");
                 }
-                self.doc.cur_mut().add_field(f);
-                self.doc.dirty = true;
+                // W54-9: новое поле идёт в РАБОЧИЙ БУФЕР окна
+                // «Поля коллекции» (если оно открыто — там поле и
+                // появится в списке); применится к doc ТОЛЬКО
+                // кнопками ОК/Применить того окна; если окна нет —
+                // как прежде прямо в doc
+                if self.dialog_z.contains(&Dialog::Fields) {
+                    self.fields_buf.push(std::rc::Rc::new(std::cell::RefCell::new(f)));
+                } else {
+                    self.doc.cur_mut().add_field(f);
+                    self.doc.dirty = true;
+                }
                 self.status = tf("Добавлено поле «{}».", &[&title]);
                 self.new_field_name = None;
                 // close THIS window, then return to Поля коллекции
@@ -6786,6 +6900,42 @@ mod w53_tests {
         // (runtime-эффекты темы/языка в тесте не проверяются —
         // egui::Context вне eframe создать нельзя)
         assert_eq!(snap.lang, crate::config::get("lang"));
+    }
+
+    /// W54-9/10: правки окна «Поля коллекции» идут в БУФЕР: doc
+    /// не трогается, пока не нажаты ОК/Применить
+    #[test]
+    fn fields_edits_live_in_buffer_not_doc() {
+        let mut app = TellicoApp::new_for_test();
+        app.open_fields_dialog();
+        let n0 = app.doc.cur().fields.len();
+        // «Удалить» — правка только буфера
+        app.fields_buf.remove(1);
+        // doc не изменился
+        assert_eq!(app.doc.cur().fields.len(), n0, "doc изменился без ОК!");
+        // dirty = буфер отличается от doc
+        assert!(app.fields_editor_dirty(), "буфер должен показываться dirty");
+        // «Не сохранять»: сброс буфера — doc как был
+        app.restore_fields_on_discard(&Dialog::Fields);
+        assert_eq!(app.doc.cur().fields.len(), n0);
+        assert!(!app.fields_editor_dirty());
+    }
+
+    /// W54-9: «Применить» буфера — поля попадают в doc только по
+    /// кнопке (структура применяется, dirty взводится)
+    #[test]
+    fn buffer_applies_only_on_commit() {
+        let mut app = TellicoApp::new_for_test();
+        app.open_fields_dialog();
+        let n0 = app.doc.cur().fields.len();
+        // правка буфера (например удалённое поле)
+        app.fields_buf.remove(1);
+        assert_ne!(app.doc.cur().fields.len(), app.fields_buf.len());
+        // «ОК»-путь: do_apply/do_ok присваивает буфер в doc —
+        // сымитируем присвоение как в обработчике кнопок
+        app.doc.cur_mut().fields = app.fields_buf.clone();
+        app.doc.cur_mut().pin_system_fields_to_end();
+        assert_eq!(app.doc.cur().fields.len(), n0 - 1, "буфер не применился");
     }
 
     /// W53-2: «Отмена» окна «Поля коллекции» после «Удалить поле»:
