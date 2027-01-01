@@ -16,7 +16,7 @@ impl TellicoApp {
     pub(crate) fn dialog_filter(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut do_apply = false;
-        egui::Window::new("Edit Filter")
+        egui::Window::new(t("Фильтр"))
             .default_pos(self.dialog_pos_lt(260.0, 150.0))
                 .pivot(egui::Align2::LEFT_TOP)
             .open(&mut open)
@@ -29,6 +29,12 @@ impl TellicoApp {
                 });
                 ui.separator();
                 let field_names: Vec<String> = self.doc.cur().field_names();
+                // W56-16: «−» удалял правило ПРЯМО внутри цикла по
+                // прежней длине списка — при удалении не последнего
+                // правила следующая итерация читала за концом списка и
+                // приложение ПАДАЛО (несохранённые данные терялись).
+                // Индекс запоминается, удаление — после цикла.
+                let mut remove_rule: Option<usize> = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for i in 0..self.filter_rules.len() {
                         ui.horizontal(|ui| {
@@ -60,11 +66,14 @@ impl TellicoApp {
                                 });
                             ui.text_edit_singleline(&mut rule.2);
                             if ui.button("−").clicked() {
-                                self.filter_rules.remove(i);
+                                remove_rule = Some(i);
                             }
                         });
                     }
                 });
+                if let Some(i) = remove_rule {
+                    self.filter_rules.remove(i);
+                }
                 if ui.button(t("+ Добавить правило")).clicked() {
                     self.filter_rules
                         .push((String::new(), t("содержит").into(), String::new()));
@@ -73,6 +82,16 @@ impl TellicoApp {
                 ui.horizontal(|ui| {
                     if ui.button(t("Применить")).clicked() {
                         do_apply = true;
+                    }
+                    // W56-17: applied rules could not be switched off —
+                    // the dialog only ever built them
+                    if ui
+                        .add_enabled(self.active_filter.is_some(), egui::Button::new(t("Сбросить")))
+                        .on_disabled_hover_text(t("Фильтр не применён."))
+                        .clicked()
+                    {
+                        self.clear_filter_rules();
+                        self.close_dialog_now(&Dialog::Filter);
                     }
                     if ui.button(t("Отмена")).clicked() {
                         self.close_dialog_now(&Dialog::Filter);
@@ -601,6 +620,15 @@ impl TellicoApp {
                         // the runtime sizes/language follow the resets
                         crate::textsize::set_all(15.0, 15.0, 15.0);
                         crate::textsize::save_to_config();
+                        // W56-36: the language and the theme are reset in
+                        // the RUNNING program too (the status promised
+                        // «defaults» while the UI stayed in the chosen
+                        // language/theme, and a following «Сохранить» wrote
+                        // the non-default language back into the config)
+                        crate::i18n::set_lang("ru");
+                        crate::breeze::set_light_mode(false);
+                        crate::breeze::apply(ui.ctx());
+                        self.settings_backup = Some(crate::app::settings_snapshot());
                         self.status = t("Настройки удалены и восстановлены по умолчанию.").into();
                     }
                 }

@@ -11,7 +11,7 @@ use crate::i18n::{t, tf};
 
 use crate::app::{Dialog, TellicoApp};
 use crate::breeze::pal;
-use crate::data::collection::{Collection, CollectionType};
+use crate::data::collection::CollectionType;
 use crate::data::field::FieldType;
 
 impl TellicoApp {
@@ -456,6 +456,117 @@ impl TellicoApp {
         self.dialog_link_picker(&ctx);
         // unsaved-changes warning on top of everything
         self.dialog_unsaved_warning(&ctx);
+        // W56-43: a LEFT/TOP edge drag at the minimum size must not
+        // move the window (see stabilize_edge_drag)
+        self.stabilize_edge_drag(&ctx);
+    }
+
+    /// egui 0.38 edge-drag: dragging the LEFT or TOP edge of a window
+    /// that is already at its minimum size moves the whole window —
+    /// the edge handler applies the pointer delta to the edge and
+    /// stores the shifted position before the size is clamped back
+    /// (the TODO «смещение окон при уменьшении до минимума от
+    /// левого/верхнего края»). Fixed at the application level with the
+    /// public API only: the drag is tracked here, and once an edge has
+    /// stopped shrinking while the pointer keeps moving, the pointer
+    /// limit is remembered — the raw input hook (app_frame.rs) then
+    /// stops the pointer events at that limit, so egui never receives
+    /// the overshoot: the window stands still and the edge simply
+    /// stops, like in Qt. Dragging back lifts the limit again.
+    fn stabilize_edge_drag(&mut self, ctx: &egui::Context) {
+        let down = ctx.input(|i| i.pointer.primary_down());
+        let press = ctx.input(|i| i.pointer.press_origin());
+        let pointer = ctx.input(|i| i.pointer.latest_pos());
+        if !down {
+            self.edge_drag = None;
+            return;
+        }
+        let (Some(press), Some(pointer)) = (press, pointer) else {
+            return;
+        };
+        if self.edge_drag.is_none() {
+            // the window (if any) whose LEFT/TOP edge the press grabbed
+            const EDGE: f32 = 8.0;
+            let layers: Vec<egui::LayerId> = ctx
+                .memory(|m| m.areas().visible_layer_ids())
+                .into_iter()
+                .collect();
+            let mut grab = None;
+            let mut left = false;
+            let mut top = false;
+            for layer in layers {
+                if !matches!(layer.order, egui::Order::Middle | egui::Order::Foreground) {
+                    continue;
+                }
+                let Some(state) = egui::AreaState::load(ctx, layer.id) else {
+                    continue;
+                };
+                let r = state.rect();
+                // only real windows
+                if r.width() < 120.0 || r.height() < 60.0 {
+                    continue;
+                }
+                let on_left = (press.x - r.left()).abs() <= EDGE
+                    && press.y >= r.top() - EDGE
+                    && press.y <= r.bottom() + EDGE;
+                let on_top = (press.y - r.top()).abs() <= EDGE
+                    && press.x >= r.left() - EDGE
+                    && press.x <= r.right() + EDGE;
+                if on_left || on_top {
+                    left |= on_left;
+                    top |= on_top;
+                    grab = Some((layer, r));
+                    break;
+                }
+            }
+            self.edge_drag = Some(crate::app::EdgeDrag {
+                press,
+                grab,
+                left,
+                top,
+                cap: None,
+                prev: None,
+                stall: 0,
+            });
+        }
+        let Some(mut drag) = self.edge_drag.clone() else {
+            return;
+        };
+        let (Some((layer, r0)), true) = (drag.grab.clone(), drag.left || drag.top) else {
+            self.edge_drag = Some(drag);
+            return;
+        };
+        let Some(state) = egui::AreaState::load(ctx, layer.id) else {
+            return;
+        };
+        let size = state.rect().size();
+        let mut cap = drag.cap;
+        if let Some((prev_pos, prev_size)) = drag.prev {
+            // the pointer moved on while the edge did not follow
+            let moved_on = pointer.x > prev_pos.x + 0.5 || pointer.y > prev_pos.y + 0.5;
+            let same = (size.x - prev_size.x).abs() < 0.5 && (size.y - prev_size.y).abs() < 0.5;
+            if moved_on && same && size.x < r0.width() - 0.5 {
+                drag.stall += 1;
+            } else {
+                drag.stall = 0;
+            }
+            if drag.stall >= 2 && cap.is_none() {
+                // minimum reached: the pointer stops exactly where the
+                // edge can no longer shrink
+                let cap_x = drag
+                    .left
+                    .then(|| drag.press.x + (r0.width() - size.x))
+                    .unwrap_or(f32::INFINITY);
+                let cap_y = drag
+                    .top
+                    .then(|| drag.press.y + (r0.height() - size.y))
+                    .unwrap_or(f32::INFINITY);
+                cap = Some(egui::pos2(cap_x, cap_y));
+            }
+        }
+        drag.cap = cap;
+        drag.prev = Some((pointer, size));
+        self.edge_drag = Some(drag);
     }
 
     /// Open a dialog window through the window manager: if another
@@ -517,11 +628,23 @@ impl TellicoApp {
             // a fresh editor re-reads the entry; an already-open one
             // (focus) keeps its buffer
             if !self.dialog_z.contains(&d) {
-                self.begin_edit(new_id);
+                // W56-37: editing an entry of another collection may have
+                // to wait for the unsaved-changes answer of an open
+                // editor — the editor opens after it
+                if !self.begin_edit(new_id) {
+                    self.warn_open_after = Some(d);
+                    return;
+                }
             }
         }
         if let Dialog::Fields = d {
-            self.take_fields_snapshot();
+            // W56-27: the editor is re-bound to the ACTIVE collection on
+            // every open. Formerly the buffer of the previous editing
+            // session stayed: after switching collections (or opening
+            // another file) the window showed the OLD field list, was
+            // «dirty» at once, and ОК / «Не сохранять» wrote that list
+            // over the new collection's fields.
+            self.open_fields_dialog();
         }
         // W53-5: при ОТКРЫТИИ настроек снимаем СНАПШОТ всех
         // значений (язык/тема/размеры/экспорт): «Отмена» и закрытие
@@ -582,6 +705,11 @@ impl TellicoApp {
         match d {
             Dialog::Fields => {
                 self.field_sel = None;
+                // W56-27: nothing of this collection's structure survives
+                // the closed window — the next open refills the buffer
+                self.fields_buf.clear();
+                self.fields_backup.clear();
+                self.fields_snapshot.clear();
             }
             Dialog::EditEntry(id) => {
                 // closing the editor leaves the app on the entry it
@@ -630,6 +758,75 @@ impl TellicoApp {
             // окно может остаться открытым («Не сохранять» при
             // закрытии другого поверх) — refill сделает self-heal
             // в начале следующего кадра диалога
+        }
+    }
+
+    /// Commit the fields editor's buffer into the collection (the
+    /// ОК / «Применить» buttons and «Сохранить» of the unsaved-changes
+    /// window). The change is undoable: W56-26 — a field-structure edit
+    /// used to have no undo step at all, and «Сохранить» in the warning
+    /// window only set the dirty flag while the edits themselves were
+    /// dropped.
+    pub(crate) fn apply_fields_buffer(&mut self) {
+        if !self.fields_editor_dirty() {
+            return;
+        }
+        self.push_undo("Edit fields");
+        // W54-9: буфер => doc: структура применяется ТОЛЬКО
+        // здесь (кнопки ОК/Применить); системные даты — в конец
+        self.doc.cur_mut().fields = self.fields_buf.clone();
+        self.doc.cur_mut().pin_system_fields_to_end();
+        self.doc.dirty = true;
+        self.status = t("Структура полей обновлена.").into();
+        // the structure was committed — the new baseline. Without
+        // this «Применить» stayed ENABLED after applying (the
+        // signature still differed from the stale snapshot)
+        self.take_fields_snapshot();
+        // коммит обновляет и backup (новая точка отката —
+        // текущая структура)
+        self.fields_backup = self.fields_buf.clone();
+    }
+
+    /// Apply the unsaved edits of every open editor (the «save» path
+    /// of the «Сохранить изменения?» window before the file is saved
+    /// and the program closes — W56-29: those edits used to be lost).
+    pub(crate) fn commit_dirty_dialogs(&mut self) {
+        let dirty: Vec<Dialog> = self
+            .dialog_z
+            .iter()
+            .filter(|d| self.dialog_is_dirty(d))
+            .cloned()
+            .collect();
+        for d in dirty {
+            match d {
+                Dialog::Fields => self.apply_fields_buffer(),
+                Dialog::EditEntry(id) => {
+                    let values = self.edit_buf.clone();
+                    if id == 0 {
+                        self.add_entry(&values);
+                    } else {
+                        self.update_entry(id, &values);
+                    }
+                }
+                _ => {}
+            }
+            self.close_dialog_now(&d);
+        }
+    }
+
+    /// After the answer to the unsaved-changes window: a collection
+    /// switch / creation that waited for it continues. Other pending
+    /// actions (a document replacement) belong to the
+    /// «Сохранить изменения?» window and are left alone.
+    fn continue_pending_switch(&mut self) {
+        let pending = self.pending_doc.take();
+        match pending {
+            Some(
+                action @ (crate::app::PendingDoc::SwitchCollection(_)
+                | crate::app::PendingDoc::CreateCollection(..)
+                | crate::app::PendingDoc::CreateEmptyCollection(_)),
+            ) => self.perform_pending(action),
+            other => self.pending_doc = other,
         }
     }
 
@@ -756,8 +953,10 @@ impl TellicoApp {
             // apply the buffers/fields, then close
             match &warn {
                 Dialog::Fields => {
-                    self.doc.dirty = true;
-                    self.status = t("Структура полей обновлена.").into();
+                    // W56-26: the buffer is really applied (like ОК) —
+                    // formerly only the dirty flag was set and the field
+                    // edits were lost
+                    self.apply_fields_buffer();
                 }
                 Dialog::EditEntry(id) => {
                     let values = self.edit_buf.clone();
@@ -778,6 +977,7 @@ impl TellicoApp {
             if let Some(next) = self.warn_open_after.take() {
                 self.open_dialog(next);
             }
+            self.continue_pending_switch();
         }
         if discard_and_close {
             self.warn_close = None;
@@ -800,11 +1000,14 @@ impl TellicoApp {
             if let Some(next) = self.warn_open_after.take() {
                 self.open_dialog(next);
             }
+            self.continue_pending_switch();
         }
         if cancel {
             self.warn_close = None; // stay in the dialog
             self.warn_new_after = false;
             self.warn_open_after = None;
+            // the switch that asked is dropped with the answer
+            self.pending_doc = None;
         }
     }
 
@@ -1080,7 +1283,9 @@ impl TellicoApp {
                     .on_hover_text(p.display().to_string())
                     .clicked()
                 {
-                    self.open_file(&p);
+                    // W56-11: the unsaved changes of the current file
+                    // are asked about before it is replaced
+                    self.replace_document(crate::app::PendingDoc::Open(p));
                     ui.close();
                 }
             }
@@ -1119,11 +1324,23 @@ impl TellicoApp {
     }
 
     fn menu_edit(&mut self, ui: &mut egui::Ui) {
-        if ui.button(t("Отменить")).clicked() {
+        // W56-6: пункты, которым нечего делать, — НЕАКТИВНЫ (раньше клик
+        // просто закрывал меню «молча»: Отменить при пустой истории,
+        // Удалить без выделения и т.п.)
+        let (can_undo, can_redo) = (self.can_undo(), self.can_redo());
+        if ui
+            .add_enabled(can_undo, egui::Button::new(t("Отменить")))
+            .on_disabled_hover_text(t("Нечего отменять."))
+            .clicked()
+        {
             self.undo();
             ui.close();
         }
-        if ui.button(t("Повторить")).clicked() {
+        if ui
+            .add_enabled(can_redo, egui::Button::new(t("Повторить")))
+            .on_disabled_hover_text(t("Нечего повторять."))
+            .clicked()
+        {
             self.redo();
             ui.close();
         }
@@ -1137,18 +1354,21 @@ impl TellicoApp {
             ui.close();
         }
         ui.separator();
-        if ui.button(t("Удалить выделенные")).clicked() {
-            if !self.selected.is_empty() {
-                self.open_dialog(Dialog::ConfirmDelete);
-            }
+        let has_sel = !self.selected.is_empty();
+        if ui
+            .add_enabled(has_sel, egui::Button::new(t("Удалить выделенные")))
+            .clicked()
+        {
+            self.open_dialog(Dialog::ConfirmDelete);
             ui.close();
         }
-        if ui.button(t("Объединить выделенные")).clicked() {
-            if self.selected.len() >= 2 {
-                self.open_dialog(Dialog::Merge);
-            } else {
-                self.status = t("Выберите хотя бы две записи для объединения.").into();
-            }
+        let can_merge = self.selected.len() >= 2;
+        if ui
+            .add_enabled(can_merge, egui::Button::new(t("Объединить выделенные")))
+            .on_disabled_hover_text(t("Выберите хотя бы две записи для объединения."))
+            .clicked()
+        {
+            self.open_dialog(Dialog::Merge);
             ui.close();
         }
     }
@@ -1179,7 +1399,13 @@ impl TellicoApp {
             self.open_dialog(Dialog::EditEntry(0));
             ui.close();
         }
-        if ui.button(t("Изменить запись")).clicked() {
+        // W56-6: активен только при открытой для просмотра записи
+        let has_current = self.current_entry.is_some();
+        if ui
+            .add_enabled(has_current, egui::Button::new(t("Изменить запись")))
+            .on_disabled_hover_text(t("Сначала выберите запись в списке."))
+            .clicked()
+        {
             if let Some(id) = self.current_entry {
                 self.open_dialog(Dialog::EditEntry(id));
             }
@@ -1396,9 +1622,12 @@ impl TellicoApp {
             if self.tool_clicked(ui, "tb-open", &t("Открыть")) {
                 act_open = true;
             }
-            // Сохранить (enabled when dirty)
-            let dirty = self.doc.dirty;
-            if self.tool_clicked_enabled(ui, "tb-save", &t("Сохранить"), dirty) {
+            // Сохранить: enabled when the document changed OR when it has
+            // no file yet — a brand-new (even empty) file must be
+            // savable from the toolbar, like through the menu / Ctrl+S
+            // (W56-5: `dirty` alone kept the button dead for a new file)
+            let can_save = self.doc.dirty || self.doc.filename.is_none();
+            if self.tool_clicked_enabled(ui, "tb-save", &t("Сохранить"), can_save) {
                 act_save = true;
             }
             Self::toolbar_sep(ui);
@@ -1758,9 +1987,14 @@ impl TellicoApp {
                     for (gi, (gname, entries)) in groups.iter().enumerate() {
                         let header = format!("{} ({})", gname, entries.len());
                         let wrapped = wrap_group_text(&header, wrap_w, ui);
-                        let id = ui.make_persistent_id(
-                            egui::IdSalt::new("group-open"),
-                        ) .with(gi);
+                        // W56-8: свёрнутость группы привязана к ИМЕНИ группы
+                        // тоже, не только к её номеру — иначе после смены
+                        // поля группировки «открытые» группы переносились
+                        // на чужие группы с тем же индексом
+                        let id = ui
+                            .make_persistent_id(egui::IdSalt::new("group-open"))
+                            .with(gi)
+                            .with(gname.as_str());
                         let mut open = ui
                             .ctx()
                             .data_mut(|d| d.get_temp::<bool>(id))
@@ -1973,6 +2207,10 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             self.draw_welcome(ui);
             return;
         }
+        // the Delete shortcut is common to both views (W56-3: the
+        // former check sat at the END of the table code — the icon
+        // view returned before it and Delete did nothing there)
+        self.handle_delete_key(ui.ctx());
         if self.view_icons {
             self.draw_icon_view(ui);
             return;
@@ -2414,7 +2652,17 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         // полоса и «таблетка» РАСТУТ ОДНОВРЕМЕННО с
                         // переносом: текст не прячется за край
                         let bh = galley.size().y + 6.0;
-                        let resp = ui
+                        // W56-1: КЛИКИ СТРОКИ — ответ САМОЙ КНОПКИ. В egui-0.38
+                        // `response` контейнера `ui.horizontal` — это ответ
+                        // ОБЛАСТИ контейнера (дочерний Ui без явного sense
+                        // = Sense::hover): у него НИКОГДА не бывает
+                        // clicked()/secondary_clicked(). С прошлого этапа
+                        // здесь брали именно его — клик по записи ничего не
+                        // открывал, ПКМ-меню записи не появлялось. Теперь:
+                        // `resp` — ответ КНОПКИ (клик / ПКМ / hover),
+                        // `row_rect` — прямоугольник ряда (текст-колонка +
+                        // колонка иконки) для раскладки текста и иконки.
+                        let row = ui
                             .push_id(id, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.set_min_height(bh);
@@ -2432,15 +2680,16 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                     )
                                 })
                             })
-                            .inner
-                            .response;
+                            .inner;
+                        let resp = row.inner;
+                        let row_rect = row.response.rect;
                         // ТЕКСТ: painter-галлей ПОВЕРХ «таблетки»,
-                        // от ЛЕВОГО края кнопки
+                        // от ЛЕВОГО края кнопки (геометрия ряда — row_rect)
                         {
                             let p = ui.painter();
                             let pos = egui::pos2(
-                                resp.rect.left() + 6.0,
-                                resp.rect.center().y - galley.size().y / 2.0,
+                                row_rect.left() + 6.0,
+                                row_rect.center().y - galley.size().y / 2.0,
                             );
                             p.galley(pos, galley.clone(), pal().text);
                         }
@@ -2502,7 +2751,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                 // ПОВЕРХ таблицы, НИЖЕ окон (Order ниже
                                 // Order::Foreground, окнами перекрывается)
                                 let h = 14.0f32;
-                                let rect = resp.rect;
+                                let rect = row_rect;
                                 // иконка ПОСЛЕ текста С ОТСТУПОМ — не
                                 // «внутрь» текста: текст у кнопки
                                 // начинается с button_padding.x (+4
@@ -2530,7 +2779,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                                 // живёт ВНУТРИ «таблетки» выделения/
                                 // наведения — x упирается в её правый
                                 // край минус квадрат-подложка и отступ
-                                let tw_last = galley
+                                let _tw_last = galley
                                     .rows
                                     .last()
                                     .map(|r| r.rect().width())
@@ -2829,8 +3078,17 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
         // itself (drawn UNDER the header row) — a manual hline here
         // landed mid-text when the header grew to fit the font and
         // crossed the column's bottom border
-        // keyboard: delete
-        if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !self.selected.is_empty() {
+    }
+
+    /// The Delete key opens «Удаление записей» for the selected
+    /// entries — ONLY in the bare main window. With a dialog open or a
+    /// text field focused (the quick-search box, an editor) the key
+    /// belongs to the text being edited and must not delete entries;
+    /// in the icon view the key works exactly like in the table.
+    fn handle_delete_key(&mut self, ctx: &egui::Context) {
+        let bare_window = self.dialog_z.is_empty() && !ctx.egui_wants_keyboard_input();
+        let pressed = ctx.input(|i| i.key_pressed(egui::Key::Delete));
+        if pressed && bare_window && !self.selected.is_empty() {
             self.open_dialog(Dialog::ConfirmDelete);
         }
     }
@@ -3178,9 +3436,11 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                             // A wrapping click Label keeps the WHOLE long
                             // URL one single clickable element even when
                             // it spans several lines.
-                            let url = if value.starts_with("http://")
-                                || value.starts_with("https://")
-                            {
+                            // W56-7: «https://» добавляется только БЕЗ схемы —
+                            // ftp://, mailto:, file:// и пр. открывались как
+                            // «https://ftp://…» (прежняя проверка знала
+                            // лишь http/https)
+                            let url = if has_url_scheme(&value) {
                                 value.clone()
                             } else {
                                 format!("https://{}", value)
@@ -3348,10 +3608,14 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             keep = false;
         }
         if do_edit {
-            // редактирование ЭТОЙ записи: begin_edit выделяет её
-            // (current_entry/selected) — в списке связей она
-            // отобразится выбранной (✓ зелёная галочка)
-            self.begin_edit(entry_id);
+            // редактирование ЭТОЙ записи: begin_edit (внутри
+            // open_dialog) выделяет её (current_entry/selected) — в
+            // списке связей она отобразится выбранной (✓ галочка).
+            // W56-2: ТОЛЬКО через open_dialog — он сначала спрашивает
+            // о несохранённых правках ДРУГОГО открытого редактора и
+            // лишь затем заменяет его буферы. Прежний явный begin_edit
+            // здесь перезаписывал буферы «грязного» редактора до
+            // проверки — правки молча терялись.
             self.open_dialog(Dialog::EditEntry(entry_id));
             keep = false;
         }
@@ -3514,7 +3778,26 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
     }
 
     /// Open the entry editor for an id (0 = new).
-    pub fn begin_edit(&mut self, id: crate::data::entry::EntryId) {
+    pub fn begin_edit(&mut self, id: crate::data::entry::EntryId) -> bool {
+        // W56-37: the form is built from the ACTIVE collection's fields
+        // and «Сохранить запись» writes into the active collection — an
+        // entry of ANOTHER collection needs its collection shown first
+        // (the pencil in «Список связей» on a cross-collection member
+        // showed the wrong form and saved nothing). An open editor with
+        // unsaved edits is asked about; the editing does not start then
+        // (open_dialog re-opens the editor after the answer).
+        if id != 0 {
+            if let Some(ci) = self.doc.collection_of(id) {
+                if ci != self.doc.active {
+                    if self
+                        .warn_before_closing_editor(crate::app::PendingDoc::SwitchCollection(ci))
+                    {
+                        return false;
+                    }
+                    self.show_collection(ci);
+                }
+            }
+        }
         self.edit_id = id;
         // the edited entry is the CURRENT entry: the details panel
         // and the table selection follow the editor. Switching to
@@ -3535,6 +3818,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             self.scroll_to_entry = Some(id);
         }
         self.link_sel_row = None;
+        self.link_sel_field = None;
         self.link_field_add_id = None;
         self.link_edit_field = None;
         // the custom display names of the entry's link groups
@@ -3562,7 +3846,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
             // opened from a cross-collection link row (
             let (ci, e) = match self.doc.find_entry(id) {
                 Some((ci, e)) => (ci, e),
-                None => return,
+                None => return true,
             };
             let e = Some(e);
             match e {
@@ -3607,6 +3891,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
         if !self.dialog_z.contains(&Dialog::EditEntry(id)) {
             self.dialog_z.push(Dialog::EditEntry(id));
         }
+        true
     }
 
     /// Render one dialog by its kind (used for both the primary
@@ -3747,30 +4032,27 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                     n
                 }
             };
-            if create_empty {
-                // completely empty: NO default fields, no type binding
-                if in_file {
-                    self.push_undo("Create collection");
-                    let mut c = Collection::new(CollectionType::Base);
-                    c.title = name.clone();
-                    self.doc.add_collection(c);
-                    self.switch_collection(self.doc.collections.len() - 1);
-                    self.status =
-                        crate::i18n::tf("Создана коллекция «{}».", &[&name]);
-                } else {
-                    self.new_file_empty(&name);
-                }
-            } else if in_file {
-                self.create_collection_in_file(ty, &name);
-            } else {
-                self.new_file(ty, &name);
-            }
+            // the window closes first; a document replacement may then
+            // open the «Сохранить изменения?» prompt (W56-11: «Создать
+            // файл» used to discard the unsaved edits silently)
             self.new_coll_name.clear();
             self.close_dialog_now(&if in_file {
                 Dialog::AddCollection
             } else {
                 Dialog::NewCollection
             });
+            if create_empty {
+                // completely empty: NO default fields, no type binding
+                if in_file {
+                    self.create_empty_collection_in_file(&name);
+                } else {
+                    self.replace_document(crate::app::PendingDoc::NewEmpty(name));
+                }
+            } else if in_file {
+                self.create_collection_in_file(ty, &name);
+            } else {
+                self.replace_document(crate::app::PendingDoc::New(ty, name));
+            }
         }
     }
 
@@ -3824,7 +4106,14 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                     if ui.button(t("Отмена")).clicked() {
                         do_cancel = true;
                     }
-                    if ui.button(t("Сохранить")).clicked() {
+                    // W56-34: «Сохранить» is disabled for an EMPTY name —
+                    // it used to close the window as if the name was saved
+                    let name_ok = !self.rename_coll_name.trim().is_empty();
+                    if ui
+                        .add_enabled(name_ok, egui::Button::new(t("Сохранить")))
+                        .on_disabled_hover_text(t("Введите название коллекции."))
+                        .clicked()
+                    {
                         do_save = true;
                     }
                 });
@@ -4607,8 +4896,23 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
     /// закрыть» / «Закрыть без сохранения» / «Отмена».
     fn dialog_confirm_close(&mut self, ctx: &egui::Context) {
         let mut open = true;
-        let mut close_discard = false;
-        let mut close_save = false;
+        let mut discard = false;
+        let mut save = false;
+        // W56-11: the window asks before CLOSING the program and
+        // before the document is REPLACED (Открыть, Открыть недавние,
+        // Ctrl+O, Создать файл — they used to discard the edits
+        // silently). The pending action, if any, decides the wording.
+        let replacing = matches!(
+            self.pending_doc,
+            Some(crate::app::PendingDoc::Open(_))
+                | Some(crate::app::PendingDoc::New(..))
+                | Some(crate::app::PendingDoc::NewEmpty(_))
+        );
+        let (save_label, discard_label) = if replacing {
+            (t("Сохранить"), t("Не сохранять"))
+        } else {
+            (t("Сохранить и закрыть"), t("Закрыть без сохранения"))
+        };
         // COMPACT: an egui Window's default is 340x420 and the
         // auto_sized() variant uses an INFINITE default size — clamped
         // to the whole available rect, which stretched this dialog
@@ -4635,40 +4939,69 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(t("Отмена")).clicked() {
+                        self.pending_doc = None;
                         self.close_dialog_now(&Dialog::ConfirmClose);
                     }
-                    if ui.button(t("Закрыть без сохранения")).clicked() {
-                        close_discard = true;
+                    if ui.button(discard_label).clicked() {
+                        discard = true;
                     }
-                    if ui.button(t("Сохранить и закрыть")).clicked() {
-                        close_save = true;
+                    if ui.button(save_label).clicked() {
+                        save = true;
                     }
                 });
             });
         if !open {
+            // the X button — the deferred action is dropped with the window
+            self.pending_doc = None;
             self.close_dialog_now(&Dialog::ConfirmClose);
         }
-        if close_save {
+        if save {
+            // the editors' unsaved edits go into the data first
+            self.commit_dirty_dialogs();
             if self.doc.filename.is_some() {
+                // whether a deferred action waits for this save (it
+                // is continued BY the save — the program must not close)
+                let deferred = self.pending_doc.is_some();
                 self.save_file(false);
-                // close ONLY when the save really succeeded (a failed
-                // save leaves dirty set — the status bar shows the
-                // error and the user can retry or discard explicitly)
-                if !self.doc.dirty {
+                // the program closes ONLY when the save really
+                // succeeded (a failed save leaves dirty set — the
+                // status bar shows the error and the user can retry or
+                // discard explicitly) and nothing else was deferred
+                if !self.doc.dirty && !deferred {
                     self.close_confirmed = true;
+                    self.close_dialog_now(&Dialog::ConfirmClose);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             } else {
-                // no file yet — the save-as dialog runs on a
-                // background thread; the user closes again after it
-                // finishes
+                // no file yet — the save-as dialog runs on a background
+                // thread; what happens after it (replace the document /
+                // close the program) is remembered and done by the save
+                // when it succeeds (W56-23: «Сохранить и закрыть» of a
+                // never-saved file used to leave the program open)
+                if self.pending_doc.is_none() {
+                    self.pending_doc = Some(crate::app::PendingDoc::Close);
+                }
                 self.request_file_dialog(
                     crate::filedlg::FileDialogRequest::SaveCollectionAs { file_name: None },
                 );
             }
-        } else if close_discard {
-            self.close_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if discard {
+            match self.pending_doc.take() {
+                Some(action) => {
+                    let is_close = matches!(action, crate::app::PendingDoc::Close);
+                    self.close_dialog_now(&Dialog::ConfirmClose);
+                    self.perform_pending(action);
+                    if is_close {
+                        self.close_confirmed = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                None => {
+                    self.close_confirmed = true;
+                    self.close_dialog_now(&Dialog::ConfirmClose);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
         }
     }
 
@@ -4714,6 +5047,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
     fn dialog_lend(&mut self, ctx: &egui::Context, id: i64) {
         let mut open = true;
         let mut do_lend = false;
+        let mut do_cancel = false;
         egui::Window::new(t("Выдача записи"))
 
             // language; a title-derived id made egui treat the window as
@@ -4740,17 +5074,33 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 ui.text_edit_singleline(&mut self.lend_due);
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(t("Выдать")).clicked() {
+                    // W56-35: an empty «Кому» cannot lend — the button is
+                    // disabled (it used to add an undo step and return)
+                    let can_lend = !self.lend_borrower.trim().is_empty();
+                    if ui
+                        .add_enabled(can_lend, egui::Button::new(t("Выдать")))
+                        .on_disabled_hover_text(t("Укажите, кому выдаётся запись."))
+                        .clicked()
+                    {
                         do_lend = true;
                     }
                     if ui.button(t("Отмена")).clicked() {
+                        do_cancel = true;
                     }
                 });
             });
-        if !open {
+        // W56-35: «Отмена» and [x] used to do NOTHING — the window could
+        // not be closed; the buffers are cleared with the window
+        if !open || do_cancel {
+            self.lend_borrower.clear();
+            self.lend_due.clear();
+            self.close_dialog_now(&Dialog::LendEntry(id));
         }
         if do_lend {
             self.lend_entry(id, &self.lend_borrower.clone(), &self.lend_due.clone());
+            self.lend_borrower.clear();
+            self.lend_due.clear();
+            self.close_dialog_now(&Dialog::LendEntry(id));
         }
     }
 
@@ -5063,7 +5413,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     .edit_wnd_h
                     .map(|h| (h - 139.0).clamp(160.0, 2000.0))
                     .unwrap_or(460.0);
-                let scroll_out = egui::ScrollArea::vertical()
+                let _scroll_out = egui::ScrollArea::vertical()
                     .auto_shrink([true; 2])
                     .max_height(scroll_h)
                     .show(ui, |ui| {
@@ -5344,7 +5694,21 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         self.edit_buf[idx].1 = val;
                                     }
                                 });
-                                self.edit_buf[idx].1 = new_rows.join("\u{2028}");
+                                // W56-32: write back only MEANINGFUL content: an
+                                // EMPTY table field used to turn into «::» (the
+                                // empty cells of the shown columns) on the very
+                                // first frame — the editor was «dirty» at once,
+                                // «Сохранить запись» lit up and closing asked
+                                // about unsaved changes for an untouched entry
+                                let joined = new_rows.join("\u{2028}");
+                                let any_cell = new_rows
+                                    .iter()
+                                    .any(|r| r.split("::").any(|c| !c.trim().is_empty()));
+                                if any_cell || !self.edit_buf[idx].1.is_empty() {
+                                    self.edit_buf[idx].1 = joined;
+                                } else {
+                                    self.edit_buf[idx].1 = String::new();
+                                }
                             }
                             FieldType::Link => {
                                 // entry links (LinkFieldWidget, C++ 69ccad2):
@@ -5475,11 +5839,15 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 // В ТОЧНОСТИ как список записей
                                                 // главного окна; галочка текущей
                                                 // записи — в КОНЕЦ текста
+                                                // W56-38: the selection belongs to
+                                                // THIS field's list only
+                                                let sel_here = self.link_sel_field.as_deref()
+                                                    == Some(fb.name.as_str())
+                                                    && self.link_sel_row == Some(row);
                                                 let resp = self
                                                     .full_width_selectable_with_check(
                                                         ui,
-                                                        self.link_sel_row == Some(row)
-                                                            || follow_view == Some(row),
+                                                        sel_here || follow_view == Some(row),
                                                         &text,
                                                         if is_self {
                                                             green_check.clone()
@@ -5493,8 +5861,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 // фон строки: выбранная строка
                                                 // списка связей — selection,
                                                 // обычная — фон окна
-                                                let bg = if self.link_sel_row == Some(row)
-                                                    || follow_view == Some(row)
+                                                let bg = if sel_here || follow_view == Some(row)
                                                 {
                                                     crate::breeze::pal().selection
                                                 } else {
@@ -5502,6 +5869,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 };
                                                 self.paint_emoji_over_text_bg(ui, &resp, &text, 0.0, bg);
                                                 if resp.clicked() {
+                                                    self.link_sel_field =
+                                                        Some(fb.name.clone());
                                                     self.link_sel_row = Some(row);
                                                     // open the linked entry in the
                                                     // VIEW mode (details panel)
@@ -5547,12 +5916,17 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                         // self-row (✓) — can be deleted and
                                         // moved up/down: the list order is
                                         // fully under the user's control
+                                        // W56-38: the buttons act on the
+                                        // selection of THIS field's list only
+                                        let sel_here = self.link_sel_field.as_deref()
+                                            == Some(fb.name.as_str())
+                                            && self.link_sel_row.is_some();
                                         if self
                                             .icon_button(
                                                 ui,
                                                 "tb-delete",
                                                 &t("Удалить"),
-                                                self.link_sel_row.is_some(),
+                                                sel_here,
                                             )
                                         {
                                             do_remove = self.link_sel_row;
@@ -5562,7 +5936,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 ui,
                                                 "tb-up",
                                                 &t("Вверх"),
-                                                self.link_sel_row.map(|r| r > 0).unwrap_or(false),
+                                                sel_here
+                                                    && self.link_sel_row
+                                                        .map(|r| r > 0)
+                                                        .unwrap_or(false),
                                             )
                                         {
                                             do_up = self.link_sel_row;
@@ -5572,9 +5949,10 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                 ui,
                                                 "tb-down",
                                                 &t("Вниз"),
-                                                self.link_sel_row
-                                                    .map(|r| r + 1 < ids.len())
-                                                    .unwrap_or(false),
+                                                sel_here
+                                                    && self.link_sel_row
+                                                        .map(|r| r + 1 < ids.len())
+                                                        .unwrap_or(false),
                                             )
                                         {
                                             do_down = self.link_sel_row;
@@ -5699,10 +6077,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     }
                     // save is enabled only when the buffer differs
                     // from the stored entry (add mode: until any field
-                    // is non-empty)
+                    // is non-empty). W56-33: the editor's own dirty
+                    // check decides — the bare buffer comparison kept the
+                    // button enabled for an untouched NEW entry (the first
+                    // frame fills every field into the buffer), and an
+                    // empty record was created
                     if ui
                         .add_enabled(
-                            self.edit_buf != self.edit_snapshot,
+                            self.entry_editor_dirty_id(id),
                             egui::Button::new(t("Сохранить запись")),
                         )
                         .clicked()
@@ -5727,10 +6109,14 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             }
         }
         if do_delete {
+            // W56-39: close the editor BEFORE deleting — closing the
+            // editor re-selects the edited entry; done AFTER the
+            // deletion it re-selected an entry that no longer existed
+            self.close_dialog_now(&Dialog::EditEntry(id));
             self.selected.clear();
             self.selected.insert(id);
             self.delete_selected();
-            self.close_dialog_now(&Dialog::EditEntry(id));
+            self.prune_selection();
         }
         if do_new {
             if self.entry_editor_dirty_id(id) {
@@ -5912,11 +6298,18 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                             if ui.button(t("Создать")).clicked() {
                                 do_add = true;
                             }
+                            // W56-34: mandatory fields (title, cdate, mdate)
+                            // cannot be removed — the button is disabled
+                            // for them instead of silently doing nothing
+                            let can_delete = sel_idx
+                                .map(|i| {
+                                    let n = self.fields_buf[i].borrow().name.clone();
+                                    !["title", "cdate", "mdate"].contains(&n.as_str())
+                                })
+                                .unwrap_or(false);
                             if ui
-                                .add_enabled(
-                                    sel_idx.is_some(),
-                                    egui::Button::new(t("Удалить")),
-                                )
+                                .add_enabled(can_delete, egui::Button::new(t("Удалить")))
+                                .on_disabled_hover_text(t("Поле «title», cdate и mdate нельзя удалить."))
                                 .clicked()
                             {
                                 do_delete = sel_idx;
@@ -6069,13 +6462,21 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                             (100, "Связи записей"),
                                         ];
                                         let cur_t = fb.field_type.to_int();
-                                        let pick = types
-                                            .iter()
-                                            .position(|(v, _)| *v == cur_t)
-                                            .unwrap_or(0);
-                                        let mut new_pick = pick;
+                                        // W56-30: a type the list does not know
+                                        // (5 «только чтение», 8 «таблица», 11
+                                        // «зависимое») is NOT silently turned
+                                        // into «Простой текст» any more: the
+                                        // combo shows it as an unknown type and
+                                        // the field keeps its type unless the
+                                        // user picks another one deliberately
+                                        let known = types.iter().position(|(v, _)| *v == cur_t);
+                                        let mut new_pick = known.unwrap_or(usize::MAX);
+                                        let shown = match known {
+                                            Some(k) => t(types[k].1),
+                                            None => tf("Другой тип ({})", &[&cur_t]),
+                                        };
                                         egui::ComboBox::from_id_salt("field-type-edit")
-                                            .selected_text(t(types[new_pick].1))
+                                            .selected_text(shown)
                                             .show_ui(ui, |ui| {
                                                 for (j, (_, tn)) in types.iter().enumerate() {
                                                     ui.selectable_value(
@@ -6085,7 +6486,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                                                     );
                                                 }
                                             });
-                                        if types[new_pick].0 != cur_t {
+                                        if new_pick < types.len() && types[new_pick].0 != cur_t {
                                             // type switched: only the
                                             // field_type changes; the
                                             // entries keep their stored
@@ -6248,19 +6649,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             self.open_dialog(Dialog::AddField);
         }
         if do_apply || do_ok {
-            // W54-9: буфер => doc: структура применяется ТОЛЬКО
-            // здесь (кнопки ОК/Применить); системные даты — в конец
-            self.doc.cur_mut().fields = self.fields_buf.clone();
-            self.doc.cur_mut().pin_system_fields_to_end();
-            self.doc.dirty = true;
-            self.status = t("Структура полей обновлена.").into();
-            // the structure was committed — the new baseline. Without
-            // this «Применить» stayed ENABLED after applying (the
-            // signature still differed from the stale snapshot)
-            self.take_fields_snapshot();
-            // коммит обновляет и backup (новая точка отката —
-            // текущая структура)
-            self.fields_backup = self.fields_buf.clone();
+            self.apply_fields_buffer();
         }
         if raise {
             self.raise_dialog(&Dialog::Fields);
@@ -6429,7 +6818,14 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                     .filter(|s| !s.is_empty())
                     .collect();
                 f.default_value = default_v.trim().to_string();
-                if f.field_type == crate::data::field::FieldType::Table {
+                // «Таблица» in the dialog creates a Table2 field (9) —
+                // the former check against Table (8) never matched, and
+                // new table fields got a single column (W56-31)
+                if matches!(
+                    f.field_type,
+                    crate::data::field::FieldType::Table
+                        | crate::data::field::FieldType::Table2
+                ) {
                     f.set_property("columns", "2");
                 }
                 // W54-9: новое поле идёт в РАБОЧИЙ БУФЕР окна
@@ -6513,6 +6909,17 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                                     }
                                 })
                                 .response;
+                            // W56-4: the frame's own response is a HOVER-only
+                            // area in egui-0.38 (`Frame::show` allocates it
+                            // with Sense::hover) — `clicked()` on it was never
+                            // true, so the tiles could not be selected. A real
+                            // click sensor over the tile rect (one id per
+                            // entry) makes the tile behave like a table row.
+                            let resp = ui.interact(
+                                resp.rect,
+                                resp.id.with(id),
+                                egui::Sense::click(),
+                            );
                             if resp.clicked() {
                                 let row = self
                                     .sorted_visible()
@@ -6638,6 +7045,21 @@ fn star_mesh(painter: &egui::Painter, center: egui::Pos2, radius: f32, fill: egu
         pts,
         egui::Stroke::new(1.2, fill),
     )));
+}
+
+/// Whether a URL-field value already carries a scheme (`http:`,
+/// `ftp:`, `mailto:`, `file:` …): a run of ASCII letters followed by a
+/// colon and something that is NOT a port number. `example.com`,
+/// `www.site.ru` and `localhost:8080` (a port, not a scheme) get
+/// `https://` prefixed by the caller.
+fn has_url_scheme(s: &str) -> bool {
+    let s = s.trim();
+    let Some(i) = s.find(':') else {
+        return false;
+    };
+    let (scheme, rest) = (&s[..i], &s[i + 1..]);
+    let letters = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic());
+    letters && !rest.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// Parse a stored rating value ("3", "3.5"; the half-star picker
@@ -6885,7 +7307,6 @@ mod tests {
     }
 
 
-    use super::*;
 
     ///
     /// become 3.5 (the old i64 parse produced 0 and the table showed
@@ -7028,4 +7449,396 @@ mod w53_tests {
     }
 }
 
+}
+
+/// Headless end-to-end checks of the entry list: real pointer events
+/// fed into an egui Context (no window, no GPU) must select a row and
+/// open it in the details panel. Regression for the stage-55 breakage:
+/// the row took the `response` of its `ui.horizontal` CONTAINER — a
+/// hover-only area in egui-0.38 — instead of the button's own one, so
+/// `clicked()` was never true and a click on an entry did nothing.
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    const SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
+
+    /// One frame of the main window with the given input events.
+    /// There is no GPU painter here, so the texture uploads of the
+    /// frame are dropped the way egui's own `__run_test_ui` does.
+    fn frame(app: &mut TellicoApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| app.draw(ui))
+            .drop_without_applying_deltas();
+    }
+
+    /// A real click at `pos`: move there, press, release, settle.
+    fn click_at(
+        app: &mut TellicoApp,
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) {
+        let ev = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(app, ctx, vec![ev(true)]);
+        frame(app, ctx, vec![ev(false)]);
+        frame(app, ctx, vec![]);
+    }
+
+    /// Three books, nothing selected — the state after a file load.
+    fn books() -> TellicoApp {
+        let mut app = TellicoApp::new_for_test();
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        for title in ["Книга одна", "Книга две", "Книга три"] {
+            app.add_entry(&[("title".into(), title.into())]);
+        }
+        app.selected.clear();
+        app.current_entry = None;
+        app
+    }
+
+    /// Scan the list area (first column, under the header) with real
+    /// clicks until a row responds; returns the y that hit.
+    fn find_row_y(
+        app: &mut TellicoApp,
+        ctx: &egui::Context,
+        button: egui::PointerButton,
+        hit: impl Fn(&TellicoApp) -> bool,
+    ) -> Option<f32> {
+        let mut y = 90.0;
+        while y < 400.0 {
+            click_at(app, ctx, egui::pos2(300.0, y), button);
+            if hit(app) {
+                return Some(y);
+            }
+            y += 6.0;
+        }
+        None
+    }
+
+    #[test]
+    fn click_on_entry_row_opens_it_in_details() {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
+        let mut app = books();
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert!(app.current_entry.is_none(), "nothing is shown before a click");
+        assert!(app.selected.is_empty());
+
+        let y = find_row_y(&mut app, &ctx, egui::PointerButton::Primary, |a| {
+            a.current_entry.is_some()
+        })
+        .expect("a click on an entry row must open the entry for viewing");
+        let shown = app.current_entry.expect("the clicked entry is shown");
+        assert!(app.selected.contains(&shown), "the clicked row is selected");
+        assert_eq!(app.selected.len(), 1, "a plain click selects exactly one row");
+        assert!(app.doc.find_entry(shown).is_some(), "a real entry of the document");
+
+        // a click on ANOTHER row switches the shown entry
+        let mut y2 = y + 6.0;
+        while y2 < 400.0 {
+            click_at(&mut app, &ctx, egui::pos2(300.0, y2), egui::PointerButton::Primary);
+            if app.current_entry != Some(shown) {
+                break;
+            }
+            y2 += 6.0;
+        }
+        assert_ne!(
+            app.current_entry,
+            Some(shown),
+            "clicking another row shows that other entry"
+        );
+        assert!(app.selected.len() == 1);
+    }
+
+    #[test]
+    fn right_click_on_entry_row_opens_its_menu() {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        let mut app = books();
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let y = find_row_y(&mut app, &ctx, egui::PointerButton::Secondary, |a| {
+            a.entry_menu.is_some()
+        })
+        .expect("a right-click on an entry row must open the entry context menu");
+        assert!(y > 0.0);
+        let (id, _) = app.entry_menu.unwrap();
+        assert!(app.doc.find_entry(id).is_some(), "the menu is about a real entry");
+    }
+}
+
+/// W56: headless checks of the stage-56 UI fixes.
+#[cfg(test)]
+mod w56_ui_tests {
+    use super::*;
+    use crate::app::PendingDoc;
+
+    const SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
+
+    fn frame(app: &mut TellicoApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| app.draw(ui))
+            .drop_without_applying_deltas();
+    }
+
+    fn click_at(app: &mut TellicoApp, ctx: &egui::Context, pos: egui::Pos2) {
+        let ev = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(app, ctx, vec![ev(true)]);
+        frame(app, ctx, vec![ev(false)]);
+        frame(app, ctx, vec![]);
+    }
+
+    fn press(app: &mut TellicoApp, ctx: &egui::Context, key: egui::Key) {
+        frame(
+            app,
+            ctx,
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                modifiers: egui::Modifiers::NONE,
+                repeat: false,
+                pressed: true,
+            }],
+        );
+        frame(app, ctx, vec![]);
+    }
+
+    fn books() -> TellicoApp {
+        let mut app = TellicoApp::new_for_test();
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        for title in ["Книга одна", "Книга две", "Книга три"] {
+            app.add_entry(&[("title".into(), title.into())]);
+        }
+        app.selected.clear();
+        app.current_entry = None;
+        app
+    }
+
+    fn setup() -> (TellicoApp, egui::Context) {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
+        (books(), ctx)
+    }
+
+    /// A click on an icon-view tile selects the entry and opens the
+    /// details panel (the tiles were hover-only before).
+    #[test]
+    fn icon_view_tiles_are_clickable() {
+        let (mut app, ctx) = setup();
+        app.view_icons = true;
+        for _ in 0..4 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let mut hit = false;
+        'outer: for x in [260.0, 330.0, 400.0, 470.0] {
+            let mut y = 100.0;
+            while y < 320.0 {
+                click_at(&mut app, &ctx, egui::pos2(x, y));
+                if app.current_entry.is_some() {
+                    hit = true;
+                    break 'outer;
+                }
+                y += 8.0;
+            }
+        }
+        assert!(hit, "a click on a tile must open the entry for viewing");
+        assert_eq!(app.selected.len(), 1);
+    }
+
+    /// Delete opens «Удаление записей» only in the bare main window —
+    /// not with a dialog open.
+    #[test]
+    fn delete_key_ignores_open_dialogs() {
+        let (mut app, ctx) = setup();
+        app.select_entry(1, 0);
+        app.open_dialog(Dialog::About);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        press(&mut app, &ctx, egui::Key::Delete);
+        assert!(!app.dialog_z.contains(&Dialog::ConfirmDelete), "Delete belongs to the open dialog");
+        app.close_dialog_now(&Dialog::About);
+        frame(&mut app, &ctx, vec![]);
+        press(&mut app, &ctx, egui::Key::Delete);
+        assert!(app.dialog_z.contains(&Dialog::ConfirmDelete), "in the bare window Delete asks to delete the selection");
+    }
+
+    /// Switching the collection with a DIRTY entry editor open asks
+    /// first and performs the switch after the answer.
+    #[test]
+    fn switch_with_dirty_editor_asks_first() {
+        let (mut app, _ctx) = setup();
+        app.create_collection_in_file(crate::data::collection::CollectionType::Video, "Фильмы");
+        app.switch_collection(0);
+        app.open_dialog(Dialog::EditEntry(1));
+        // an unsaved edit in the editor
+        app.edit_buf.push(("author".into(), "Иванов".into()));
+        assert!(app.entry_editor_dirty_id(1));
+        app.switch_collection(1);
+        assert_eq!(app.doc.active, 0, "the switch waits for the answer");
+        assert_eq!(app.warn_close, Some(Dialog::EditEntry(1)), "the editor's unsaved changes are asked about");
+        assert!(matches!(app.pending_doc, Some(PendingDoc::SwitchCollection(1))));
+        // «discard» — as the warning window does it: the buffers are
+        // re-read from the entry, the editor closes, the switch continues
+        app.warn_close = None;
+        app.begin_edit(1);
+        app.close_dialog_now(&Dialog::EditEntry(1));
+        app.continue_pending_switch();
+        assert_eq!(app.doc.active, 1, "the deferred switch ran");
+        assert!(app.pending_doc.is_none());
+    }
+
+    /// The fields editor shows the ACTIVE collection's fields every
+    /// time it opens — never the buffer of a previous session.
+    #[test]
+    fn fields_editor_rebinds_to_the_shown_collection() {
+        let (mut app, _ctx) = setup();
+        app.open_fields_dialog();
+        let books_sig = app.fields_signature();
+        app.close_dialog_now(&Dialog::Fields);
+        app.create_collection_in_file(crate::data::collection::CollectionType::Video, "Фильмы");
+        app.open_fields_dialog();
+        assert_eq!(app.fields_signature(), app.buf_signature(), "the buffer is the video collection's structure");
+        assert_ne!(app.buf_signature(), books_sig, "not the book collection's one");
+        assert!(!app.fields_editor_dirty(), "freshly opened — clean");
+    }
+
+    #[test]
+    fn url_scheme_detection() {
+        assert!(has_url_scheme("http://example.com"));
+        assert!(has_url_scheme("ftp://files.example.com"));
+        assert!(has_url_scheme("mailto:a@b.c"));
+        assert!(has_url_scheme("file:///tmp/x"));
+        assert!(!has_url_scheme("example.com"));
+        assert!(!has_url_scheme("www.site.ru/book"));
+        assert!(!has_url_scheme("localhost:8080/page"));
+        assert!(!has_url_scheme("Книга"));
+    }
+}
+
+/// W56-43: the deferred TODO item — dragging the LEFT edge of a dialog
+/// past its minimum size must not move the window.
+#[cfg(test)]
+mod edge_drag_tests {
+    use super::*;
+
+    const SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
+
+    fn frame(app: &mut TellicoApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            events,
+            ..Default::default()
+        };
+        // what eframe does before every frame: the app's input hook
+        // (the pointer limit of the minimum-size edge fix lives there)
+        eframe::App::raw_input_hook(app, ctx, &mut raw);
+        ctx.run_ui(raw, |ui| app.draw(ui))
+            .drop_without_applying_deltas();
+    }
+
+    /// The only big dialog window on screen.
+    fn window_rect(ctx: &egui::Context) -> Option<(egui::LayerId, egui::Rect)> {
+        ctx.memory(|m| {
+            m.areas()
+                .visible_layer_ids()
+                .into_iter()
+                .filter_map(|layer| {
+                    if !matches!(layer.order, egui::Order::Middle | egui::Order::Foreground) {
+                        return None;
+                    }
+                    let r = egui::AreaState::load(ctx, layer.id)?.rect();
+                    (r.width() > 200.0 && r.height() > 100.0).then_some((layer, r))
+                })
+                .next()
+        })
+    }
+
+    #[test]
+    fn left_edge_drag_at_min_size_keeps_the_window_in_place() {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        let mut app = TellicoApp::new_for_test();
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        app.open_dialog(Dialog::EditEntry(0));
+        for _ in 0..5 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let (layer, r0) = window_rect(&ctx).expect("the entry editor window is on screen");
+        // grab the LEFT edge and drag it far to the right — way past the
+        // minimum width
+        let grab = egui::pos2(r0.left() + 2.0, r0.center().y);
+        let mut p = grab;
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(p)]);
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for _ in 0..30 {
+            p.x += 12.0;
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(p)]);
+        }
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let r1 = egui::AreaState::load(&ctx, layer.id).expect("still on screen").rect();
+        // a left-edge drag shrinks the window towards its RIGHT edge…
+        assert!(
+            r1.width() < r0.width() && r1.width() > 100.0,
+            "the window shrank to its minimum: {} -> {}",
+            r0.width(),
+            r1.width()
+        );
+        // …and never moves the window: the RIGHT edge (and the top) stay
+        // put. Before the fix the window «ran away» to the right by the
+        // whole overshoot of the drag (e.g. 320..780 -> 680..1100).
+        assert!(
+            (r1.right() - r0.right()).abs() <= 1.0 && (r1.top() - r0.top()).abs() <= 1.0,
+            "the window stays in place (was {:?}, now {:?}) — the minimum-size drag must not move it",
+            r0,
+            r1
+        );
+    }
 }

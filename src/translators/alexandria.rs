@@ -206,6 +206,8 @@ fn clean(value: &mut String) {
 mod tests {
     use super::*;
 
+    // a sample kept for future tests of the YAML reader
+    #[allow(dead_code)]
     const YAML: &str = "--- \n- title: Perdido Street Station\n- authors:\n  - China Miéville\n  - Someone Else\n- edition: Hardcover\n- isbn: 0333914934\n- publisher: Macmillan\n- publishing_year: 2000\n- notes:\n  A great book\n  with two paragraphs\n- n/a: whatever\n";
 
     // Alexandria actually uses "field: value" lines, not "- field:";

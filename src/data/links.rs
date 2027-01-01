@@ -503,11 +503,20 @@ pub fn collection_removed(doc: &mut Document, coll_idx: usize) {
     if doc.collections.is_empty() {
         return;
     }
-    // ПЕРЕКЛЮЧЕНИЕ НА СЛЕДУЮЩУЮ ПО СПИСКУ: удалён i-я — активной
-    // становится ЗАНИМАЮЩАЯ ЕЁ МЕСТО (бывший следующий; был
-    // «первой»/«последней» — списки показывали НЕ ту коллекцию).
-    // Удалена последняя — активная = предпоследняя (новая последняя)
-    doc.active = coll_idx.min(doc.collections.len() - 1);
+    // ПЕРЕКЛЮЧЕНИЕ НА СЛЕДУЮЩУЮ ПО СПИСКУ — только когда удалили
+    // АКТИВНУЮ коллекцию: её место занимает соседка (тот же индекс,
+    // кламп к концу списка; удалена последняя — активная = новая
+    // последняя).
+    // W56-9: при удалении НЕ активной коллекции показ остаётся на
+    // выбранной пользователем коллекции (прежде безусловный
+    // «active = coll_idx» переключал показ на чужую коллекцию);
+    // если удалённая стояла РАНЬШЕ активной — показ просто сдвигается
+    // на индекс вниз (это та же самая коллекция).
+    if coll_idx == doc.active {
+        doc.active = doc.active.min(doc.collections.len() - 1);
+    } else if coll_idx < doc.active {
+        doc.active -= 1;
+    }
 }
 
 #[cfg(test)]
@@ -977,25 +986,46 @@ mod tests {
     /// если удаляли хвостовую); записи показываются ЕЁ — не «первой»
     #[test]
     fn collection_removed_activates_next_in_list() {
-        let mut doc = book_collection();
-        let ci1 = add_comics(&mut doc, "Комиксы 1");
-        let ci2 = add_comics(&mut doc, "Комиксы 2");
-        let ci3 = add_comics(&mut doc, "Комиксы 3");
-        assert_eq!((doc.collections.len(), ci1, ci2, ci3), (4, 1, 2, 3));
+        // [Books, Комиксы 1, Комиксы 2, Комиксы 3]
+        let fresh = || {
+            let mut doc = book_collection();
+            add_comics(&mut doc, "Комиксы 1");
+            add_comics(&mut doc, "Комиксы 2");
+            add_comics(&mut doc, "Комиксы 3");
+            doc
+        };
+        // W56-9: удалили НЕ активную — показ остаётся на своей
+        // коллекции (прежде он «перепрыгивал» на чужую, вставшую на тот
+        // же индекс)
+        let mut doc = fresh();
+        let books_title = doc.collections[0].title.clone();
         doc.active = 0;
-        // удаляем ВТОРУЮ (Комиксы 1): активной должна стать та,
-        // что встала на её индекс (бывшая «Комиксы 2»)
         collection_removed(&mut doc, 1);
-        assert_eq!(doc.active, 1, "активна ЗАНИМАЮЩАЯ МЕСТО коллекция");
-        assert_eq!(
-            doc.collections[doc.active].title, "Комиксы 2",
-            "показываются записи переключённой коллекции"
-        );
-        // удаляем ХВОСТОВУЮ (последнюю): активной становится
-        // ПРЕДПОСЛЕДНЯЯ (новая последняя)
-        let last = doc.collections.len() - 1;
-        collection_removed(&mut doc, last);
+        assert_eq!(doc.active, 0, "не активную удалили — показ не меняется");
+        assert_eq!(doc.collections[doc.active].title, books_title);
+        collection_removed(&mut doc, 2);
+        assert_eq!(doc.active, 0);
+        // удалили АКТИВНУЮ, последнюю в списке — активной становится
+        // соседка, занявшая её место (новая последняя)
+        let mut doc = fresh();
+        doc.active = doc.collections.len() - 1;
+        let a = doc.active;
+        collection_removed(&mut doc, a);
         assert_eq!(doc.active, doc.collections.len() - 1);
+        assert_eq!(doc.collections[doc.active].title, "Комиксы 2");
+        // удалили РАНЬШЕ активной — показ остаётся на ТОЙ ЖЕ коллекции
+        // (её индекс просто сдвинулся вниз)
+        let mut doc = fresh();
+        doc.active = 2;
+        let shown = doc.collections[doc.active].title.clone();
+        collection_removed(&mut doc, 0);
+        assert_eq!(doc.active, 1, "индекс показа сдвинулся вниз");
+        assert_eq!(doc.collections[doc.active].title, shown);
+        // удалили АКТИВНУЮ в середине — её место занимает соседка
+        let mut doc = fresh();
+        doc.active = 1;
+        collection_removed(&mut doc, 1);
+        assert_eq!(doc.active, 1);
         assert_eq!(doc.collections[doc.active].title, "Комиксы 2");
     }
 

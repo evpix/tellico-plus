@@ -58,6 +58,53 @@ pub enum Dialog {
     LinkGroups,
 }
 
+/// A document-changing action deferred until the user answers an
+/// unsaved-changes prompt: replacing the document (open / create) is
+/// asked about with the «Сохранить изменения?» window when the current
+/// document is dirty; switching or creating a collection is asked
+/// about with the «Несохранённые изменения» window when an open editor
+/// has unsaved edits. The action runs after «save» or «discard», and
+/// is dropped on «cancel».
+#[derive(Debug, Clone)]
+pub enum PendingDoc {
+    /// open the file as the new document
+    Open(PathBuf),
+    /// a new file with one collection of the type and name
+    New(CollectionType, String),
+    /// a new file with a completely EMPTY collection of the name
+    NewEmpty(String),
+    /// show another collection of this file
+    SwitchCollection(usize),
+    /// create a collection in this file (type, name)
+    CreateCollection(CollectionType, String),
+    /// create a completely EMPTY collection in this file (name)
+    CreateEmptyCollection(String),
+    /// close the program once the save succeeded
+    Close,
+}
+
+/// A pointer drag being tracked for the minimum-size edge fix (W56-43).
+#[derive(Debug, Clone)]
+pub struct EdgeDrag {
+    /// where the pointer was pressed
+    pub press: egui::Pos2,
+    /// the window whose edge was grabbed: layer and rect at the press
+    pub grab: Option<(egui::LayerId, egui::Rect)>,
+    /// the press was on the LEFT edge of the window
+    pub left: bool,
+    /// … or on its TOP edge
+    pub top: bool,
+    /// the pointer limit once an edge cannot shrink further
+    pub cap: Option<egui::Pos2>,
+    /// the previous frame's pointer position and window size (to
+    /// notice the edge «stalling» while the pointer keeps moving)
+    pub prev: Option<(egui::Pos2, egui::Vec2)>,
+    /// consecutive frames in which the pointer moved on but the size
+    /// did not follow (egui applies a resize one frame late — one such
+    /// frame is normal, two in a row mean the minimum is reached)
+    pub stall: u32,
+}
+
 /// Undo history entry: a snapshot of the whole file data.
 struct UndoItem {
     label: String,
@@ -162,6 +209,17 @@ pub struct TellicoApp {
     pub warn_new_after: bool,
     /// after answering the unsaved warning, open this dialog
     pub warn_open_after: Option<Dialog>,
+    /// W56-11: an action waiting for the answer to an unsaved-changes
+    /// prompt (see [`PendingDoc`]) — a document replacement or a
+    /// collection switch continues after «save»/«discard» only
+    pub pending_doc: Option<PendingDoc>,
+    /// W56-43: the current pointer drag: where it started, the rects of
+    /// the dialog windows at that moment, which of their LEFT/TOP edges
+    /// it grabbed, and — once an edge reached the minimum size — the
+    /// pointer position it must not go beyond (egui 0.38 moves the whole
+    /// window when an edge is dragged past the minimum size; the input
+    /// hook stops the pointer there, so egui never sees the overshoot)
+    pub edge_drag: Option<EdgeDrag>,
     /// pending TELLICO_SHOT mode (applied after the window settles)
     pub shot_mode: String,
     /// frames drawn (to defer test dialogs until the window is sized)
@@ -254,6 +312,10 @@ pub struct TellicoApp {
     pub field_sel: Option<String>,
     /// selected row in the entry-links editor (LinkFieldWidget)
     pub link_sel_row: Option<usize>,
+    /// W56-38: the Link field whose list holds the selected row — the
+    /// selection is keyed by (field, row); with two Link fields the
+    /// buttons of one list acted on the other list's row
+    pub link_sel_field: Option<String>,
     /// whether the "add link" entry picker is open
     pub link_pick_open: bool,
     /// live search query of the "Добавить связь" entry picker
@@ -335,6 +397,12 @@ pub struct TellicoApp {
     pub filter_match_all: bool,
     /// the active named filter from the collection
     pub active_filter: Option<String>,
+    /// W56-17: the rules applied by «Коллекция → Фильтр → Применить» —
+    /// the entry list keeps only the matching records while this is
+    /// set (None = no rule filter; the quick-search text applies on
+    /// top of it either way). Formerly the dialog built the filter and
+    /// dropped it: «Применить» changed nothing but the status text.
+    pub active_filter_rules: Option<crate::data::filter::Filter>,
     // ---- report dialog state (reportdialog.cpp) ----
     pub report_kind: crate::charts::ReportType,
     pub report_field: String,
@@ -383,6 +451,8 @@ impl TellicoApp {
             edit_snapshot: Vec::new(),
             warn_new_after: false,
             warn_open_after: None,
+            pending_doc: None,
+            edge_drag: None,
             shot_mode: String::new(),
             frame_count: 0,
             last_geometry: None,
@@ -425,6 +495,7 @@ impl TellicoApp {
             field_editor: Vec::new(),
             field_sel: None,
             link_sel_row: None,
+            link_sel_field: None,
             link_pick_open: false,
             new_coll_name: String::new(),
             rename_coll_pick: 0,
@@ -461,6 +532,7 @@ impl TellicoApp {
             filter_rules: Vec::new(),
             filter_match_all: true,
             active_filter: None,
+            active_filter_rules: None,
             report_kind: crate::charts::ReportType::GroupSummary,
             report_field: String::new(),
             export_format: "CSV".into(),
@@ -491,6 +563,8 @@ impl TellicoApp {
             edit_snapshot: Vec::new(),
             warn_new_after: false,
             warn_open_after: None,
+            pending_doc: None,
+            edge_drag: None,
             shot_mode: String::new(),
             frame_count: 0,
             last_geometry: None,
@@ -533,6 +607,7 @@ impl TellicoApp {
             field_editor: Vec::new(),
             field_sel: None,
             link_sel_row: None,
+            link_sel_field: None,
             link_pick_open: false,
             new_coll_name: String::new(),
             rename_coll_pick: 0,
@@ -569,6 +644,7 @@ impl TellicoApp {
             filter_rules: Vec::new(),
             filter_match_all: true,
             active_filter: None,
+            active_filter_rules: None,
             report_kind: crate::charts::ReportType::GroupSummary,
             report_field: String::new(),
             export_format: "CSV".into(),
@@ -717,8 +793,13 @@ impl TellicoApp {
                 label: item.label.clone(),
                 doc: redo_snap,
             });
-            self.status = format!("Undo: {}", item.label);
+            self.status = crate::i18n::tf("Отменено: {}", &[&item.label]);
             self.doc.dirty = true;
+            // W56-10: the restored snapshot may lack the entries the
+            // selection and the details panel point at (e.g. the added
+            // entry was undone) — drop them instead of showing
+            // «Запись больше не существует.» and deleting phantoms
+            self.prune_selection();
         }
     }
 
@@ -732,8 +813,32 @@ impl TellicoApp {
                 label: item.label,
                 doc: undo_snap,
             });
-            self.status = "Redo".into();
+            self.status = crate::i18n::t("Повторено.");
             self.doc.dirty = true;
+            self.prune_selection();
+        }
+    }
+
+    /// Whether the undo / redo stacks hold anything (the menu items
+    /// are disabled otherwise instead of silently doing nothing).
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Drop the selected ids and the shown entry when they no longer
+    /// exist anywhere in the document (after undo/redo, a collection
+    /// removal, an import…).
+    pub(crate) fn prune_selection(&mut self) {
+        self.selected
+            .retain(|id| self.doc.find_entry(*id).is_some());
+        if let Some(id) = self.current_entry {
+            if self.doc.find_entry(id).is_none() {
+                self.current_entry = None;
+            }
         }
     }
 
@@ -810,13 +915,99 @@ impl TellicoApp {
     /// given at creation,
     pub fn new_file(&mut self, t: CollectionType, name: &str) {
         self.doc = Document::new_named(t, name);
+        self.after_document_replaced();
+        self.status = crate::i18n::tf("Создан файл с коллекцией «{}».", &[&name]);
+    }
+
+    /// Replace the current document (open a file, create a new file).
+    /// With UNSAVED changes the action is deferred: the
+    /// «Сохранить изменения?» window asks first — «save» saves and
+    /// continues, «discard» continues, «cancel» drops the action. Until
+    /// W56-11 «Открыть», «Открыть недавние», Ctrl+O and «Создать файл»
+    /// replaced the document silently and the edits were gone.
+    pub fn replace_document(&mut self, action: PendingDoc) {
+        if self.doc.dirty {
+            self.pending_doc = Some(action);
+            self.open_dialog(Dialog::ConfirmClose);
+            return;
+        }
+        self.perform_pending(action);
+    }
+
+    /// Run a deferred action (the unsaved-changes question is already
+    /// answered, or was not needed).
+    pub fn perform_pending(&mut self, action: PendingDoc) {
+        match action {
+            PendingDoc::Open(p) => self.open_file(&p),
+            PendingDoc::New(t, name) => self.new_file(t, &name),
+            PendingDoc::NewEmpty(name) => self.new_file_empty(&name),
+            PendingDoc::SwitchCollection(idx) => self.switch_collection(idx),
+            PendingDoc::CreateCollection(t, name) => {
+                self.create_collection_in_file(t, &name)
+            }
+            PendingDoc::CreateEmptyCollection(name) => {
+                self.create_empty_collection_in_file(&name)
+            }
+            // handled by continue_after_save alone
+            PendingDoc::Close => {}
+        }
+    }
+
+    /// The first open dialog with unsaved changes, if any (an entry
+    /// editor or the fields editor whose buffers differ from the data).
+    pub(crate) fn dirty_open_dialog(&self) -> Option<Dialog> {
+        self.dialog_z
+            .iter()
+            .find(|d| self.dialog_is_dirty(d))
+            .cloned()
+    }
+
+    /// Ask about the unsaved edits of an open dialog before an action
+    /// that would close it; the action continues after the answer.
+    /// Returns true when the prompt was shown (the caller must stop).
+    pub(crate) fn warn_before_closing_editor(&mut self, action: PendingDoc) -> bool {
+        match self.dirty_open_dialog() {
+            Some(d) => {
+                self.pending_doc = Some(action);
+                self.warn_close = Some(d);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// After the document was replaced (open / new): every window of
+    /// the previous document closes — an entry editor left open would
+    /// keep the OLD file's entry ids, which restart at 1 in every file,
+    /// and saving it would overwrite an unrelated entry of the new
+    /// file. The selection, the shown entry, the undo history and the
+    /// cover cache belong to the old document too.
+    /// Put a path on top of the in-memory recent list without
+    /// duplicating it (the list used to show the same file twice).
+    pub(crate) fn push_recent(&mut self, path: &std::path::Path) {
+        let p = path.to_path_buf();
+        self.recent_files.retain(|x| *x != p);
+        self.recent_files.insert(0, p);
+    }
+
+    pub(crate) fn after_document_replaced(&mut self) {
+        self.dialog_z.clear();
+        self.dialog = Dialog::None;
+        self.warn_close = None;
+        self.warn_open_after = None;
+        self.warn_new_after = false;
+        self.link_pick_open = false;
+        self.link_edit_field = None;
+        self.entry_menu = None;
+        self.edit_id = 0;
+        self.edit_buf.clear();
+        self.edit_snapshot.clear();
         self.selected.clear();
         self.current_entry = None;
         self.undo.clear();
         self.redo.clear();
         self.pick_default_group_field();
         self.cover_textures.clear();
-        self.status = crate::i18n::tf("Создан файл с коллекцией «{}».", &[&name]);
     }
 
     /// «Создать файл» with a completely EMPTY collection (
@@ -838,12 +1029,7 @@ impl TellicoApp {
         c.title = name.to_string();
         self.doc.collections.push(c);
         self.doc.next_entry_id = 1;
-        self.selected.clear();
-        self.current_entry = None;
-        self.undo.clear();
-        self.redo.clear();
-        self.pick_default_group_field();
-        self.cover_textures.clear();
+        self.after_document_replaced();
         self.status = crate::i18n::tf("Создан файл с коллекцией «{}».", &[&name]);
     }
 
@@ -851,13 +1037,77 @@ impl TellicoApp {
     /// the CURRENT file and switch to it. Undoable like every data
     /// change.
     pub fn create_collection_in_file(&mut self, t: CollectionType, name: &str) {
+        // an open editor with unsaved edits is closed by the switch to
+        // the new collection — ask first (W56-12), continue after
+        if self.warn_before_closing_editor(PendingDoc::CreateCollection(t, name.to_string())) {
+            return;
+        }
         self.push_undo("Create collection");
         let mut c = Collection::new(t);
         crate::collections::add_default_fields(&mut c);
         c.title = name.to_string();
+        let active_before = self.doc.active;
         self.doc.add_collection(c);
-        self.switch_collection(self.doc.collections.len() - 1);
+        // add_collection already made the new collection ACTIVE; the
+        // reset a collection switch performs (selection, shown entry,
+        // grouping, the editors of the previous collection) must run
+        // for it too — switch_collection returns early on the same
+        // index, and the old collection's selection stayed (W56-14:
+        // Delete then removed invisible entries of the old collection)
+        self.leave_collection_editors();
+        self.after_collection_switch(active_before);
         self.status = crate::i18n::tf("Создана коллекция «{}».", &[&name]);
+    }
+
+    /// «Пустая коллекция» created INSIDE the current file: no default
+    /// fields, no type binding — the user builds the fields through
+    /// «Поля коллекции». Undoable; the view switches to it.
+    pub fn create_empty_collection_in_file(&mut self, name: &str) {
+        if self.warn_before_closing_editor(PendingDoc::CreateEmptyCollection(name.to_string())) {
+            return;
+        }
+        self.push_undo("Create collection");
+        let mut c = Collection::new(CollectionType::Base);
+        c.title = name.to_string();
+        let active_before = self.doc.active;
+        self.doc.add_collection(c);
+        // the selection/grouping reset of a switch (add_collection
+        // already made the new collection active — W56-14)
+        self.leave_collection_editors();
+        self.after_collection_switch(active_before);
+        self.status = crate::i18n::tf("Создана коллекция «{}».", &[&name]);
+    }
+
+    /// Close the entry editor and the link picker of the collection
+    /// that is being left (they edit entries that will not be shown),
+    /// and re-bind the fields editor to the collection being shown.
+    fn leave_collection_editors(&mut self) {
+        let stale: Vec<Dialog> = self
+            .dialog_z
+            .iter()
+            .cloned()
+            .filter(|d| matches!(d, Dialog::EditEntry(_)))
+            .collect();
+        for d in stale {
+            self.close_dialog_now(&d);
+        }
+        if matches!(self.dialog, Dialog::EditEntry(_)) {
+            self.dialog = Dialog::None;
+        }
+        self.edit_id = 0;
+        self.edit_buf.clear();
+        self.edit_snapshot.clear();
+        self.link_pick_open = false;
+        self.link_edit_field = None;
+        self.prune_selection();
+        // the fields editor shows the ACTIVE collection: its buffer
+        // must follow the switch, otherwise «OK» would write the
+        // previous collection's field structure over the new one. A
+        // dirty fields editor keeps its edits — the switch must not
+        // silently drop them (the caller asks about them first)
+        if self.dialog_z.contains(&Dialog::Fields) && !self.dialog_is_dirty(&Dialog::Fields) {
+            self.open_fields_dialog();
+        }
     }
 
     /// «Удалить коллекцию»: remove the collection from the file.
@@ -866,7 +1116,10 @@ impl TellicoApp {
     /// drop below two members zero out), then the collection itself
     /// goes — undoable.
     pub fn remove_collection_at(&mut self, idx: usize) {
-        if self.doc.collections.len() <= 1 {
+        // W56-13: an index the list no longer has (undo changed the
+        // collections while the dialog was open) must not index the
+        // vector — it would remove the wrong one or panic
+        if idx >= self.doc.collections.len() || self.doc.collections.len() <= 1 {
             return;
         }
         self.push_undo("Delete collection");
@@ -874,6 +1127,15 @@ impl TellicoApp {
         let active_before = self.doc.active;
         crate::data::links::collection_removed(&mut self.doc, idx);
         self.after_collection_switch(active_before);
+        if idx == active_before {
+            // the SHOWN collection is gone — so are its selection and
+            // the entry in the details panel (they used to survive and
+            // the panel showed «Запись больше не существует.»)
+            self.selected.clear();
+            self.current_entry = None;
+        }
+        self.drop_stale_editors();
+        self.prune_selection();
         // ГРУППЫ: если удалили АКТИВНУЮ коллекцию, active остаётся
         // ТЕМ ЖЕ индексом (занимает её место) — after_collection_
         // switch выходит по раннему возврату, group_field НЕ
@@ -939,41 +1201,65 @@ impl TellicoApp {
         if idx >= self.doc.collections.len() || idx == self.doc.active {
             return;
         }
+        // an open editor with unsaved edits is closed by the switch —
+        // ask first (W56-12: the combo box and the link rows used to
+        // discard the edits silently), the switch continues after
+        if self.warn_before_closing_editor(PendingDoc::SwitchCollection(idx)) {
+            return;
+        }
+        self.show_collection(idx);
+    }
+
+    /// Show another collection of this file without any prompt (the
+    /// dirty check, when needed, is the caller's — see
+    /// [`Self::switch_collection`]): the entry editors of the previous
+    /// collection close, the selection / the shown entry / the grouping
+    /// reset to the new one.
+    pub(crate) fn show_collection(&mut self, idx: usize) {
+        if idx >= self.doc.collections.len() || idx == self.doc.active {
+            return;
+        }
         let active_before = self.doc.active;
         self.doc.active = idx;
-        // close the editor and the picker of the old collection —
-        // they edit entries that are no longer shown
-        self.dialog_z.retain(|d| !matches!(d, Dialog::EditEntry(_)));
-        if matches!(self.dialog, Dialog::EditEntry(_)) {
-            self.dialog = Dialog::None;
-        }
-        self.edit_id = 0;
-        self.edit_buf.clear();
-        self.edit_snapshot.clear();
-        self.link_pick_open = false;
-        self.link_edit_field = None;
+        self.leave_collection_editors();
         self.after_collection_switch(active_before);
+    }
+
+    /// Close the entry editors whose entry no longer exists anywhere
+    /// in the document (after a collection removal, an undo/redo, an
+    /// import): saving such an editor would write to nothing.
+    pub(crate) fn drop_stale_editors(&mut self) {
+        let stale: Vec<Dialog> = self
+            .dialog_z
+            .iter()
+            .cloned()
+            .filter(|d| matches!(d, Dialog::EditEntry(id) if *id != 0 && self.doc.find_entry(*id).is_none()))
+            .collect();
+        for d in stale {
+            self.close_dialog_now(&d);
+        }
+        self.prune_selection();
     }
 
     pub fn open_file(&mut self, path: &std::path::Path) {
         match Document::load(path) {
             Ok(doc) => {
-                self.status = format!(
-                    "Opened {} — {} entries.",
-                    path.display(),
-                    doc.entry_count()
+                let n = doc.entry_count();
+                self.status = crate::i18n::tf(
+                    "Открыто {} — записей: {}.",
+                    &[&path.display(), &n],
                 );
                 self.doc = doc;
                 // the auto-managed cdate/mdate always sit at the very
                 // END of the field list, whatever order an older file
                 // carried them in
                 self.doc.cur_mut().pin_system_fields_to_end();
-                self.selected.clear();
-                // NOTHING is selected after a load: the details
-                // panel stays hidden until the user CLICKS one of
-                // the entries
-                self.current_entry = None;
-                self.recent_files.insert(0, path.to_path_buf());
+                // every window of the previous document closes; the
+                // selection is empty — NOTHING is selected after a
+                // load: the details panel stays hidden until the user
+                // CLICKS one of the entries
+                self.after_document_replaced();
+                self.push_recent(path);
                 self.recent_files.truncate(6);
                 // ЗАПОМИНАНИЕ: недавние живут и в файле настроек —
                 // переживают перезапуск приложения
@@ -994,22 +1280,33 @@ impl TellicoApp {
     /// Nothing is overwritten: the current document just gains
     /// collections (an empty untouched document keeps them all).
     pub fn import_as_collections(&mut self, paths: &[std::path::PathBuf]) {
-        let mut added = 0usize;
+        // load everything first: a file that fails to load must not
+        // leave a half-added document behind
+        let mut loaded: Vec<(std::path::PathBuf, Document)> = Vec::new();
         let mut errors = Vec::new();
         for p in paths {
             match Document::load(p) {
-                Ok(doc) => {
-                    let n = doc.collections.len();
-                    for c in doc.collections {
-                        self.doc.add_collection(c);
-                        added += 1;
-                    }
-                    self.recent_files.insert(0, p.clone());
-                    crate::config::push_recent_file(&p);
-                    let _ = n;
-                }
+                Ok(doc) => loaded.push((p.clone(), doc)),
                 Err(e) => errors.push(format!("{}: {}", p.display(), e)),
             }
+        }
+        if loaded.is_empty() {
+            // nothing changed — no undo step, no dirty flag
+            if !errors.is_empty() {
+                self.status = crate::i18n::tf("Не удалось открыть: {}", &[&errors.join("; ")]);
+            }
+            return;
+        }
+        // W56-20: the undo snapshot is taken BEFORE the collections
+        // are added (it used to be skipped entirely: an unrelated
+        // Ctrl+Z silently removed the imported collections), and the
+        // WHOLE document is merged — images and link groups included
+        self.push_undo("Import collections");
+        let mut added = 0usize;
+        for (p, doc) in loaded {
+            added += self.doc.merge_document(doc);
+            self.push_recent(&p);
+            crate::config::push_recent_file(&p);
         }
         self.recent_files.truncate(6);
         self.doc.dirty = true;
@@ -1089,11 +1386,16 @@ impl TellicoApp {
                 // instead of overwriting the original legacy file
                 self.doc.imported = false;
                 self.status = crate::i18n::tf("Сохранено: {}", &[&p.display()]);
-                self.recent_files.insert(0, p.to_path_buf());
+                self.push_recent(p);
                 self.recent_files.truncate(6);
                 // сохранённый файл тоже попадает в «недавние» (в
                 // настройках — переживает перезапуск)
                 crate::config::push_recent_file(p);
+                // W56-23: an action that waited for this save (a
+                // document replacement, closing the program) continues
+                // now that the data is safe; «Сохранить и закрыть» of a
+                // never-saved file used to end here without closing
+                self.continue_after_save();
                 true
             }
             Err(e) => {
@@ -1125,6 +1427,26 @@ impl TellicoApp {
             .expect("draw() has run at least once")
     }
 
+    /// Continue the action that waited for a successful save: the
+    /// deferred document replacement / collection switch runs, and a
+    /// deferred program close closes the window.
+    pub(crate) fn continue_after_save(&mut self) {
+        match self.pending_doc.take() {
+            Some(PendingDoc::Close) => {
+                self.close_confirmed = true;
+                self.close_dialog_now(&Dialog::ConfirmClose);
+                if let Some(ctx) = self.last_ctx.clone() {
+                    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+                }
+            }
+            Some(action) => {
+                self.close_dialog_now(&Dialog::ConfirmClose);
+                self.perform_pending(action);
+            }
+            None => {}
+        }
+    }
+
     /// Apply the finished background file dialog (if any). Called
     /// once per frame before the UI is drawn.
     pub fn poll_file_dialog(&mut self) {
@@ -1134,8 +1456,19 @@ impl TellicoApp {
         };
         if let Some(picked) = outcome {
             self.file_dialog = None;
-            if let Some(paths) = picked {
-                self.apply_file_picks(&request, &paths);
+            match picked {
+                Some(paths) => self.apply_file_picks(&request, &paths),
+                None => {
+                    // the dialog was cancelled: an action that waited
+                    // for a «Save as» is dropped with it (W56-23) —
+                    // it must not fire after some LATER save
+                    if matches!(
+                        request,
+                        crate::filedlg::FileDialogRequest::SaveCollectionAs { .. }
+                    ) {
+                        self.pending_doc = None;
+                    }
+                }
             }
         }
     }
@@ -1157,13 +1490,17 @@ impl TellicoApp {
                 if paths.len() > 1 {
                     self.import_as_collections(paths);
                 } else {
-                    self.open_file(p);
+                    // W56-11: unsaved changes are asked about first
+                    self.replace_document(PendingDoc::Open(p.clone()));
                 }
             }
             R::SaveCollectionAs { .. } => {
                 self.save_to_path(p);
             }
             R::ExportCollection { format } => {
+                // the dialog was opened FOR this format: the combo may
+                // have changed while the native dialog ran (W56-25)
+                self.export_format = format.clone();
                 // the file name typed in the dialog decides: with NO
                 // extension the format's default one is APPENDED on
                 // save; with an extension written, the file is saved
@@ -1174,13 +1511,16 @@ impl TellicoApp {
             }
             // ImportFile picks SEVERAL files at once: every picked
             // file imports in turn; ImportDirectory stays single
-            R::ImportFile { .. } => {
+            R::ImportFile { format } => {
+                // the dialog was opened FOR this format (W56-25)
+                self.import_format = format.clone();
                 for p in paths {
                     self.import_current_format(p);
                 }
                 self.close_dialog_now(&Dialog::Import);
             }
-            R::ImportDirectory { .. } => {
+            R::ImportDirectory { format } => {
+                self.import_format = format.clone();
                 self.import_current_format(p);
                 self.close_dialog_now(&Dialog::Import);
             }
@@ -1229,7 +1569,10 @@ impl TellicoApp {
             R::PickImage { field } => {
                 // load the image into the collection and put its id
                 // into the still-open entry editor buffer
-                let image_id = format!("img{}", self.doc.images.len() + 1);
+                // W56-24: image ids of a loaded file may have gaps
+                // («img3», «img7») — «len + 1» could name an EXISTING
+                // image and overwrite another entry's cover
+                let image_id = self.doc.fresh_image_id();
                 match crate::data::image::Image::from_file(&image_id, p) {
                     Some(img) => {
                         if let Some((_, v)) =
@@ -1316,7 +1659,11 @@ impl TellicoApp {
                     .field_by_name(name)
                     .map(|f| f.borrow().field_type == crate::data::field::FieldType::Link)
                     .unwrap_or(false);
-                if !value.is_empty() || is_link {
+                // W56-18: an EMPTIED field is cleared too (the entry
+                // carries the field) — formerly an empty value was
+                // skipped, the old text stayed and reappeared in the
+                // editor after «Сохранить запись»
+                if !value.is_empty() || is_link || eb.has_field(name) {
                     eb.set_field(name, value, true);
                 }
             }
@@ -1420,16 +1767,18 @@ impl TellicoApp {
     }
 
     pub fn lend_entry(&mut self, id: EntryId, borrower_name: &str, due: &str) {
-        self.push_undo("Lend entry");
-        let c = &mut self.doc.cur_mut();
-        let name = borrower_name.trim();
+        let name = borrower_name.trim().to_string();
         if name.is_empty() {
+            // W56-19: no undo step / dirty flag for a refused loan
+            self.status = crate::i18n::t("Укажите, кому выдаётся запись.");
             return;
         }
+        self.push_undo("Lend entry");
+        let c = &mut self.doc.cur_mut();
         let b = match c.borrowers.iter_mut().find(|b| b.name == name) {
             Some(b) => b,
             None => {
-                c.borrowers.push(Borrower::new(name));
+                c.borrowers.push(Borrower::new(&name));
                 c.borrowers.last_mut().unwrap()
             }
         };
@@ -1442,10 +1791,19 @@ impl TellicoApp {
         if let Some(e) = c.entries.iter().find(|e| e.borrow().id == id) {
             e.borrow_mut().set_field("loaned", "true", false);
         }
-        self.status = crate::i18n::tf("Запись {} выдана: {}.", &[&self.entry_label(id), &name]);
+        self.status = crate::i18n::tf(
+            "Запись {} выдана: {}.",
+            &[&self.entry_label(id), &name.as_str()],
+        );
     }
 
     pub fn return_entry(&mut self, id: EntryId) {
+        let on_loan = self.doc.cur().borrowers.iter().any(|b| b.has_entry(id));
+        if !on_loan {
+            // nothing to return — no undo step, no dirty flag
+            self.status = crate::i18n::t("Запись не была выдана.");
+            return;
+        }
         self.push_undo("Return entry");
         let c = &mut self.doc.cur_mut();
         for b in &mut c.borrowers {
@@ -1467,8 +1825,7 @@ impl TellicoApp {
 
     /// Apply the filter-dialog rules to the quick filter view.
     pub fn apply_filter_rules(&mut self) {
-        let coll = &self.doc.cur();
-        let mut filter = crate::data::filter::Filter::new("");
+        let mut filter = crate::data::filter::Filter::new("custom");
         filter.match_all = self.filter_match_all;
         for (field, func, pattern) in &self.filter_rules {
             let f = crate::data::filter::FilterFunction::from_str(func);
@@ -1478,31 +1835,103 @@ impl TellicoApp {
                 pattern: pattern.clone(),
             });
         }
-        let _ = coll;
+        // rules with an empty pattern match everything — skip them
+        filter.rules.retain(|r| !r.pattern.trim().is_empty());
+        let n = filter.rules.len();
         self.active_filter = Some("custom".into());
-        self.status = format!(
-            "Filter applied: {} rules ({}).",
-            filter.rules.len(),
-            if filter.match_all { "all" } else { "any" }
+        self.active_filter_rules = Some(filter);
+        self.selected.clear();
+        self.current_entry = None;
+        self.status = crate::i18n::tf(
+            "Фильтр применён: правил — {} ({}).",
+            &[
+                &n,
+                &if self.filter_match_all {
+                    crate::i18n::t("все правила")
+                } else {
+                    crate::i18n::t("любое правило")
+                },
+            ],
         );
+    }
+
+    /// Drop the rule filter («Сбросить» in the filter dialog): the
+    /// entry list shows every record again.
+    pub fn clear_filter_rules(&mut self) {
+        self.active_filter = None;
+        self.active_filter_rules = None;
+        self.selected.clear();
+        self.current_entry = None;
+        self.status = crate::i18n::t("Фильтр сброшен.");
+    }
+
+    /// Whether an entry passes the applied rule filter (true when no
+    /// rule filter is active).
+    pub fn passes_rule_filter(&self, e: &Rc<RefCell<Entry>>) -> bool {
+        match &self.active_filter_rules {
+            None => true,
+            Some(filter) => {
+                let eb = e.borrow();
+                filter.matches(|name| {
+                    if name == "\u{0}all" {
+                        eb.fields.values().cloned().collect::<Vec<_>>().join(" ")
+                    } else {
+                        eb.field(name)
+                    }
+                })
+            }
+        }
     }
 
     /// Merge the selected entries.
     pub fn merge_selected(&mut self) {
-        let ids: Vec<EntryId> = self.selected.iter().copied().collect();
+        // W56-15: the ids in COLLECTION order — the merger fills and
+        // keeps the FIRST entry of the list it is given. The former
+        // HashSet order made «ids[0]» an arbitrary entry: the enriched
+        // entry was removed while an untouched one stayed, and the
+        // status named the wrong record. The merge is undoable now
+        // (it is a data change like every other) and the merged-away
+        // entries leave their link groups and loans like a deletion.
+        let ids: Vec<EntryId> = self
+            .doc
+            .cur()
+            .entries
+            .iter()
+            .map(|e| e.borrow().id)
+            .filter(|id| self.selected.contains(id))
+            .collect();
+        if ids.len() < 2 {
+            self.status = crate::i18n::t("Выберите хотя бы две записи для объединения.");
+            return;
+        }
+        self.push_undo("Merge entries");
+        let gone: Vec<EntryId> = ids[1..].to_vec();
         match crate::merger::merge_entries(&mut self.doc.cur_mut(), &ids) {
             Ok(report) => {
-                self.status = format!(
-                    "Merged {} entries into #{}: {} fields filled, {} conflicts kept-first.",
-                    report.removed,
-                    ids[0],
-                    report.filled.len(),
-                    report.conflicts.len()
+                for id in &gone {
+                    crate::data::links::entry_removed(&mut self.doc, *id);
+                    for b in &mut self.doc.cur_mut().borrowers {
+                        b.remove_loan(*id);
+                    }
+                }
+                let kept = ids[0];
+                self.status = crate::i18n::tf(
+                    "Объединено записей: {} — в запись {}. Заполнено полей: {}, конфликтов оставлено: {}.",
+                    &[
+                        &report.removed,
+                        &self.entry_label(kept),
+                        &report.filled.len(),
+                        &report.conflicts.len(),
+                    ],
                 );
                 self.selected.clear();
-                self.current_entry = Some(ids[0]);
+                self.selected.insert(kept);
+                self.current_entry = Some(kept);
             }
-            Err(e) => self.status = crate::i18n::tf("Ошибка объединения: {}", &[&e]),
+            Err(e) => {
+                self.undo.pop();
+                self.status = crate::i18n::tf("Ошибка объединения: {}", &[&e]);
+            }
         }
     }
 
@@ -1560,10 +1989,16 @@ impl TellicoApp {
             "CSV" => std::fs::read_to_string(path)
                 .map_err(|e| format!("could not read {}: {}", path.display(), e))
                 .and_then(|text| {
-                    let before = self.doc.cur().entry_count();
+                    // W56-22: `clone_shallow` starts with NO entries — the
+                    // former «entry_count() - before» subtracted the
+                    // current collection's size from 0 and PANICKED on
+                    // an overflow whenever the CSV had fewer rows
                     let mut coll = self.doc.cur().clone_shallow();
+                    // the new collection must not inherit the current
+                    // collection's borrowers and loans (W56-22)
+                    coll.borrowers.clear();
                     crate::translators::csv_import::import_csv_text(&mut coll, &text)?;
-                    let added = coll.entry_count() - before;
+                    let added = coll.entry_count();
                     self.import_as_new_collection(coll, &file_stem);
                     self.doc.dirty = true;
                     Ok(added)
@@ -1651,10 +2086,10 @@ impl TellicoApp {
                             .map(|s| s.to_string_lossy().to_string())
                             .unwrap_or_else(|| "Import".to_string());
                         let count = doc.collections.len();
-                        for c in doc.collections {
-                            self.doc.add_collection(c);
-                            n_added += 1;
-                        }
+                        // W56-20: undo snapshot BEFORE the change, and the
+                        // whole document (images, link groups) merged
+                        self.push_undo("Import Tellico file");
+                        n_added += self.doc.merge_document(doc);
                         // имя ПЕРВОЙ коллекции файла = имя файла; если
                         // коллекция файла уже носит дефолт («My
                         // Books»), переименовываем в stem — коллекция
@@ -1675,7 +2110,8 @@ impl TellicoApp {
                             }
                         }
                         self.doc.dirty = true;
-                        self.push_undo("Import Tellico file");
+                        self.selected.clear();
+                        self.current_entry = None;
                         self.pick_default_group_field();
                         self.cover_textures.clear();
                         Ok(n_added)
@@ -1702,6 +2138,11 @@ impl TellicoApp {
         self.push_undo("Import collection");
         self.doc.add_collection(coll);
         self.doc.dirty = true;
+        // W56-21: the details panel follows `current_entry` back to
+        // its collection — the imported collection became active but
+        // the view flipped back to the old one
+        self.selected.clear();
+        self.current_entry = None;
     }
 
 /// Save a setting from the settings dialog.
@@ -1814,12 +2255,24 @@ impl TellicoApp {
     pub fn visible_entries(&self) -> Vec<Rc<RefCell<Entry>>> {
         let q = self.filter_text.trim().to_lowercase();
         if q.is_empty() {
-            return self.doc.cur().entries.clone();
+            if self.active_filter_rules.is_none() {
+                return self.doc.cur().entries.clone();
+            }
+            // the dialog's rule filter narrows the list on its own
+            return self
+                .doc
+                .cur()
+                .entries
+                .iter()
+                .filter(|e| self.passes_rule_filter(e))
+                .cloned()
+                .collect();
         }
         self.doc
             .cur()
             .entries
             .iter()
+            .filter(|e| self.passes_rule_filter(e))
             .filter(|e| {
                 let eb = e.borrow();
                 eb.fields.values().any(|v| v.to_lowercase().contains(&q))
@@ -1875,26 +2328,54 @@ impl TellicoApp {
             // 3/4: по ВРЕМЕНИ СОЗДАНИЯ (старые/новые сверху; без
             // даты — в конец, ties по id)
             3 | 4 => {
-                list.sort_by(|a, b| {
-                    let da = a.borrow().cdate.clone().unwrap_or("9999".into());
-                    let db = b.borrow().cdate.clone().unwrap_or("9999".into());
-                    da.cmp(&db).then(a.borrow().id.cmp(&b.borrow().id))
-                });
-                if self.sort_combo == 4 {
-                    list.reverse();
-                }
+                // W56-40: записи БЕЗ даты создания — всегда в КОНЕЦ
+                // списка, в каком бы порядке ни шёл остальной ряд
+                // (прежде «9999» при «новые сверху» вставал в начало)
+                let newest_first = self.sort_combo == 4;
+                let by_date = |list: &mut Vec<Rc<RefCell<Entry>>>, get: fn(&Entry) -> Option<String>| {
+                    list.sort_by(|a, b| {
+                        let (da, db) = (get(&a.borrow()), get(&b.borrow()));
+                        // the direction applies to the DATED entries only;
+                        // the undated ones stay at the end either way
+                        match (&da, &db) {
+                            (Some(x), Some(y)) => {
+                                let ord = x
+                                    .cmp(y)
+                                    .then(a.borrow().id.cmp(&b.borrow().id));
+                                if newest_first { ord.reverse() } else { ord }
+                            }
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => a.borrow().id.cmp(&b.borrow().id),
+                        }
+                    });
+                };
+                by_date(&mut list, |e| e.cdate.clone());
             }
             // 5/6: по ВРЕМЕНИ ИЗМЕНЕНИЯ (старые/новые сверху; без
             // даты — в конец, ties по id)
             5 | 6 => {
-                list.sort_by(|a, b| {
-                    let da = a.borrow().mdate.clone().unwrap_or("9999".into());
-                    let db = b.borrow().mdate.clone().unwrap_or("9999".into());
-                    da.cmp(&db).then(a.borrow().id.cmp(&b.borrow().id))
-                });
-                if self.sort_combo == 6 {
-                    list.reverse();
-                }
+                // то же по дате изменения; без даты — в конец (W56-40)
+                let newest_first = self.sort_combo == 6;
+                let by_date = |list: &mut Vec<Rc<RefCell<Entry>>>, get: fn(&Entry) -> Option<String>| {
+                    list.sort_by(|a, b| {
+                        let (da, db) = (get(&a.borrow()), get(&b.borrow()));
+                        // the direction applies to the DATED entries only;
+                        // the undated ones stay at the end either way
+                        match (&da, &db) {
+                            (Some(x), Some(y)) => {
+                                let ord = x
+                                    .cmp(y)
+                                    .then(a.borrow().id.cmp(&b.borrow().id));
+                                if newest_first { ord.reverse() } else { ord }
+                            }
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => a.borrow().id.cmp(&b.borrow().id),
+                        }
+                    });
+                };
+                by_date(&mut list, |e| e.mdate.clone());
             }
             // 7: записи СО СВЯЗЯМИ (в любом поле связей) — в самом
             // ВЕРХУ, остальные — по умолчанию (новые сверху).
@@ -1954,11 +2435,47 @@ impl TellicoApp {
                     ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
                 });
             } else {
-                list.sort_by(|a, b| {
-                    let ka = key(&a.borrow().field(&sort_col));
-                    let kb = key(&b.borrow().field(&sort_col));
-                    ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
-                });
+                // W56-41: число и рейтинг сортируются КАК ЧИСЛА (прежде
+                // ключ был строкой: «100» стояло раньше «20»); значения,
+                // не являющиеся числом, — в конец
+                let numeric = self
+                    .doc
+                    .cur()
+                    .field_by_name(&sort_col)
+                    .map(|f| {
+                        matches!(
+                            f.borrow().field_type,
+                            crate::data::field::FieldType::Number
+                                | crate::data::field::FieldType::Rating
+                        )
+                    })
+                    .unwrap_or(false);
+                let num = |v: &str| -> Option<f64> {
+                    v.trim().replace(',', ".").parse::<f64>().ok()
+                };
+                if numeric {
+                    list.sort_by(|a, b| {
+                        let (na, nb) = (
+                            num(&a.borrow().field(&sort_col)),
+                            num(&b.borrow().field(&sort_col)),
+                        );
+                        match (na, nb) {
+                            (Some(x), Some(y)) => x
+                                .partial_cmp(&y)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then(a.borrow().id.cmp(&b.borrow().id)),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => a.borrow().id.cmp(&b.borrow().id),
+                        }
+                    });
+                } else {
+                    list.sort_by(|a, b| {
+                        let ka = key(&a.borrow().field(&sort_col));
+                        let kb = key(&b.borrow().field(&sort_col));
+                        ka.cmp(&kb).then(a.borrow().id.cmp(&b.borrow().id))
+                    });
+                }
             }
             if !asc {
                 list.reverse();
@@ -2118,7 +2635,7 @@ mod import_tests {
     fn tellico_files_import_as_named_collections() {
         // ДВА выбранных файла коллекций .tc: каждый становится СВОЕЙ
         // коллекцией, имя — от файла (не «всё в одну кучу»)
-        use crate::data::collection::{Collection, CollectionType};
+        use crate::data::collection::CollectionType;
         use crate::data::entry::Entry;
         // файл 1
         let mut d1 = Document::new(CollectionType::Base);
@@ -2129,13 +2646,21 @@ mod import_tests {
         let mut e2 = Entry::new(1);
         e2.set_field("title", "Книга Б", false);
         d2.cur_mut().add_entry(e2);
-        d1.save(std::path::Path::new("/tmp/imp/МояБиблиотека.tc")).unwrap();
-        d2.save(std::path::Path::new("/tmp/imp/ДругаяБиблиотека.tc")).unwrap();
+        // W56-42: the fixtures live in a directory the test CREATES (the
+        // former fixed «/tmp/imp» did not exist on a fresh machine — the
+        // test failed there regardless of the code)
+        let dir = std::env::temp_dir().join(format!("tpimp{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("МояБиблиотека.tc");
+        let f2 = dir.join("ДругаяБиблиотека.tc");
+        d1.save(&f1).unwrap();
+        d2.save(&f2).unwrap();
         // импорт «Tellico» форматом: как это делает import_current_format
         let mut app_doc = Document::new(CollectionType::Base);
         // имитируем ветку Tellico из import_current_format:
-        for p in ["/tmp/imp/МояБиблиотека.tc", "/tmp/imp/ДругаяБиблиотека.tc"] {
-            let path = std::path::Path::new(p);
+        for p in [&f1, &f2] {
+            let path = p.as_path();
             let doc = Document::load(path).unwrap();
             let stem = path.file_stem().unwrap().to_string_lossy().to_string();
             let count = doc.collections.len();
@@ -2160,17 +2685,18 @@ mod import_tests {
         assert!(app_doc.collections[2].title.contains("ДругаяБиблиотека")
             || app_doc.collections[2].title.len() > 0,
             "title2 = {}", app_doc.collections[2].title);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    use super::*;
 
     #[test]
     fn import_adds_named_collection_per_file() {
         // two CSV imports land in TWO separate collections, each named
         // after its file — the multi-file import never piles into one
         let mut doc = Document::new(CollectionType::Base);
-        let text1 = std::fs::read_to_string("/tmp/imp/Книги.csv").unwrap();
-        let text2 = std::fs::read_to_string("/tmp/imp/Статьи.csv").unwrap();
+        // W56-42: the CSV fixtures are written by the test itself
+        let text1 = "Title,Author\nКнига одна,Иванов\nКнига две,Петров\n".to_string();
+        let text2 = "Title,Author\nСтатья один,Сидоров\nСтатья две,Иванов\n".to_string();
         let mut c1 = doc.cur().clone_shallow();
         crate::translators::csv_import::import_csv_text(&mut c1, &text1).unwrap();
         c1.title = "Книги".to_string();
@@ -2234,5 +2760,295 @@ mod import_tests {
         // the original legacy file is never touched
         assert_eq!(std::fs::read(&tc).unwrap(), b"PK legacy stub");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// W56: regression tests of the stage-56 fixes (merge, document
+/// replacement guards, field clearing, the rule filter, the CSV import
+/// crash, cross-file merging, undo/selection consistency).
+#[cfg(test)]
+mod w56_tests {
+    use super::*;
+    use crate::data::collection::CollectionType;
+
+    fn books(n: usize) -> TellicoApp {
+        let mut app = TellicoApp::new_for_test();
+        app.new_collection(CollectionType::Book);
+        for i in 1..=n {
+            app.add_entry(&[("title".into(), format!("Книга {}", i))]);
+        }
+        app.selected.clear();
+        app.current_entry = None;
+        app
+    }
+
+    /// The merged-away entries are the ones AFTER the first selected
+    /// entry in collection order; the kept one is reported and shown,
+    /// and the merge is undoable.
+    #[test]
+    fn merge_keeps_the_first_entry_and_is_undoable() {
+        let mut app = books(4);
+        // select 1, 2 and 3 — in whatever order the HashSet holds them
+        for id in [3, 1, 2] {
+            app.selected.insert(id);
+        }
+        app.merge_selected();
+        assert_eq!(app.doc.cur().entry_count(), 2, "three merged into one");
+        let kept = app.current_entry.expect("the kept entry is shown");
+        assert_eq!(kept, 1, "the first entry of the collection is kept");
+        assert!(app.doc.find_entry(kept).is_some());
+        assert!(app.doc.find_entry(2).is_none());
+        assert!(app.selected.contains(&kept));
+        assert!(app.status.contains(&app.entry_label(kept)), "status names the kept entry: {}", app.status);
+        app.undo();
+        assert_eq!(app.doc.cur().entry_count(), 4, "the merge is undone");
+    }
+
+    /// A dirty document is not replaced silently: the save prompt opens
+    /// and the open/new waits for the answer.
+    #[test]
+    fn replacing_a_dirty_document_asks_first() {
+        let mut app = books(2);
+        app.doc.dirty = true;
+        let before = app.doc.entry_count();
+        app.replace_document(PendingDoc::New(CollectionType::Book, "Новый".into()));
+        assert!(app.dialog_z.contains(&Dialog::ConfirmClose), "the save prompt is shown");
+        assert!(matches!(app.pending_doc, Some(PendingDoc::New(..))), "the action waits");
+        assert_eq!(app.doc.entry_count(), before, "the document is intact");
+        // «discard»: the action runs
+        let action = app.pending_doc.take().unwrap();
+        app.perform_pending(action);
+        assert_eq!(app.doc.collections.len(), 1);
+        assert_eq!(app.doc.cur().title, "Новый");
+        assert!(!app.doc.dirty);
+        // a clean document is replaced right away
+        app.replace_document(PendingDoc::NewEmpty("Пустой".into()));
+        assert!(!app.dialog_z.contains(&Dialog::ConfirmClose));
+        assert_eq!(app.doc.cur().title, "Пустой");
+        assert!(app.doc.cur().fields.is_empty());
+    }
+
+    /// Every window of the previous document closes on a replacement
+    /// (an editor with the old file's entry ids must not survive).
+    #[test]
+    fn document_replacement_closes_the_editors() {
+        let mut app = books(2);
+        app.open_dialog(Dialog::EditEntry(1));
+        assert!(app.dialog_z.contains(&Dialog::EditEntry(1)));
+        app.new_file(CollectionType::Video, "Фильмы");
+        assert!(app.dialog_z.is_empty(), "no editor survives the replacement");
+        assert!(app.edit_buf.is_empty());
+        assert!(app.current_entry.is_none() && app.selected.is_empty());
+        assert!(app.undo.is_empty() && app.redo.is_empty());
+    }
+
+    /// An emptied field is cleared by «Сохранить запись».
+    #[test]
+    fn update_entry_clears_an_emptied_field() {
+        let mut app = books(1);
+        app.update_entry(1, &[("author".into(), "Иванов".into())]);
+        assert_eq!(app.doc.find_entry(1).unwrap().1.borrow().field("author"), "Иванов");
+        app.update_entry(1, &[("author".into(), String::new())]);
+        assert_eq!(app.doc.find_entry(1).unwrap().1.borrow().field("author"), "", "cleared");
+    }
+
+    /// «Коллекция → Фильтр → Применить» really narrows the list.
+    #[test]
+    fn rule_filter_narrows_the_entry_list() {
+        let mut app = books(4);
+        assert_eq!(app.visible_entries().len(), 4);
+        app.filter_rules = vec![("title".into(), "contains".into(), "Книга 1".into())];
+        app.apply_filter_rules();
+        let visible: Vec<String> = app
+            .visible_entries()
+            .iter()
+            .map(|e| e.borrow().field("title"))
+            .collect();
+        assert_eq!(visible, vec!["Книга 1".to_string()], "only the matching record");
+        app.clear_filter_rules();
+        assert_eq!(app.visible_entries().len(), 4, "«Сбросить» shows everything again");
+    }
+
+    /// The CSV import into a collection that has MORE entries than the
+    /// CSV rows used to underflow the entry count and panic.
+    #[test]
+    fn csv_import_count_does_not_underflow() {
+        let mut app = books(5);
+        let before = app.doc.collections.len();
+        app.import_format = "CSV".into();
+        let dir = std::env::temp_dir().join(format!("tpcsv{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("импорт.csv");
+        std::fs::write(&csv, "Title\nТолько одна строка\n").unwrap();
+        app.import_current_format(&csv);
+        assert_eq!(app.doc.collections.len(), before + 1, "one new collection");
+        let new = app.doc.collections.last().unwrap();
+        assert_eq!(new.entry_count(), 1);
+        assert!(new.borrowers.is_empty(), "no borrowers are copied from the current collection");
+        assert!(app.current_entry.is_none(), "the view stays on the imported collection");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn image(id: &str) -> crate::data::image::Image {
+        crate::data::image::Image {
+            id: id.into(),
+            format: "png".into(),
+            width: 1,
+            height: 1,
+            data: vec![1, 2, 3],
+        }
+    }
+
+    /// Collections brought from ANOTHER file keep their images and
+    /// link groups (the group ids and clashing image ids are renumbered).
+    #[test]
+    fn merging_documents_keeps_images_and_links() {
+        let mut a = Document::new_named(CollectionType::Book, "A");
+        // an entry of A's own: the ids of B's entries must shift past it
+        let own = a.alloc_entry_id();
+        a.cur_mut().add_entry(crate::data::entry::Entry::new(own));
+        a.images.insert(image("img1"));
+        a.link_groups.push(crate::data::links::LinkGroup {
+            id: 1,
+            field: "related".into(),
+            members: vec![1],
+            label: String::new(),
+        });
+        let mut b = Document::new_named(CollectionType::Book, "B");
+        b.images.insert(image("img1"));
+        b.images.insert(image("img9"));
+        let id1 = b.alloc_entry_id();
+        let mut e1 = crate::data::entry::Entry::new(id1);
+        e1.set_field("cover", "img1", false);
+        e1.set_field("related", "g1", false);
+        b.cur_mut().add_entry(e1);
+        let id2 = b.alloc_entry_id();
+        let mut e2 = crate::data::entry::Entry::new(id2);
+        e2.set_field("cover", "img9", false);
+        b.cur_mut().add_entry(e2);
+        b.link_groups.push(crate::data::links::LinkGroup {
+            id: 1,
+            field: "related".into(),
+            members: vec![id1, id2],
+            label: "связь".into(),
+        });
+        let n = a.merge_document(b);
+        assert_eq!(n, 1);
+        assert_eq!(a.collections.len(), 2);
+        // images: a's img1 + b's img1 under a fresh id + b's img9
+        assert_eq!(a.images.len(), 3);
+        assert!(a.images.get("img1").is_some());
+        // the group of b got a fresh id above a's own groups
+        assert_eq!(a.link_groups.len(), 2);
+        let moved = &a.link_groups[1];
+        assert_eq!(moved.id, 2, "renumbered above the existing group");
+        assert_eq!(moved.label, "связь");
+        // the entries' references follow the renumbering
+        let new_ids: Vec<i64> = a.collections[1].entries.iter().map(|e| e.borrow().id).collect();
+        assert_ne!(new_ids, vec![id1, id2], "entries renumbered into the file");
+        assert_eq!(moved.members, new_ids);
+        let e = a.find_entry(new_ids[0]).unwrap().1;
+        assert_eq!(e.borrow().field("related"), "g2", "the «gN» reference was rewritten");
+        let cover = e.borrow().field("cover");
+        assert_ne!(cover, "img1", "the clashing image id was rewritten");
+        assert!(a.images.get(&cover).is_some(), "and still resolves to an image");
+        assert_eq!(a.find_entry(new_ids[1]).unwrap().1.borrow().field("cover"), "img9");
+        assert_eq!(a.next_link_group_id, 3);
+    }
+
+    /// Undo drops a selection that points at an entry which the restored
+    /// snapshot does not have.
+    #[test]
+    fn undo_prunes_a_stale_selection() {
+        let mut app = books(2);
+        app.add_entry(&[("title".into(), "Новая".into())]);
+        let added = app.current_entry.unwrap();
+        assert!(app.selected.contains(&added));
+        app.undo();
+        assert!(app.doc.find_entry(added).is_none());
+        assert!(app.current_entry.is_none(), "the vanished entry is not shown");
+        assert!(app.selected.is_empty());
+        assert!(app.can_redo());
+    }
+
+    /// Creating a collection in the file resets the previous collection's
+    /// selection and shown entry.
+    #[test]
+    fn create_collection_resets_the_selection() {
+        let mut app = books(2);
+        app.select_entry(1, 0);
+        assert!(app.current_entry.is_some());
+        app.create_collection_in_file(CollectionType::Video, "Фильмы");
+        assert_eq!(app.doc.active, 1);
+        assert!(app.current_entry.is_none() && app.selected.is_empty());
+        assert_eq!(app.group_field, app.doc.cur().fields.iter().find(|f| f.borrow().allows_grouped()).map(|f| f.borrow().name.clone()).unwrap_or_default());
+    }
+
+    /// Removing the SHOWN collection drops its selection; removing
+    /// another one keeps the view where it was.
+    #[test]
+    fn remove_collection_and_selection() {
+        let mut app = books(2);
+        app.create_collection_in_file(CollectionType::Video, "Фильмы");
+        app.switch_collection(0);
+        app.select_entry(1, 0);
+        app.remove_collection_at(1);
+        assert_eq!(app.doc.active, 0, "the view stays on its collection");
+        assert!(app.current_entry.is_some(), "and its selection");
+        app.create_collection_in_file(CollectionType::Video, "Ещё");
+        app.remove_collection_at(0);
+        assert_eq!(app.doc.active, 0, "the neighbour takes the place");
+        assert!(app.current_entry.is_none() && app.selected.is_empty(), "the shown collection is gone");
+        app.remove_collection_at(7);
+        assert_eq!(app.doc.collections.len(), 1, "an out-of-range index does nothing");
+    }
+
+    #[test]
+    fn loans_validate_before_recording() {
+        let mut app = books(1);
+        // a clean baseline: the test entry is already in the document
+        app.doc.dirty = false;
+        app.undo.clear();
+        app.lend_entry(1, "   ", "");
+        assert!(!app.doc.dirty && !app.can_undo(), "an empty borrower lends nothing");
+        app.return_entry(1);
+        assert!(!app.doc.dirty, "returning a non-lent entry changes nothing");
+        app.lend_entry(1, "Иванов", "");
+        assert!(app.doc.dirty);
+        assert!(app.doc.cur().borrowers.iter().any(|b| b.has_entry(1)));
+    }
+
+    #[test]
+    fn sort_modes_put_undated_entries_last_and_numbers_in_order() {
+        let mut app = books(3);
+        {
+            let e = app.doc.find_entry(1).unwrap().1;
+            e.borrow_mut().cdate = Some("2020-01-01".into());
+        }
+        {
+            let e = app.doc.find_entry(2).unwrap().1;
+            e.borrow_mut().cdate = Some("2024-01-01".into());
+        }
+        // entry 3 gets NO creation date (add_entry stamps today's date)
+        app.doc.find_entry(3).unwrap().1.borrow_mut().cdate = None;
+        app.sort_combo = 4; // creation: newest first
+        let ids: Vec<i64> = app.sorted_visible().iter().map(|e| e.borrow().id).collect();
+        assert_eq!(ids, vec![2, 1, 3], "newest, older, undated last");
+        app.sort_combo = 3; // oldest first
+        let ids: Vec<i64> = app.sorted_visible().iter().map(|e| e.borrow().id).collect();
+        assert_eq!(ids, vec![1, 2, 3], "oldest, newer, undated last");
+        // a numeric column sorts as numbers
+        let pages = app.doc.cur().field_by_name("pages").map(|f| f.borrow().name.clone());
+        if let Some(pages) = pages {
+            for (id, v) in [(1, "100"), (2, "20"), (3, "3")] {
+                app.doc.find_entry(id).unwrap().1.borrow_mut().set_field(&pages, v, false);
+            }
+            app.sort_combo = 0;
+            app.sort_col = pages;
+            app.sort_asc = true;
+            let ids: Vec<i64> = app.sorted_visible().iter().map(|e| e.borrow().id).collect();
+            assert_eq!(ids, vec![3, 2, 1], "3 < 20 < 100 (not lexicographic)");
+        }
     }
 }

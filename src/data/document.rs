@@ -194,7 +194,10 @@ impl Document {
     /// Renumber a STANDALONE collection's entries into the file's
     /// global id space and remap the raw link-id lists with them
     /// (a «gN» reference is file-wide already and stays).
-    fn renumber_into_global(&mut self, mut coll: Collection) -> Collection {
+    fn renumber_into_global(
+        &mut self,
+        mut coll: Collection,
+    ) -> (Collection, std::collections::HashMap<EntryIdGlobal, EntryIdGlobal>) {
         let mut map = std::collections::HashMap::new();
         for e in &mut coll.entries {
             let old = e.borrow().id;
@@ -204,6 +207,16 @@ impl Document {
             map.insert(old, fresh);
         }
         coll.next_id = self.next_entry_id;
+        // W56-20: the loans point at entry ids too — they follow the
+        // entries into the global id space (formerly a loan kept the
+        // OLD id and could never be returned: the entry «was not found»)
+        for b in &mut coll.borrowers {
+            for l in &mut b.loans {
+                if let Some(fresh) = map.get(&l.entry_id) {
+                    l.entry_id = *fresh;
+                }
+            }
+        }
         // remap the raw link lists (a «gN» reference is file-wide
         // already, a legacy id list is collection-local)
         let link_fields: Vec<String> = coll
@@ -229,19 +242,150 @@ impl Document {
                 }
             }
         }
-        coll
+        (coll, map)
     }
 
     /// Add a collection to THIS file: its entries are renumbered
     /// into the file's global id space, so ids never clash across
     /// collections. Returns the index (the new collection becomes
-    /// the active one).
-    pub fn add_collection(&mut self, coll: Collection) -> usize {
-        let coll = self.renumber_into_global(coll);
+    /// the active one) and the old→new entry id map.
+    pub fn add_collection_mapped(
+        &mut self,
+        coll: Collection,
+    ) -> (usize, std::collections::HashMap<EntryIdGlobal, EntryIdGlobal>) {
+        let (coll, map) = self.renumber_into_global(coll);
         let idx = self.collections.len();
         self.collections.push(coll);
         self.active = idx;
-        idx
+        (idx, map)
+    }
+
+    /// Add a collection to THIS file (see [`Self::add_collection_mapped`]).
+    pub fn add_collection(&mut self, coll: Collection) -> usize {
+        self.add_collection_mapped(coll).0
+    }
+
+    /// A fresh image id that clashes with no stored image.
+    pub fn fresh_image_id(&self) -> String {
+        let max = self
+            .images
+            .iter()
+            .filter_map(|img| img.id.strip_prefix("img")?.parse::<i64>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("img{}", max + 1)
+    }
+
+    /// Bring EVERY collection of ANOTHER document into this one
+    /// (several files picked in Open at once, «Импорт → Tellico»):
+    /// the entries are renumbered into the global id space, the
+    /// file-level link groups are appended under FRESH ids (the
+    /// incoming «gN» references are rewritten to them — W56-20:
+    /// they used to be dropped, or to resolve to THIS file's unrelated
+    /// group with the same number), and the images are copied —
+    /// re-numbered on an id collision, the entry image fields follow.
+    /// Returns the number of collections added.
+    pub fn merge_document(&mut self, mut other: Document) -> usize {
+        use std::collections::HashMap;
+        // the incoming link groups get ids above every id of this file
+        let base = self.next_link_group_id.max(
+            self.link_groups.iter().map(|g| g.id + 1).max().unwrap_or(1),
+        );
+        let gid_map: HashMap<i64, i64> = other
+            .link_groups
+            .iter()
+            .enumerate()
+            .map(|(k, g)| (g.id, base + k as i64))
+            .collect();
+        // images: an id that exists here already gets a fresh one
+        let mut img_map: HashMap<String, String> = HashMap::new();
+        for img in other.images.iter() {
+            if self.images.get(&img.id).is_some() {
+                let mut fresh = self.fresh_image_id();
+                while self.images.get(&fresh).is_some() || img_map.values().any(|v| *v == fresh) {
+                    fresh = format!("img{}", fresh.trim_start_matches("img").parse::<i64>().unwrap_or(0) + 1);
+                }
+                img_map.insert(img.id.clone(), fresh);
+            }
+        }
+        let mut id_maps: Vec<HashMap<EntryIdGlobal, EntryIdGlobal>> = Vec::new();
+        let count = other.collections.len();
+        for coll in &mut other.collections {
+            let img_fields: Vec<String> = coll
+                .fields
+                .iter()
+                .filter(|f| f.borrow().field_type == crate::data::field::FieldType::Image)
+                .map(|f| f.borrow().name.clone())
+                .collect();
+            // the Link fields of the collection AND every field the
+            // incoming link groups refer to (a group may outlive its
+            // field in the collection's field list)
+            let mut link_fields: Vec<String> = coll
+                .fields
+                .iter()
+                .filter(|f| f.borrow().field_type == crate::data::field::FieldType::Link)
+                .map(|f| f.borrow().name.clone())
+                .collect();
+            for g in &other.link_groups {
+                if !link_fields.contains(&g.field) {
+                    link_fields.push(g.field.clone());
+                }
+            }
+            for e in &coll.entries {
+                let mut eb = e.borrow_mut();
+                for lf in &link_fields {
+                    let raw = eb.field(lf);
+                    if let Some(old) = raw.strip_prefix('g').and_then(|g| g.parse::<i64>().ok()) {
+                        if let Some(new) = gid_map.get(&old) {
+                            eb.set_field(lf, &format!("g{}", new), false);
+                        }
+                    }
+                }
+                for imf in &img_fields {
+                    let v = eb.field(imf);
+                    if let Some(new) = img_map.get(&v) {
+                        eb.set_field(imf, new, false);
+                    }
+                }
+            }
+            let coll = std::mem::replace(coll, Collection::new(coll.coll_type));
+            let (_idx, map) = self.add_collection_mapped(coll);
+            id_maps.push(map);
+        }
+        // the groups' members follow their entries into the new ids
+        for (k, g) in other.link_groups.iter().enumerate() {
+            let mut members = Vec::new();
+            for m in &g.members {
+                let mapped = id_maps
+                    .iter()
+                    .find_map(|mp| mp.get(m).copied())
+                    .unwrap_or(*m);
+                members.push(mapped);
+            }
+            self.link_groups.push(crate::data::links::LinkGroup {
+                id: base + k as i64,
+                field: g.field.clone(),
+                members,
+                label: g.label.clone(),
+            });
+        }
+        if !other.link_groups.is_empty() {
+            self.next_link_group_id = base + other.link_groups.len() as i64;
+        }
+        for img in other.images.iter() {
+            let mut copy = crate::data::image::Image {
+                id: img.id.clone(),
+                format: img.format.clone(),
+                width: img.width,
+                height: img.height,
+                data: img.data.clone(),
+            };
+            if let Some(new) = img_map.get(&img.id) {
+                copy.id = new.clone();
+            }
+            self.images.insert(copy);
+        }
+        count
     }
 
     /// Replace the ACTIVE collection with a freshly built (imported)
@@ -253,7 +397,7 @@ impl Document {
         for id in old_ids {
             crate::data::links::entry_removed(self, id);
         }
-        let coll = self.renumber_into_global(coll);
+        let (coll, _id_map) = self.renumber_into_global(coll);
         let i = self.active.min(self.collections.len() - 1);
         self.collections[i] = coll;
     }

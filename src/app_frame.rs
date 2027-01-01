@@ -22,6 +22,47 @@ impl eframe::App for crate::app::TellicoApp {
         if intercept_select_all(bare_window, &mut raw_input.events) {
             self.select_all_pending = true;
         }
+        // W56-43: an edge drag that reached the minimum window size must
+        // not move the window — the pointer events stop at the limit
+        // found by stabilize_edge_drag (egui 0.38 would otherwise shift
+        // the whole window by the overshoot)
+        if let Some(drag) = &self.edge_drag {
+            if let Some(cap) = drag.cap {
+                for event in raw_input.events.iter_mut() {
+                    match event {
+                        egui::Event::PointerMoved(pos)
+                        | egui::Event::PointerButton { pos, .. } => {
+                            if drag.left {
+                                pos.x = pos.x.min(cap.x);
+                            }
+                            if drag.top {
+                                pos.y = pos.y.min(cap.y);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // interaction helper (testing): TELLICO_CLICK="x,y@frame" feeds a
+        // real pointer click into the window at the given frame — for
+        // screenshot checks under Xvfb (no XTEST in the sandbox)
+        if let Ok(spec) = std::env::var("TELLICO_CLICK") {
+            if let Some((pos, at)) = parse_click_spec(&spec) {
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                if self.frame_count == at {
+                    raw_input.events.push(egui::Event::PointerMoved(pos));
+                    raw_input.events.push(button(true));
+                } else if self.frame_count == at + 1 {
+                    raw_input.events.push(button(false));
+                }
+            }
+        }
     }
 
     /// Runs right after each frame, BEFORE eframe hands the output
@@ -91,10 +132,24 @@ impl eframe::App for crate::app::TellicoApp {
                 self.select_all_pending = false;
                 self.selected = self.visible_entries().iter().map(|e| e.borrow().id).collect();
             }
+            // W56-28: undo/redo of the DOCUMENT only in the bare main
+            // window (no dialog, no text field focused): inside a text
+            // field Ctrl+Z undoes the TEXT being edited — it used to
+            // restore the previous document snapshot behind the editor
+            // as well. Ctrl+Shift+Z is «redo» (it used to undo too).
+            let bare_window =
+                self.dialog_z.is_empty() && !ctx.egui_wants_keyboard_input();
+            let shift = i.modifiers.shift;
             if ctrl && i.key_pressed(egui::Key::Z) {
-                self.undo();
+                if bare_window {
+                    if shift {
+                        self.redo();
+                    } else {
+                        self.undo();
+                    }
+                }
             }
-            if ctrl && i.key_pressed(egui::Key::Y) {
+            if ctrl && i.key_pressed(egui::Key::Y) && bare_window {
                 self.redo();
             }
             if ctrl && i.key_pressed(egui::Key::Q) {
@@ -106,8 +161,14 @@ impl eframe::App for crate::app::TellicoApp {
         // (close_requested) — the close is canceled and a dialog
         // offers save / discard / cancel instead. Without it the
         // window would just vanish with the changes lost.
+        // W56-29: unsaved edits inside an open editor (entry / fields)
+        // are asked about too — the document itself may still be clean
+        let dirty_dialog = self
+            .dialog_z
+            .iter()
+            .any(|d| self.dialog_is_dirty(d));
         if ctx.input(|i| i.viewport().close_requested()) {
-            if self.doc.dirty && !self.close_confirmed {
+            if (self.doc.dirty || dirty_dialog) && !self.close_confirmed {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !self.dialog_z.contains(&crate::app::Dialog::ConfirmClose) {
                     self.open_dialog(crate::app::Dialog::ConfirmClose);
@@ -171,6 +232,16 @@ impl eframe::App for crate::app::TellicoApp {
     }
 }
 
+/// Parse the TELLICO_CLICK test spec «x,y@frame».
+fn parse_click_spec(spec: &str) -> Option<(egui::Pos2, u32)> {
+    let (xy, frame) = spec.split_once('@')?;
+    let (x, y) = xy.split_once(',')?;
+    Some((
+        egui::pos2(x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?),
+        frame.trim().parse::<u32>().ok()?,
+    ))
+}
+
 /// Take the Ctrl+A press out of the event stream (the bare main
 /// window with no focused text field) so egui never processes it —
 /// the entry list selection is done by the app instead (like the
@@ -218,6 +289,14 @@ mod tests {
             repeat: false,
             pressed: true,
         }
+    }
+
+    #[test]
+    fn click_spec_parses() {
+        let (pos, at) = super::parse_click_spec("300,150@40").unwrap();
+        assert_eq!((pos.x, pos.y, at), (300.0, 150.0, 40));
+        assert!(super::parse_click_spec("nope").is_none());
+        assert!(super::parse_click_spec("1,2").is_none());
     }
 
     #[test]

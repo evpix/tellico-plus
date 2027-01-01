@@ -146,7 +146,9 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             // the edit editor is on top; now "click" Fields
             app.raise_dialog(&crate::app::Dialog::Fields);
         }
-        "edit" => app.begin_edit(0),
+        "edit" => {
+            app.begin_edit(0);
+        }
         "newcoll" => {
             app.dialog = app::Dialog::NewCollection;
         }
@@ -168,6 +170,10 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
                     ("rating".into(), format!("{}", (k % 5) + 1)),
                 ]);
             }
+            // like after a file load: nothing is selected or shown —
+            // the details panel appears only after a click on a row
+            app.selected.clear();
+            app.current_entry = None;
         }
         "about" => {
             // окно «О программе» (проверка языка текста)
