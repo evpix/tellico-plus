@@ -1049,12 +1049,18 @@ impl TellicoApp {
                 // untouched (
                 let mut tp = p.clone();
                 tp.set_extension("tp");
-                self.save_to_path(&tp);
-                self.doc.imported = false;
-                self.status = crate::i18n::tf(
-                    "Файл преобразован в формат Tellico+ (*.tp): {}",
-                    &[&tp.display()],
-                );
+                // the flag ends (inside save_to_path) and the
+                // «converted» message shows only on SUCCESS: on a
+                // failed save the original legacy file is still the
+                // only good copy, and the next plain Save must target
+                // the .tp sibling again — never overwrite the legacy
+                // original it promised to keep intact
+                if self.save_to_path(&tp) {
+                    self.status = crate::i18n::tf(
+                        "Файл преобразован в формат Tellico+ (*.tp): {}",
+                        &[&tp.display()],
+                    );
+                }
             } else {
                 self.save_to_path(&p);
             }
@@ -1062,7 +1068,10 @@ impl TellicoApp {
     }
 
     /// Write the collection to `path` and update the recent list.
-    pub fn save_to_path(&mut self, p: &std::path::Path) {
+    /// Returns whether the save SUCCEEDED — the «imported» flag and
+    /// the conversion message depend on it (the status bar message
+    /// is set either way).
+    pub fn save_to_path(&mut self, p: &std::path::Path) -> bool {
 
         // Tellico+ format when the user did not type any extension
         let owned;
@@ -1072,17 +1081,25 @@ impl TellicoApp {
         } else {
             p
         };
-        self.doc.imported = false;
         match self.doc.save(p) {
             Ok(()) => {
+                // the legacy «imported» state ends ONLY on a
+                // successful save: on failure the flag stays, and the
+                // next plain Save still converts into a .tp sibling
+                // instead of overwriting the original legacy file
+                self.doc.imported = false;
                 self.status = crate::i18n::tf("Сохранено: {}", &[&p.display()]);
                 self.recent_files.insert(0, p.to_path_buf());
                 self.recent_files.truncate(6);
                 // сохранённый файл тоже попадает в «недавние» (в
                 // настройках — переживает перезапуск)
                 crate::config::push_recent_file(p);
+                true
             }
-            Err(e) => self.status = crate::i18n::tf("Ошибка сохранения: {}", &[&e]),
+            Err(e) => {
+                self.status = crate::i18n::tf("Ошибка сохранения: {}", &[&e]);
+                false
+            }
         }
     }
 
@@ -1143,7 +1160,9 @@ impl TellicoApp {
                     self.open_file(p);
                 }
             }
-            R::SaveCollectionAs { .. } => self.save_to_path(p),
+            R::SaveCollectionAs { .. } => {
+                self.save_to_path(p);
+            }
             R::ExportCollection { format } => {
                 // the file name typed in the dialog decides: with NO
                 // extension the format's default one is APPENDED on
@@ -2166,5 +2185,54 @@ mod import_tests {
         assert_eq!(doc.collections[1].entry_count(), 2);
         assert_eq!(doc.collections[2].entry_count(), 2);
         assert_eq!(doc.active, 2);
+    }
+
+    /// The «imported» flag is cleared ONLY on a successful save: a
+    /// FAILED conversion into the .tp sibling keeps the flag, so the
+    /// next plain Save targets the .tp sibling again instead of
+    /// overwriting the original legacy file it promised to keep.
+    #[test]
+    fn imported_flag_survives_failed_conversion_save() {
+        let mut app = TellicoApp::new_for_test();
+        let dir = std::env::temp_dir().join(format!("tpimp{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tc = dir.join("legacy.tc");
+        std::fs::write(&tc, b"PK legacy stub").unwrap();
+        app.doc.imported = true;
+        app.doc.filename = Some(tc.clone());
+
+        // the .tp SIBLING name is un-renameable (a directory sits on
+        // it) — the conversion save fails
+        std::fs::create_dir(dir.join("legacy.tp")).unwrap();
+        app.save_file(false);
+        assert!(app.doc.imported, "the flag survives a failed save");
+        assert_eq!(
+            app.doc.filename.as_deref(),
+            Some(tc.as_path()),
+            "still bound to the legacy original"
+        );
+        // the failure is reported (the raw save error shows through)
+        assert!(
+            app.status.contains("could not move"),
+            "the failure is reported: {}",
+            app.status
+        );
+
+        // once the obstacle is gone, the same plain Save converts
+        std::fs::remove_dir(dir.join("legacy.tp")).unwrap();
+        app.save_file(false);
+        assert!(!app.doc.imported, "the flag ends on success");
+        let tp = dir.join("legacy.tp");
+        assert!(tp.exists(), "the .tp sibling is written");
+        assert_eq!(app.doc.filename.as_deref(), Some(tp.as_path()));
+        assert!(
+            app.status.contains(&tp.display().to_string()),
+            "the conversion message names the .tp file: {}",
+            app.status
+        );
+        // the original legacy file is never touched
+        assert_eq!(std::fs::read(&tc).unwrap(), b"PK legacy stub");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

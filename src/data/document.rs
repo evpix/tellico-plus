@@ -54,6 +54,57 @@ pub struct Document {
     pub imported: bool,
 }
 
+/// Write the new content of `path` THROUGH A TEMPORARY FILE that
+/// is renamed over the target at the very end: the previous file
+/// stays intact until the fresh content is fully written and
+/// flushed, so a failure (disk full, crash, power loss mid-write)
+/// can never leave a truncated half-file in place of the old
+/// good one. The temp file lives in the SAME directory (the
+/// rename must not cross a filesystem) and is removed on failure.
+fn save_atomically(
+    path: &std::path::Path,
+    write: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tellico".to_string());
+    // unique per process and per save (the counter guards a
+    // quickly repeated save)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dir.join(format!(
+        ".{}.save{}.{}",
+        name,
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = write(&tmp)
+        .and_then(|()| {
+            // flush the fresh content to disk BEFORE the rename:
+            // without it a power loss right after the rename could
+            // leave the target name pointing at an empty file
+            std::fs::File::open(&tmp)
+                .and_then(|f| f.sync_all())
+                .map_err(|e| format!("could not flush {}: {}", tmp.display(), e))
+        })
+        .and_then(|()| {
+            std::fs::rename(&tmp, path).map_err(|e| {
+                format!(
+                    "could not move {} to {}: {}",
+                    tmp.display(),
+                    path.display(),
+                    e
+                )
+            })
+        });
+    if result.is_err() {
+        // no half-written leftovers next to the saved file
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 impl Document {
     /// A brand-new document with the given collection type, named
     /// after the type («Книги» for books and so on).
@@ -233,7 +284,9 @@ impl Document {
     /// Save to the given path, dispatching by the file extension:
     /// `.tp` — the multi-collection Tellico+ format; `.tc` — the
     /// legacy zip archive of the ACTIVE collection; anything else —
-    /// the plain Tellico XML of the active collection.
+    /// the plain Tellico XML of the active collection. The write
+    /// itself is ATOMIC (see [`save_atomically`]): a failure never
+    /// damages the previous file.
     pub fn save(&mut self, path: &std::path::Path) -> Result<(), String> {
         let ext = path
             .extension()
@@ -242,16 +295,33 @@ impl Document {
             .unwrap_or_default();
         if ext == "tp" {
             let xml = crate::xml::tp::write_tp(self)?;
-            std::fs::write(path, xml.as_bytes())
-                .map_err(|e| format!("could not write {}: {}", path.display(), e))?;
-        } else if ext == "tc" {
-            let xml = crate::xml::write::write_document(self)?;
-            crate::xml::zip::write_tc(path, &xml)?;
+            save_atomically(path, |tmp| {
+                std::fs::write(tmp, xml.as_bytes())
+                    .map_err(|e| format!("could not write {}: {}", tmp.display(), e))
+            })?;
         } else {
+            // a legacy `.tc`/`.xml` file holds ONE collection only:
+            // saving a multi-collection document there used to
+            // SILENTLY DROP every collection except the active one —
+            // refuse, with a hint at the `.tp` format
+            if self.collections.len() > 1 {
+                return Err(crate::i18n::tf(
+                    "В файле .tc/.xml сохраняется только активная коллекция, а в документе их {}. Сохраните документ в формате Tellico+ (*.tp).",
+                    &[&self.collections.len()],
+                ));
+            }
             let xml = crate::xml::write::write_document(self)?;
-            std::fs::write(path, xml.as_bytes())
-                .map_err(|e| format!("could not write {}: {}", path.display(), e))?;
+            if ext == "tc" {
+                save_atomically(path, |tmp| crate::xml::zip::write_tc(tmp, &xml))?;
+            } else {
+                save_atomically(path, |tmp| {
+                    std::fs::write(tmp, xml.as_bytes())
+                        .map_err(|e| format!("could not write {}: {}", tmp.display(), e))
+                })?;
+            }
         }
+        // only a fully successful save rebinds the file name and
+        // clears the dirty flag — a failed save changes nothing
         self.filename = Some(path.to_path_buf());
         self.dirty = false;
         Ok(())
@@ -302,7 +372,7 @@ impl Document {
 
     /// Import a legacy single-collection Tellico XML document.
     fn load_legacy(path: &std::path::Path, xml: &str) -> Result<Document, String> {
-        let (coll, images, link_groups, next_group_id) = crate::xml::read::read_document(xml)?;
+        let (mut coll, images, link_groups, next_group_id) = crate::xml::read::read_document(xml)?;
         let mut doc = Document {
             collections: Vec::new(),
             active: 0,
@@ -315,13 +385,13 @@ impl Document {
             imported: true,
         };
         if coll.fields.is_empty() {
-            // safety: never an empty field set
-            let mut c = Collection::new(coll.coll_type);
-            crate::collections::add_default_fields(&mut c);
-            doc.collections.push(c);
-        } else {
-            doc.collections.push(coll);
+            // a file without field descriptions used to lose ALL its
+            // records: a fresh EMPTY collection was pushed in place of
+            // the loaded one. Substitute the DEFAULT fields of the
+            // collection type instead — the loaded entries stay.
+            crate::collections::add_default_fields(&mut coll);
         }
+        doc.collections.push(coll);
         doc.next_entry_id = doc.max_entry_id().max(1);
         Ok(doc)
     }
@@ -386,6 +456,116 @@ mod tests {
             back.cur().entries[0].borrow().field("title"),
             "Тёмная башня"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ATOMIC SAVE: a save whose final rename fails (the target name
+    /// is taken by a directory) must leave the PREVIOUS file intact,
+    /// change no document state and clean up its temp file.
+    #[test]
+    fn failed_save_keeps_old_file_intact() {
+        let dir = std::env::temp_dir().join(format!("tpatomic{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.tp");
+        let mut doc = Document::new(CollectionType::Book);
+        doc.save(&good).unwrap();
+        let before = std::fs::read(&good).unwrap();
+
+        // the target name cannot be renamed over — a directory sits
+        // on it, so the (successful) temp write + flush dies at rename
+        let occupied = dir.join("occupied.tp");
+        std::fs::create_dir(&occupied).unwrap();
+        doc.dirty = true;
+        assert!(doc.save(&occupied).is_err(), "rename over a dir fails");
+
+        // the previous good file is untouched by the failure…
+        assert_eq!(std::fs::read(&good).unwrap(), before);
+        // …and so is the document state: the flag and the file name
+        // reset only after a fully successful save
+        assert!(doc.dirty, "a failed save does not clear dirty");
+        assert_eq!(
+            doc.filename.as_deref(),
+            Some(good.as_path()),
+            "a failed save does not rebind the file name"
+        );
+        // no half-written temp leftovers next to the saved files
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".save"))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(leftovers.is_empty(), "temp files removed: {:?}", leftovers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A multi-collection document must NOT silently drop every
+    /// collection except the active one on a `.tc`/`.xml` save: the
+    /// save is refused with a hint at the `.tp` format.
+    #[test]
+    fn multi_collection_save_to_tc_is_refused() {
+        let mut doc = Document::new(CollectionType::Book);
+        let mut c2 = Collection::new(CollectionType::ComicBook);
+        crate::collections::add_default_fields(&mut c2);
+        c2.title = "Комиксы".into();
+        doc.add_collection(c2);
+        doc.active = 0;
+
+        let dir = std::env::temp_dir().join(format!("tpmultic{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["multi.tc", "multi.xml"] {
+            let p = dir.join(name);
+            let err = doc.save(&p).unwrap_err();
+            assert!(
+                err.contains("*.tp"),
+                "the error hints at saving as .tp: {}",
+                err
+            );
+            assert!(!p.exists(), "nothing was written to {}", p.display());
+        }
+        // the document state is untouched by the refused saves…
+        assert!(doc.filename.is_none());
+        // …and the .tp format still saves every collection
+        let tp = dir.join("multi.tp");
+        doc.save(&tp).unwrap();
+        let back = Document::load(&tp).unwrap();
+        assert_eq!(back.collections.len(), 2, "both collections survive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A legacy file whose collection carries NO field descriptions
+    /// keeps its ENTRIES: the default fields of the type are
+    /// substituted into the loaded collection instead of replacing
+    /// it with a fresh empty one (which dropped every record).
+    #[test]
+    fn legacy_file_without_fields_keeps_entries() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tellico xmlns="http://periapsis.org/tellico/" syntaxVersion="11">
+ <collection type="2" title="Books">
+  <entry id="1"><title>The Dark Knight Returns</title></entry>
+  <entry id="2"><title>Watchmen</title></entry>
+ </collection>
+</tellico>"#;
+        let dir = std::env::temp_dir().join(format!("tpnoflds{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("nofields.xml");
+        std::fs::write(&p, xml).unwrap();
+
+        let mut doc = Document::load(&p).unwrap();
+        assert!(!doc.cur().fields.is_empty(), "default fields substituted");
+        assert_eq!(doc.cur().entry_count(), 2, "the records survive the load");
+        assert_eq!(
+            doc.cur().entries[0].borrow().field("title"),
+            "The Dark Knight Returns"
+        );
+        // and they survive the round-trip back to disk too
+        let out = dir.join("nofields.tc");
+        doc.save(&out).unwrap();
+        let back = Document::load(&out).unwrap();
+        assert_eq!(back.cur().entry_count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -18,6 +18,10 @@ fn build_dict() -> std::collections::HashMap<&'static str, &'static str> {
             "Файл преобразован в формат Tellico+ (*.tp): {}",
             "The file has been converted into the Tellico+ format (*.tp): {}",
         ),
+        (
+            "В файле .tc/.xml сохраняется только активная коллекция, а в документе их {}. Сохраните документ в формате Tellico+ (*.tp).",
+            "A .tc/.xml file stores only the active collection, but the document has {}. Save the document in the Tellico+ format (*.tp).",
+        ),
         ("Сохранить как", "Save As"),
         ("Удалить выделенные", "Delete Selected"),
         ("Объединить выделенные", "Merge Selected"),
