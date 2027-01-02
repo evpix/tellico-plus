@@ -48,10 +48,6 @@ pub fn write_document(doc: &crate::data::document::Document) -> Result<String, S
         SYNTAX_VERSION
     );
     write_collection_body(&mut w, coll, &doc.link_groups, Some(doc));
-    // borrowers and filters sit at the document level of the legacy
-    // format (outside <collection>)
-    write_borrowers(&mut w, coll);
-    write_filters(&mut w, coll);
     let _ = writeln!(w, "</tellico>");
     Ok(w)
 }
@@ -76,6 +72,11 @@ pub(crate) fn write_fields(w: &mut String, coll: &Collection) {
         let _ = write!(w, r#" format="{}""#, ft);
         if !fb.description.is_empty() {
             let _ = write!(w, r#" description="{}""#, attr(&fb.description));
+        }
+        // W57-3: the default value (edited in the Fields dialog) is
+        // saved — it used to be silently dropped
+        if !fb.default_value.is_empty() {
+            let _ = write!(w, r#" default="{}""#, attr(&fb.default_value));
         }
         let _ = writeln!(w, r#" type="{}">"#, fb.field_type.to_int());
         for (k, v) in &fb.properties {
@@ -134,11 +135,19 @@ pub(crate) fn write_collection_body(
                 continue;
             }
             let members = members.join(" ");
+            // W57-3: the custom display name is written too (it was
+            // lost on every legacy round trip)
+            let label_attr = if g.label.is_empty() {
+                String::new()
+            } else {
+                format!(r#" label="{}""#, attr(&g.label))
+            };
             let _ = writeln!(
                 w,
-                r#"   <group id="{}" field="{}">{}</group>"#,
+                r#"   <group id="{}" field="{}"{}>{}</group>"#,
                 g.id,
                 attr(&g.field),
+                label_attr,
                 members
             );
         }
@@ -194,6 +203,11 @@ pub(crate) fn write_collection_body(
             let _ = writeln!(w, "  </images>");
         }
     }
+    // W57-3: borrowers and filters belong INSIDE <collection> (the
+    // original Tellico format) — the `.tp` writer uses the same body,
+    // and loans/filters used to vanish from every `.tp` file
+    write_borrowers(w, coll);
+    write_filters(w, coll);
     let _ = writeln!(w, " </collection>");
 }
 
@@ -379,7 +393,7 @@ fn write_entry(w: &mut String, e: &Entry, coll: &Collection) {
 
 /// <authors> for <author>, <genres> for <genre> — matching the C++
 /// FieldFormat::pluralFieldName.
-fn plural_of(name: &str) -> String {
+pub(crate) fn plural_of(name: &str) -> String {
     if name.ends_with('y') && name.len() > 2 {
         let stem = &name[..name.len() - 1];
         format!("{}ies", stem)

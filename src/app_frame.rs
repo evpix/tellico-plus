@@ -86,6 +86,18 @@ impl eframe::App for crate::app::TellicoApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.tick(ui);
+    }
+}
+
+impl crate::app::TellicoApp {
+    /// One frame of the main window: input hooks are eframe's, this is
+    /// everything else (shortcuts, close handling, geometry memory,
+    /// the drawing). Split from `eframe::App::ui` so that a headless
+    /// test can run the very same frame path (W57-1: the first frame
+    /// used to deadlock here in release builds — the window never
+    /// appeared — and the drawing-only tests could not notice).
+    pub(crate) fn tick(&mut self, ui: &mut egui::Ui) {
         // W52-6: на первых кадрах повторно применяем сохранённую
         // РАЗВЁРНУТОСТЬ окна командой viewport: with_maximized
         // из ViewportBuilder egui-winit в X11-сессиях может
@@ -107,55 +119,70 @@ impl eframe::App for crate::app::TellicoApp {
             }
         }
         let ctx = ui.ctx().clone();
-        // keyboard shortcuts
-        ctx.input(|i| {
+        // keyboard shortcuts. W57-1: everything that takes the egui
+        // Context lock again (`egui_wants_keyboard_input`,
+        // `send_viewport_cmd`, …) runs OUTSIDE the `ctx.input` closure —
+        // the closure already holds the read lock, and a nested lock
+        // DEADLOCKS in release builds. The `egui_wants_keyboard_input`
+        // call inside the closure froze the very first frame: eframe
+        // shows the window only after a frame, so the program «did not
+        // open» at all. Ctrl+Q / Ctrl+S had the same trap with
+        // `send_viewport_cmd`.
+        let bare_window = self.dialog_z.is_empty() && !ctx.egui_wants_keyboard_input();
+        let (shift, open, save, new, undo, redo, quit) = ctx.input(|i| {
             let ctrl = i.modifiers.ctrl;
-            if ctrl && i.key_pressed(egui::Key::O) {
-                // background thread — the sync rfd call froze the UI
-                self.request_file_dialog(crate::filedlg::FileDialogRequest::OpenCollection);
-            }
-            if ctrl && i.key_pressed(egui::Key::S) {
-                self.save_file(false);
-            }
-            if ctrl && i.key_pressed(egui::Key::N) {
-                // through the window manager (z-order + dirty checks),
-                // not a raw field write
-                self.open_dialog(crate::app::Dialog::NewCollection);
-            }
-            // Ctrl+A was already intercepted in raw_input_hook (the
-            // event never reaches egui in the bare main window) —
-            // consume the flag here. Selecting also when a text
-            // field (the quick-search box) has focus: egui never sees
-            // the key, so its internal select-all cannot push the
-            // selection into the X11 PRIMARY clipboard (the freeze).
-            if self.select_all_pending {
-                self.select_all_pending = false;
-                self.selected = self.visible_entries().iter().map(|e| e.borrow().id).collect();
-            }
-            // W56-28: undo/redo of the DOCUMENT only in the bare main
-            // window (no dialog, no text field focused): inside a text
-            // field Ctrl+Z undoes the TEXT being edited — it used to
-            // restore the previous document snapshot behind the editor
-            // as well. Ctrl+Shift+Z is «redo» (it used to undo too).
-            let bare_window =
-                self.dialog_z.is_empty() && !ctx.egui_wants_keyboard_input();
-            let shift = i.modifiers.shift;
-            if ctrl && i.key_pressed(egui::Key::Z) {
-                if bare_window {
-                    if shift {
-                        self.redo();
-                    } else {
-                        self.undo();
-                    }
-                }
-            }
-            if ctrl && i.key_pressed(egui::Key::Y) && bare_window {
-                self.redo();
-            }
-            if ctrl && i.key_pressed(egui::Key::Q) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+            (
+                i.modifiers.shift,
+                ctrl && i.key_pressed(egui::Key::O),
+                ctrl && i.key_pressed(egui::Key::S),
+                ctrl && i.key_pressed(egui::Key::N),
+                ctrl && i.key_pressed(egui::Key::Z),
+                (ctrl && i.key_pressed(egui::Key::Y))
+                    || (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z)),
+                ctrl && i.key_pressed(egui::Key::Q),
+            )
         });
+        if open {
+            // background thread — the sync rfd call froze the UI
+            self.request_file_dialog(crate::filedlg::FileDialogRequest::OpenCollection);
+        }
+        if save {
+            self.save_file(false);
+        }
+        if new {
+            // through the window manager (z-order + dirty checks),
+            // not a raw field write
+            self.open_dialog(crate::app::Dialog::NewCollection);
+        }
+        // Ctrl+A was already intercepted in raw_input_hook (the
+        // event never reaches egui in the bare main window) —
+        // consume the flag here. Selecting also when a text
+        // field (the quick-search box) has focus: egui never sees
+        // the key, so its internal select-all cannot push the
+        // selection into the X11 PRIMARY clipboard (the freeze).
+        if self.select_all_pending {
+            self.select_all_pending = false;
+            self.selected = self.visible_entries().iter().map(|e| e.borrow().id).collect();
+        }
+        // W56-28: undo/redo of the DOCUMENT only in the bare main
+        // window (no dialog, no text field focused): inside a text
+        // field Ctrl+Z undoes the TEXT being edited — it used to
+        // restore the previous document snapshot behind the editor
+        // as well. Ctrl+Shift+Z is «redo» (it used to undo too).
+        // W57-4: `undo` is also true for Ctrl+Shift+Z — the second
+        // `if` ran redo a SECOND time (two steps per keypress)
+        if undo && bare_window {
+            if shift {
+                self.redo();
+            } else {
+                self.undo();
+            }
+        } else if redo && bare_window {
+            self.redo();
+        }
+        if quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         // window close with unsaved changes: eframe asks the app once
         // (close_requested) — the close is canceled and a dialog
@@ -168,6 +195,11 @@ impl eframe::App for crate::app::TellicoApp {
             .iter()
             .any(|d| self.dialog_is_dirty(d));
         if ctx.input(|i| i.viewport().close_requested()) {
+            if self.close_confirmed || (!self.doc.dirty && !dirty_dialog) {
+                // the window is about to go: a geometry still waiting
+                // for its debounce must reach the config now
+                self.save_geometry();
+            }
             if (self.doc.dirty || dirty_dialog) && !self.close_confirmed {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 if !self.dialog_z.contains(&crate::app::Dialog::ConfirmClose) {
@@ -214,14 +246,19 @@ impl eframe::App for crate::app::TellicoApp {
             // затирает сохранённое true (запись вернётся, когда
             // состояние устаканится или изменится по-настоящему)
             let restoring = self.restore_maximized;
-            if changed && stabilized && !restoring {
-                if !maximized {
-                    crate::config::set("win_x", &format!("{}", rect.left() as i32));
-                    crate::config::set("win_y", &format!("{}", rect.top() as i32));
-                    crate::config::set("win_w", &format!("{}", rect.width() as i32));
-                    crate::config::set("win_h", &format!("{}", rect.height() as i32));
+            // W57-4: the geometry is written when it has been STABLE
+            // for a few frames — during a drag or resize it changed
+            // on every frame, and each change rewrote the whole config
+            if stabilized && !restoring {
+                if changed {
+                    self.geom_pending = Some(cur);
+                    self.geom_still = 0;
+                } else if self.geom_pending.is_some() {
+                    self.geom_still += 1;
+                    if self.geom_still >= 15 {
+                        self.save_geometry();
+                    }
                 }
-                crate::config::set("win_maximized", if maximized { "true" } else { "false" });
             }
             if self.frame_count > 2 {
                 self.last_geometry = Some(cur);
@@ -229,6 +266,22 @@ impl eframe::App for crate::app::TellicoApp {
         }
 
         self.draw(ui);
+    }
+}
+
+impl crate::app::TellicoApp {
+    /// Write the pending window geometry (W57-4, debounced).
+    pub(crate) fn save_geometry(&mut self) {
+        let Some((x, y, w, h, maximized)) = self.geom_pending.take() else {
+            return;
+        };
+        if !maximized {
+            crate::config::set("win_x", &format!("{}", x));
+            crate::config::set("win_y", &format!("{}", y));
+            crate::config::set("win_w", &format!("{}", w));
+            crate::config::set("win_h", &format!("{}", h));
+        }
+        crate::config::set("win_maximized", if maximized { "true" } else { "false" });
     }
 }
 
@@ -269,6 +322,98 @@ fn intercept_select_all(bare_main_window: bool, events: &mut Vec<egui::Event>) -
     }
     events.retain(|e| !is_ctrl_a(e));
     true
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    /// W57-1: the WHOLE frame path of the real program — eframe's input
+    /// hook, then the frame body (shortcuts, close handling, geometry,
+    /// drawing). The first frame used to deadlock here: a Context lock
+    /// was taken inside the `ctx.input` closure (debug: egui panics after
+    /// 10 s «Deadlock?»; release: the window never appeared). The
+    /// drawing-only tests could not see it.
+    #[test]
+    fn the_real_frame_path_runs_without_deadlock() {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        let mut app = crate::app::TellicoApp::new_for_test();
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        app.add_entry(&[("title".into(), "Книга".into())]);
+        let frame = |app: &mut crate::app::TellicoApp, events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(app, &ctx, &mut raw);
+            ctx.run_ui(raw, |ui| app.tick(ui))
+                .drop_without_applying_deltas();
+        };
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        // the shortcuts still work through the same path: Ctrl+Z in the
+        // bare window undoes the document change
+        let key = |k: egui::Key| egui::Event::Key {
+            key: k,
+            physical_key: None,
+            modifiers: egui::Modifiers::CTRL,
+            repeat: false,
+            pressed: true,
+        };
+        // egui learns the modifiers from their own event (winit does
+        // the same), the key event itself does not carry them
+        frame(
+            &mut app,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::CTRL), key(egui::Key::Z)],
+        );
+        frame(&mut app, vec![]);
+        assert_eq!(app.doc.entry_count(), 0, "Ctrl+Z undid the addition");
+        assert!(app.can_redo());
+    }
+
+    /// W57-4: Ctrl+Shift+Z is ONE redo — it used to run redo twice.
+    #[test]
+    fn ctrl_shift_z_redoes_once() {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        let mut app = crate::app::TellicoApp::new_for_test();
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        app.add_entry(&[("title".into(), "A".into())]);
+        app.add_entry(&[("title".into(), "B".into())]);
+        app.undo();
+        app.undo();
+        assert_eq!(app.doc.entry_count(), 0);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 700.0))),
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+                egui::Event::Key {
+                    key: egui::Key::Z,
+                    physical_key: None,
+                    modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                    repeat: false,
+                    pressed: true,
+                },
+            ],
+            ..Default::default()
+        };
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+        ctx.run_ui(raw, |ui| app.tick(ui)).drop_without_applying_deltas();
+        assert_eq!(app.doc.entry_count(), 1, "one redo step per keypress");
+    }
+
+    /// W57-5: an argument containing "{}" must not swallow the next placeholder.
+    #[test]
+    fn tf_handles_braces_in_arguments() {
+        let s = crate::i18n::tf("{} и {}", &[&"{}".to_string(), &"x".to_string()]);
+        assert_eq!(s, "{} и x");
+    }
 }
 
 #[cfg(test)]
@@ -344,5 +489,55 @@ mod tests {
         ];
         assert!(!intercept_select_all(true, &mut events));
         assert_eq!(events.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod editor_geometry_tests {
+    use eframe::egui;
+
+    /// W57-2: the entry editor window must keep its size: the form
+    /// scroll height is derived from the window height minus the
+    /// MEASURED chrome. The old hard-coded 139 was off with real fonts,
+    /// so the scroll area shrank a little on every frame («Видно» was
+    /// cut off at the window bottom in a real X11 session).
+    #[test]
+    fn editor_window_keeps_its_height() {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        let mut app = crate::app::TellicoApp::new_for_test();
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        app.add_entry(&[("title".into(), "Книга".into())]);
+        app.begin_edit(0);
+        let mut heights = Vec::new();
+        for _ in 0..60 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut raw.clone());
+            ctx.run_ui(raw, |ui| app.tick(ui)).drop_without_applying_deltas();
+            let ids: Vec<_> = ctx.memory(|m| m.areas().visible_layer_ids().iter().copied().collect());
+            for id in ids {
+                if let Some(st) = egui::AreaState::load(&ctx, id.id) {
+                    if let Some(size) = st.size {
+                        if (size.x - 460.0).abs() < 1.0 {
+                            heights.push(size.y);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(heights.len() >= 59, "editor window visible: {}", heights.len());
+        let first = heights[0];
+        let last = *heights.last().unwrap();
+        assert!(first >= 590.0, "editor window height {first}");
+        assert!((first - last).abs() < 1.0, "editor height drifts: {first} -> {last}");
+        let chrome = app.edit_chrome_h.expect("chrome measured");
+        assert!(chrome > 50.0 && chrome < 250.0, "chrome {chrome}");
+        assert!((app.edit_wnd_h.unwrap() - chrome - 460.0).abs() < 1.0);
     }
 }

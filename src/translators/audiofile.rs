@@ -345,17 +345,46 @@ pub fn import_audio_files(
         } else {
             tags.title
         };
-        let existing = coll.entries[idx].borrow().field("track");
-        let mut track_entry = if tags.track.is_empty() {
-            track_title.clone()
+        // W57-3: the list goes into the album's TABLE field (this
+        // program's template names it `tracks`, Tellico's `track`);
+        // the old code wrote a non-existent field `track`, so the list
+        // never reached the file
+        let field = ["tracks", "track"]
+            .into_iter()
+            .find(|n| coll.field_by_name(n).is_some())
+            .unwrap_or("track");
+        let is_table = coll
+            .field_by_name(field)
+            .map(|f| {
+                matches!(
+                    f.borrow().field_type,
+                    crate::data::field::FieldType::Table
+                        | crate::data::field::FieldType::Table2
+                )
+            })
+            .unwrap_or(false);
+        let existing = coll.entries[idx].borrow().field(field);
+        let track_entry = if is_table {
+            // columns «Title;Artist;Length» of the template
+            let mut row = track_title.clone();
+            for part in [&tags.artist, &tags.duration] {
+                row.push_str("::");
+                row.push_str(part);
+            }
+            if existing.is_empty() {
+                row
+            } else {
+                format!("{}\u{2028}{}", existing, row)
+            }
+        } else if tags.track.is_empty() {
+            let t = track_title.clone();
+            if existing.is_empty() { t } else { format!("{}; {}", existing, t) }
         } else {
-            format!("{} - {}", tags.track, track_title)
+            let t = format!("{} - {}", tags.track, track_title);
+            if existing.is_empty() { t } else { format!("{}; {}", existing, t) }
         };
-        if !existing.is_empty() {
-            track_entry = format!("{}; {}", existing, track_entry);
-        }
         let _ = album_id;
-        coll.entries[idx].borrow_mut().set_field("track", &track_entry, false);
+        coll.entries[idx].borrow_mut().set_field(field, &track_entry, false);
     }
     Ok(coll)
 }
@@ -466,8 +495,12 @@ mod tests {
         let e = coll.entries[0].borrow();
         assert_eq!(e.field("title"), "Album X");
         assert_eq!(e.field("artist"), "AA");
-        assert!(e.field("track").contains("T1"));
-        assert!(e.field("track").contains("T2"));
+        // W57-3: the list lives in the album's table field `tracks`
+        // (the former field `track` did not exist in the template)
+        assert!(coll.field_by_name("track").is_none());
+        let tracks = e.field("tracks");
+        assert!(tracks.contains("T1") && tracks.contains("T2"), "{tracks:?}");
+        assert!(tracks.contains('\u{2028}'), "one row per track: {tracks:?}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

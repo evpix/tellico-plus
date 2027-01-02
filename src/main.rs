@@ -279,7 +279,9 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
         "en" => {
             // English UI over a full book collection: the table columns,
             // toolbar and menu all switch through t()
-            crate::i18n::set_lang("en");
+            // W57-4: the screenshot mode must not overwrite the
+            // user's saved interface language
+            crate::i18n::set_lang_runtime("en");
             app.new_collection(crate::data::collection::CollectionType::Book);
             for k in 1..=25 {
                 app.add_entry(&[
@@ -1017,6 +1019,65 @@ pub fn apply_shot_mode(app: &mut app::TellicoApp) {
             }
             app.print_group_field = Some("author".into());
             app.open_dialog(crate::app::Dialog::Print);
+        }
+        // W57-2: generic «dialog:<Name>» — opens ANY window over sample
+        // data (three books + a second collection), for screenshot checks
+        // of every window of the program
+        m if m.starts_with("dialog:") => {
+            use crate::app::Dialog as D;
+            app.new_collection(crate::data::collection::CollectionType::Book);
+            for k in 1..=3 {
+                app.add_entry(&[
+                    ("title".into(), format!("Книга {:02}", k)),
+                    ("author".into(), format!("Автор {}ов", k)),
+                    ("year".into(), format!("{}", 1990 + k)),
+                ]);
+            }
+            app.create_collection_in_file(
+                crate::data::collection::CollectionType::Video,
+                "Фильмы",
+            );
+            app.switch_collection(0);
+            app.selected.clear();
+            app.current_entry = None;
+            let name = &m["dialog:".len()..];
+            match name {
+                "RenameCollection" => app.open_dialog(D::RenameCollection),
+                "DeleteCollection" => app.open_dialog(D::DeleteCollection),
+                "AddCollection" => app.open_dialog(D::AddCollection),
+                "Merge" => {
+                    app.select_entry(1, 0);
+                    app.selected.insert(2);
+                    app.open_dialog(D::Merge);
+                }
+                "Filter" => app.open_dialog(D::Filter),
+                "Borrowers" => app.open_dialog(D::Borrowers),
+                "ConfirmDelete" => {
+                    app.select_entry(1, 0);
+                    app.open_dialog(D::ConfirmDelete);
+                }
+                "LendEntry" => {
+                    app.select_entry(1, 0);
+                    app.open_dialog(D::LendEntry(1));
+                }
+                "Fields" => app.open_fields_dialog(),
+                "AddField" => app.open_dialog(D::AddField),
+                "Settings" => app.open_dialog(D::Settings),
+                "LinkGroups" => app.open_dialog(D::LinkGroups),
+                "Export" => app.open_dialog(D::Export),
+                "Import" => app.open_dialog(D::Import),
+                "Print" => app.open_dialog(D::Print),
+                "Report" => app.open_dialog(D::Report),
+                "NewCollection" => app.open_dialog(D::NewCollection),
+                "About" => app.open_dialog(D::About),
+                "ConfirmClose" => app.open_dialog(D::ConfirmClose),
+                "EditEntry" => {
+                    app.select_entry(1, 0);
+                    app.open_dialog(D::EditEntry(1));
+                }
+                "EditNew" => app.open_dialog(D::EditEntry(0)),
+                other => eprintln!("TELLICO_SHOT: unknown dialog «{other}»"),
+            }
         }
         _ => {}
     }

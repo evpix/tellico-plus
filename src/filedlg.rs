@@ -122,7 +122,23 @@ pub fn spawn(ctx: &eframe::egui::Context, request: FileDialogRequest) -> Pending
     let ctx2 = ctx.clone();
     let thread_request = request.clone();
     std::thread::spawn(move || {
-        let picked = run(&thread_request);
+        // W57-4: whatever happens in the backend, the outcome is
+        // always marked Done — a panic inside rfd used to leave it
+        // Pending forever, and every later dialog request was
+        // silently refused as «busy»
+        struct Guard(Arc<Mutex<FileDialogOutcome>>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if let Ok(mut g) = self.0.lock() {
+                    if matches!(*g, FileDialogOutcome::Pending) {
+                        *g = FileDialogOutcome::Done(None);
+                    }
+                }
+            }
+        }
+        let _guard = Guard(shared.clone());
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&thread_request)))
+            .unwrap_or(None);
         if let Ok(mut guard) = shared.lock() {
             *guard = FileDialogOutcome::Done(picked);
         }

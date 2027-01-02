@@ -250,7 +250,11 @@ fn parse_value_scoped(text: &str) -> (Vec<ValuePart>, usize) {
             }
         }
     }
-    (parts, i)
+    // W57-3: the caller slices the &str by BYTES — `i` counts chars,
+    // and a non-ASCII value before the next field panicked ("byte
+    // index N is not a char boundary")
+    let consumed_bytes: usize = chars[..i].iter().map(|c| c.len_utf8()).sum();
+    (parts, consumed_bytes)
 }
 
 /// Join value parts into one string, resolving macros (like the btparse
@@ -447,5 +451,16 @@ mod tests {
         assert_eq!(title, "A {Braced} Title");
         let note = join_parts(&f.entries[0].fields[1].1, &HashMap::new());
         assert!(note.contains("Quoted"));
+    }
+
+    /// W57-3: non-ASCII values must not panic the parser.
+    #[test]
+    fn non_ascii_values_parse() {
+        let text = "@book{k,\n  title = {Братья Карамазовы},\n  year = {1866}\n}";
+        let coll = import_bibtex(text);
+        assert_eq!(coll.entries.len(), 1);
+        let e = coll.entries[0].borrow();
+        assert!(e.field("title").contains("Карамазовы"), "{:?}", e.field("title"));
+        assert!(e.field("year").contains("1866"), "{:?}", e.field("year"));
     }
 }

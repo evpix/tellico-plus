@@ -193,6 +193,11 @@ pub struct TellicoApp {
     /// стабильный источник высоты скролла формы (avail ползёт
     /// и замыкает цикл авто-роста окна; rect — не ползёт)
     pub edit_wnd_h: Option<f32>,
+    /// W57-4: window geometry waiting for its debounce (x, y, w, h, maximized)
+    pub geom_pending: Option<(i32, i32, i32, i32, bool)>,
+    pub geom_still: u32,
+    /// W57-2: measured non-scroll height of the entry editor window
+    pub edit_chrome_h: Option<f32>,
     /// W53-2: был ли файл ГРЯЗНЫМ до открытия окна «Поля
     /// коллекции» — после «Отмена»/«Не сохранять» (откат живых
     /// правок окна: создать/удалить/переместить поле) doc.dirty
@@ -446,6 +451,9 @@ impl TellicoApp {
             fields_backup: Vec::new(),
             fields_buf: Vec::new(),
             edit_wnd_h: None,
+            geom_pending: None,
+            geom_still: 0,
+            edit_chrome_h: None,
             fields_dirty_before: false,
             settings_backup: None,
             edit_snapshot: Vec::new(),
@@ -480,7 +488,7 @@ impl TellicoApp {
             close_confirmed: false,
             undo: Vec::new(),
             redo: Vec::new(),
-            status: String::from("Готово."),
+            status: crate::i18n::t("Готово."),
             logo_texture,
             cover_textures: std::collections::HashMap::new(),
             icon_cache: crate::icons::IconCache::default(),
@@ -558,6 +566,9 @@ impl TellicoApp {
             fields_backup: Vec::new(),
             fields_buf: Vec::new(),
             edit_wnd_h: None,
+            geom_pending: None,
+            geom_still: 0,
+            edit_chrome_h: None,
             fields_dirty_before: false,
             settings_backup: None,
             edit_snapshot: Vec::new(),
@@ -592,7 +603,7 @@ impl TellicoApp {
             close_confirmed: false,
             undo: Vec::new(),
             redo: Vec::new(),
-            status: String::from("Готово."),
+            status: crate::i18n::t("Готово."),
             logo_texture: None,
             cover_textures: std::collections::HashMap::new(),
             icon_cache: crate::icons::IconCache::default(),
@@ -926,6 +937,13 @@ impl TellicoApp {
     /// W56-11 «Открыть», «Открыть недавние», Ctrl+O and «Создать файл»
     /// replaced the document silently and the edits were gone.
     pub fn replace_document(&mut self, action: PendingDoc) {
+        // W57-4: an open editor with unsaved edits is asked about
+        // first — the document itself may be clean, and the edits
+        // used to vanish without a word (the window-close path did ask)
+        if self.dirty_open_dialog().is_some() {
+            self.warn_before_closing_editor(action);
+            return;
+        }
         if self.doc.dirty {
             self.pending_doc = Some(action);
             self.open_dialog(Dialog::ConfirmClose);
@@ -1144,6 +1162,13 @@ impl TellicoApp {
         // НЕ активную — пользовательский выбор групп не трогаем
         if idx == active_before {
             self.pick_default_group_field();
+            // W57-4: an open «Поля коллекции» window still showed the
+            // removed collection's fields — OK wrote them onto the
+            // collection that took its place
+            if self.dialog_z.contains(&Dialog::Fields) && !self.dialog_is_dirty(&Dialog::Fields)
+            {
+                self.open_fields_dialog();
+            }
         }
         self.status = crate::i18n::tf(
             "Коллекция «{}» удалена. Связи с ней убраны.",
@@ -1183,6 +1208,14 @@ impl TellicoApp {
         if let Some(ci) = self.doc.collection_of(id) {
             if ci != self.doc.active {
                 self.switch_collection(ci);
+                // W57-4: the switch may be cancelled by the unsaved-
+                // editor warning — then the foreign entry must not be
+                // selected behind the still-open collection (Delete
+                // would have stripped its links while «deleting» it
+                // from a collection it does not belong to)
+                if self.doc.active != ci {
+                    return;
+                }
             }
         }
         self.current_entry = Some(id);
@@ -1467,6 +1500,13 @@ impl TellicoApp {
                         crate::filedlg::FileDialogRequest::SaveCollectionAs { .. }
                     ) {
                         self.pending_doc = None;
+                        // W57-4: the prompt that asked for the save
+                        // goes with it — left open, its buttons turned
+                        // from «Сохранить и открыть» into «Сохранить и
+                        // закрыть», and the next click closed the
+                        // program instead of opening the file
+                        self.dialog_z
+                            .retain(|d| *d != Dialog::ConfirmClose);
                     }
                 }
             }
@@ -1939,7 +1979,7 @@ impl TellicoApp {
     /// Export in the format chosen in the export dialog to `p`.
     pub fn export_current_format(&mut self, p: &std::path::Path) {
         let result = match self.export_format.as_str() {
-            "CSV" => csv::export_csv(&self.doc, &p).map(|n| format!("{} entries", n)),
+            "CSV" => csv::export_csv(&self.doc, &p).map(|n| crate::i18n::tf("{} записей", &[&n])),
             "Bibtex" => {
                 let opts = crate::translators::bibtex_export::BibtexOptions {
                     quote_style: if crate::config::get("quote_style") == "quotes" {
@@ -1968,11 +2008,14 @@ impl TellicoApp {
             .and_then(|text| write_text(&p, &text).map(|_| "1 file".to_string())),
             "XML" => crate::xml::write::write_document(&self.doc)
                 .and_then(|text| write_text(&p, &text).map(|_| "1 file".to_string())),
-            _ => Err(format!("unknown format {}", self.export_format)),
+            _ => Err(crate::i18n::tf("неизвестный формат {}", &[&self.export_format])),
         };
         match result {
-            Ok(msg) => self.status = format!("Exported {} to {}.", msg, p.display()),
-            Err(e) => self.status = format!("Export failed: {}", e),
+            // W57-5: the status messages go through i18n
+            Ok(msg) => {
+                self.status = crate::i18n::tf("Экспортировано {} в {}.", &[&msg, &p.display().to_string()])
+            }
+            Err(e) => self.status = crate::i18n::tf("Ошибка экспорта: {}", &[&e]),
         }
     }
 
@@ -1987,7 +2030,7 @@ impl TellicoApp {
             .unwrap_or_else(|| "Import".to_string());
         let result = match self.import_format.as_str() {
             "CSV" => std::fs::read_to_string(path)
-                .map_err(|e| format!("could not read {}: {}", path.display(), e))
+                .map_err(|e| crate::i18n::tf("не удалось прочитать {}: {}", &[&path.display().to_string(), &e]))
                 .and_then(|text| {
                     // W56-22: `clone_shallow` starts with NO entries — the
                     // former «entry_count() - before» subtracted the
@@ -2004,7 +2047,7 @@ impl TellicoApp {
                     Ok(added)
                 }),
             "Bibtex" => std::fs::read_to_string(path)
-                .map_err(|e| format!("could not read {}: {}", path.display(), e))
+                .map_err(|e| crate::i18n::tf("не удалось прочитать {}: {}", &[&path.display().to_string(), &e]))
                 .and_then(|text| {
                     let (mut coll, macros, preamble) =
                         crate::translators::bibtex_import::import_full(&text);
@@ -2018,7 +2061,7 @@ impl TellicoApp {
                     Ok(n)
                 }),
             "RIS" => std::fs::read_to_string(path)
-                .map_err(|e| format!("could not read {}: {}", path.display(), e))
+                .map_err(|e| crate::i18n::tf("не удалось прочитать {}: {}", &[&path.display().to_string(), &e]))
                 .and_then(|text| {
                     let coll = crate::translators::ris::import_ris(&text)?;
                     let n = coll.entry_count();
@@ -2029,7 +2072,9 @@ impl TellicoApp {
                 }),
             "Alexandria (library dir)" => match crate::translators::alexandria::import_alexandria(path) {
                 Ok((coll, images)) => {
-                    self.push_undo("Import Alexandria library");
+                    // W57-4: the undo snapshot is taken by
+                    // import_as_new_collection — the second one made
+                    // Ctrl+Z remove the collection but keep its images
                     let n = coll.entry_count();
                     self.import_as_new_collection(coll, &file_stem);
                     for img in images.iter() {
@@ -2053,7 +2098,9 @@ impl TellicoApp {
                 &crate::translators::audiofile::AudioOptions::default(),
             ) {
                 Ok(coll) => {
-                    self.push_undo("Import audio files");
+                    // W57-4: the undo snapshot is taken by
+                    // import_as_new_collection — the second one made
+                    // Ctrl+Z remove the collection but keep its images
                     let n = coll.entry_count();
                     self.import_as_new_collection(coll, &file_stem);
                     self.doc.dirty = true;
@@ -2064,7 +2111,9 @@ impl TellicoApp {
             },
             "CIW (Web of Science)" => match crate::translators::ciw::import_file(path) {
                 Ok(coll) => {
-                    self.push_undo("Import CIW");
+                    // W57-4: the undo snapshot is taken by
+                    // import_as_new_collection — the second one made
+                    // Ctrl+Z remove the collection but keep its images
                     let n = coll.entry_count();
                     self.import_as_new_collection(coll, &file_stem);
                     self.doc.dirty = true;
@@ -2119,13 +2168,16 @@ impl TellicoApp {
                     Err(e) => Err(e),
                 }
             }
-            _ => Err(format!("unknown format {}", self.import_format)),
+            _ => Err(crate::i18n::tf("неизвестный формат {}", &[&self.import_format])),
         };
         match result {
             Ok(n) => {
-                self.status = format!("Imported {} collections from {}.", n, path.display())
+                self.status = crate::i18n::tf(
+                    "Импортировано {} записей из {}.",
+                    &[&n, &path.display().to_string()],
+                )
             }
-            Err(e) => self.status = format!("Import failed: {}", e),
+            Err(e) => self.status = crate::i18n::tf("Ошибка импорта: {}", &[&e]),
         }
     }
 

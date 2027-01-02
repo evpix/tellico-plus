@@ -71,10 +71,22 @@ pub fn get_bool(key: &str) -> bool {
 /// Write a setting and save the file.
 pub fn set(key: &str, value: &str) {
     let mut s = store().lock().unwrap();
+    // W57-4: an unchanged value does not touch the disk
+    if s.get(key).map(|v| v == value).unwrap_or(false) {
+        return;
+    }
     s.insert(key.to_string(), value.to_string());
     let json: HashMap<String, String> = s.clone();
+    let path = config_path();
     let _ = std::fs::create_dir_all(config_path().parent().unwrap());
-    let _ = std::fs::write(config_path(), serde_json::to_string_pretty(&json).unwrap_or_default());
+    // W57-4: written through a temp file + rename — a crash in the
+    // middle of the write used to truncate the whole config
+    let tmp = path.with_extension("json.tmp");
+    let ok = std::fs::write(&tmp, serde_json::to_string_pretty(&json).unwrap_or_default()).is_ok()
+        && std::fs::rename(&tmp, &path).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// The recent files list (paths), newest first.

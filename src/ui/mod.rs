@@ -644,7 +644,17 @@ impl TellicoApp {
             // another file) the window showed the OLD field list, was
             // «dirty» at once, and ОК / «Не сохранять» wrote that list
             // over the new collection's fields.
-            self.open_fields_dialog();
+            // W57-4: …but NOT when the window is open already — the
+            // «Добавить поле» window returns to it through this call,
+            // and the re-bind threw away every unsaved edit of the
+            // field list (a deleted field came back, «Применить» went
+            // dead, the new field was reported but not listed)
+            let already_open = self.dialog_z.contains(&Dialog::Fields);
+            if !already_open {
+                self.open_fields_dialog();
+            } else {
+                self.raise_dialog(&Dialog::Fields);
+            }
         }
         // W53-5: при ОТКРЫТИИ настроек снимаем СНАПШОТ всех
         // значений (язык/тема/размеры/экспорт): «Отмена» и закрытие
@@ -750,8 +760,26 @@ impl TellicoApp {
             // остаётся каким был до окна. backup-присваивание
             // оставлено как страховка старых состояний
             if !self.fields_backup.is_empty() {
+                // W57-4: doc.dirty is reset only when the LIVE field
+                // list really was changed by this window (the old
+                // «live edit» model). When it is still the backed-up
+                // list (edits went into the buffer), dirty is left
+                // alone — resetting it to the value from the moment
+                // the window opened forgot every unrelated edit made
+                // in between (an entry added while it was open), and
+                // the program stopped asking to save on exit
+                let live_same = self.doc.cur().fields.len() == self.fields_backup.len()
+                    && self
+                        .doc
+                        .cur()
+                        .fields
+                        .iter()
+                        .zip(self.fields_backup.iter())
+                        .all(|(a, b)| std::rc::Rc::ptr_eq(a, b));
                 self.doc.cur_mut().fields = self.fields_backup.clone();
-                self.doc.dirty = self.fields_dirty_before;
+                if !live_same {
+                    self.doc.dirty = self.fields_dirty_before;
+                }
             }
             self.fields_buf.clear();
             self.fields_backup.clear();
@@ -1432,7 +1460,7 @@ impl TellicoApp {
         if ui.button(t("Фильтр")).clicked() {
             if self.filter_rules.is_empty() {
                 self.filter_rules
-                    .push((String::new(), "contains".into(), String::new()));
+                    .push((String::new(), crate::i18n::t("содержит"), String::new()));
             }
             self.open_dialog(Dialog::Filter);
             ui.close();
@@ -1928,7 +1956,9 @@ impl TellicoApp {
                 .fields
                 .iter()
                 .filter(|f| f.borrow().allows_grouped())
-                .map(|f| f.borrow().title.clone())
+                // W57-5: the LOCALISED titles (the combo listed
+                // "Title", "Author"… in the Russian UI)
+                .map(|f| field_title_ru(&f.borrow().name, &f.borrow().title))
                 .collect();
             let _resp = egui::ComboBox::from_id_salt("groupfield-header")
                 .selected_text(if self.group_field.is_empty() {
@@ -1937,8 +1967,8 @@ impl TellicoApp {
                     self.doc
                         .cur()
                         .field_by_name(&self.group_field)
-                        .map(|f| f.borrow().title.clone())
-                        .unwrap_or_else(|| "Группа".into())
+                        .map(|f| field_title_ru(&f.borrow().name, &f.borrow().title))
+                        .unwrap_or_else(|| t("Группа"))
                 })
                 // отступ СПРАВА от кнопки комбо = отступу СЛЕВА (6px):
                 // ширина кнопки на 6px уже панели — комбо не прижа-
@@ -3284,7 +3314,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                     // The CURRENT entry is part of the group list too
                     // — it stays in its own link list, marked with a ✓
                     // right of the title (same as in the editor)
-                    ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
+                    ui.label(egui::RichText::new(format!("{}:", field_title_ru(&fb.name, &fb.title))).strong());
                     // the group's member list — resolved through the
                     // invisible link group (
                     let ids = crate::data::links::member_ids(
@@ -3415,7 +3445,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                 // horizontal_wrapped: a long value wraps to the next
                 // line instead of being cut off at the panel edge
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(format!("{}:", fb.title)).strong());
+                    ui.label(egui::RichText::new(format!("{}:", field_title_ru(&fb.name, &fb.title))).strong());
                     match fb.field_type {
                         FieldType::Rating => {
                             // colored half-star rating (ratingfieldwidget.cpp);
@@ -3953,7 +3983,14 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
 
             // language; a title-derived id made egui treat the window as
             // NEW on every switch (the window jumped to a cascade slot)
-            .id(egui::Id::unique("create-collection"))
+            // W57-5: «Создать файл» and «Создать коллекцию» are two
+            // windows — one shared id stacked them exactly on top of
+            // each other
+            .id(egui::Id::unique(if in_file {
+                "add-collection"
+            } else {
+                "create-collection"
+            }))
             // W49-6: окно ЯКОРИТСЯ к центру главного окна программы
             // (anchor CENTER_CENTER) — открытие по центру вертикали
             // И горизонтали доступной области окна программы
@@ -3964,7 +4001,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                 // the NAME the collection is stored by (
                 // fresh dialog pre-fills the type's title
                 if self.new_coll_name.is_empty() {
-                    self.new_coll_name = CollectionType::Book.title().to_string();
+                    self.new_coll_name = CollectionType::Book.title_i18n();
                 }
                 ui.label(t("Имя коллекции:"));
                 ui.text_edit_singleline(&mut self.new_coll_name);
@@ -4001,7 +4038,7 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                         {
                             ui.image((tex.id(), size));
                         }
-                        if ui.button(ty.title()).clicked() {
+                        if ui.button(ty.title_i18n()).clicked() {
                             create = Some(ty);
                         }
                     });
@@ -4021,13 +4058,13 @@ if resp.on_hover_text(wrapped.clone()).clicked() {
                 if create_empty {
                     // the empty collection is named «Пустая коллекция»
                     // unless the user typed a custom name
-                    if n.is_empty() || n == CollectionType::Book.title() {
+                    if n.is_empty() || n == CollectionType::Book.title_i18n() {
                         t("Пустая коллекция").to_string()
                     } else {
                         n
                     }
                 } else if n.is_empty() {
-                    ty.title().to_string()
+                    ty.title_i18n()
                 } else {
                     n
                 }
@@ -5040,6 +5077,11 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
         }
         if do_del {
             self.delete_selected();
+            // W57-4: an editor that showed a deleted entry would keep
+            // it «alive» (a save re-added an undo step and marked the
+            // file dirty)
+            self.drop_stale_editors();
+            self.prune_selection();
             self.close_dialog_now(&Dialog::ConfirmDelete);
         }
     }
@@ -5384,6 +5426,9 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                     let _ = resp;
                     ui.separator();
                 });
+                // W57-2: высота вьюпорта скролла с прошлого кадра —
+                // чтобы измерить «хром» окна (всё, кроме вьюпорта)
+                let mut scroll_viewport_h: Option<f32> = None;
                 egui::Frame::group(ui.style())
                     .stroke(egui::Stroke::new(1.0, pal().accent))
                     .inner_margin(egui::Margin::same(10))
@@ -5409,12 +5454,19 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // авто-роста (640→667→670→727: avail полз и тянул
                 // min_rect) РАЗОРВАН: окно НЕ растёт, а при растя-
                 // гивании вручную форма ЗАПОЛНЯЕТ окно
+                // W57-2: высота скролла = высота ОКНА минус РЕАЛЬНАЯ
+                // высота всего остального (заголовок, «Общее», рамка,
+                // кнопки), ИЗМЕРЕННАЯ на прошлом кадре. Прежняя
+                // константа 139 была неточной: разница набегала на
+                // каждом кадре, и окно «съезжало» вниз, обрезая форму
+                // («Видно» резалось) — с реальными шрифтами
                 let scroll_h = self
                     .edit_wnd_h
-                    .map(|h| (h - 139.0).clamp(160.0, 2000.0))
+                    .zip(self.edit_chrome_h)
+                    .map(|(h, chrome)| (h - chrome).clamp(160.0, 2000.0))
                     .unwrap_or(460.0);
-                let _scroll_out = egui::ScrollArea::vertical()
-                    .auto_shrink([true; 2])
+                let scroll_out = egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
                     .max_height(scroll_h)
                     .show(ui, |ui| {
                     let field_names: Vec<String> = self.doc.cur().field_names();
@@ -6064,6 +6116,7 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                         ui.spacing();
                     }
                 });
+                scroll_viewport_h = Some(scroll_out.inner_rect.height());
                 });
                 ui.separator();
                 // bottom buttons (screenshot 3): Новая запись / Закрыть /
@@ -6092,6 +6145,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                         do_save = true;
                     }
                 });
+                // W57-2: высота вьюпорта скролла — наружу (для «хрома»)
+                scroll_viewport_h
             });
         if !open {
             // the [x] button: unsaved-changes check
@@ -6104,6 +6159,8 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
             // не ползёт, в отличие от avail, который замыкал цикл
             // авто-роста окна)
             self.edit_wnd_h = Some(ir.response.rect.height());
+            // W57-2: «хром» окна = всё, кроме вьюпорта скролла
+            self.edit_chrome_h = Some(ir.response.rect.height() - ir.inner.flatten().unwrap_or(0.0));
             if ir.response.clicked() {
                 self.raise_dialog(&Dialog::EditEntry(id));
             }
@@ -6127,8 +6184,13 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 // keep the dialog open with cleared fields (entryeditdialog)
                 self.begin_edit(0);
                 self.raise_dialog(&Dialog::EditEntry(0));
-                // replace the z-order slot of the old id with the new one
-                self.dialog_z.retain(|d| *d != Dialog::EditEntry(id));
+                // replace the z-order slot of the old id with the new
+                // one — unless the editor IS the empty one already
+                // (W57-4: with id 0 the retain removed the slot that
+                // begin_edit had just kept, and the window vanished)
+                if id != 0 {
+                    self.dialog_z.retain(|d| *d != Dialog::EditEntry(id));
+                }
             }
         }
         if do_save {
@@ -6153,10 +6215,13 @@ fn dialog_confirm_delete(&mut self, ctx: &egui::Context) {
                 self.dialog = Dialog::EditEntry(new_id);
             }
             self.begin_edit(new_id);
-            self.status = crate::i18n::tf(
-                "Обновлена запись {}.",
-                &[&self.entry_label(new_id)],
-            );
+            // W57-4: an ADDED entry is reported as added (the old
+            // message always said «updated»)
+            self.status = if id == 0 {
+                crate::i18n::tf("Добавлена запись {}.", &[&self.entry_label(new_id)])
+            } else {
+                crate::i18n::tf("Обновлена запись {}.", &[&self.entry_label(new_id)])
+            };
         }
     }
 
@@ -6667,9 +6732,10 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
         if self.new_field_name.is_none() {
             self.new_field_name = Some((
                 String::new(),
-                "New Field".into(),
+                // W57-5: the default title in the UI language
+                t("Новое поле"),
                 1, // Line
-                "General".into(),
+                crate::i18n::te("General"),
                 String::new(),
                 String::new(),
             ));
@@ -6757,7 +6823,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
                     // user can still type anything over it
                     if ftype == 100 && name.is_empty() {
                         name = t("Связи").to_string();
-                        if title == "New Field" || title.is_empty() {
+                        if title == t("Новое поле") || title.is_empty() {
                             title = t("Связи").to_string();
                         }
                     }
@@ -6807,7 +6873,7 @@ fn dialog_add_field(&mut self, ctx: &egui::Context) {
             } else {
                 let mut f = crate::data::field::Field::new(&name, &title);
                 f.category = if category.trim().is_empty() {
-                    "General".into()
+                    crate::i18n::te("General")
                 } else {
                     category.trim().to_string()
                 };
@@ -7160,6 +7226,11 @@ fn star_rating(ui: &mut egui::Ui, value: &mut String) {
 
 /// Russian titles for the standard field names (the data layer keeps
 /// English names like the C++ .tc files; the UI localizes like i18n).
+/// W57-5: the same title mapping for the dialogs module.
+pub(crate) fn field_title_ru_pub(name: &str, fallback: &str) -> String {
+    field_title_ru(name, fallback)
+}
+
 fn field_title_ru(name: &str, fallback: &str) -> String {
     match name {
         "title" => t("Название").into(),
@@ -7210,6 +7281,17 @@ fn field_title_ru(name: &str, fallback: &str) -> String {
         "gifted" => t("Подарена").into(),
         "comments" => t("Комментарии").into(),
         "bibtex-key" => t("Ключ BibTeX").into(),
+        // W57-5: the titles that still showed in English
+        "pur_date" | "purchase_date" => t("Дата покупки").into(),
+        "pur_store" | "purchase_store" => t("Магазин").into(),
+        "gift" => t("Подарок").into(),
+        "label" | "labels" => t("Лейбл").into(),
+        "cast" => t("В ролях").into(),
+        "cinematographer" => t("Оператор").into(),
+        "screenwriter" => t("Сценарист").into(),
+        "issue" => t("Выпуск").into(),
+        "country" => t("Страна").into(),
+        "nationality" => t("Национальность").into(),
         _ => fallback.to_string(),
     }
 }
@@ -7583,6 +7665,90 @@ mod click_tests {
 }
 
 /// W56: headless checks of the stage-56 UI fixes.
+#[cfg(test)]
+mod w57_ui_tests {
+    use super::*;
+
+    /// W57-4: the «Добавить поле» window returns through
+    /// open_dialog(Fields) — that must not re-bind the buffer and
+    /// throw away the unsaved edits of the field list.
+    #[test]
+    fn add_field_return_keeps_fields_buffer() {
+        let mut app = TellicoApp::new_for_test();
+        app.open_fields_dialog();
+        let n = app.fields_buf.len();
+        // an unsaved edit: a field removed from the buffer
+        app.fields_buf.remove(n - 1);
+        app.open_dialog(Dialog::Fields);
+        assert_eq!(app.fields_buf.len(), n - 1, "buffer re-bound");
+    }
+
+    /// W57-4: «Новая запись» inside an EMPTY new-entry editor keeps
+    /// the window open (the editor slot used to be removed).
+    #[test]
+    fn new_entry_button_keeps_empty_editor() {
+        let ctx = egui::Context::default();
+        crate::breeze::apply(&ctx);
+        let mut app = TellicoApp::new_for_test();
+        app.new_collection(crate::data::collection::CollectionType::Book);
+        app.begin_edit(0);
+        app.open_dialog(Dialog::EditEntry(0));
+        fn run(app: &mut TellicoApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| app.draw(ui)).drop_without_applying_deltas();
+        }
+        run(&mut app, &ctx, vec![]);
+        run(&mut app, &ctx, vec![]);
+        // the editor sits at the window centre; its bottom button row
+        // is the last ~40 points. Click the whole left column of the
+        // window body (where «Новая запись» is) — the slot must survive
+        let win = ctx
+            .memory(|m| m.areas().visible_layer_ids().iter().copied().collect::<Vec<_>>())
+            .into_iter()
+            .filter_map(|id| egui::AreaState::load(&ctx, id.id))
+            .find(|st| st.size.map(|s| (s.x - 460.0).abs() < 1.0).unwrap_or(false))
+            .expect("editor window");
+        let pos = win.pivot_pos.expect("position");
+        let h = win.size.unwrap().y;
+        let mut y = (h - 45.0).max(200.0);
+        while y < h - 5.0 {
+            for x in [pos.x + 20.0, pos.x + 30.0, pos.x + 40.0] {
+                let p = egui::pos2(x, pos.y + y);
+                run(&mut app, &ctx, vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+                run(&mut app, &ctx, vec![]);
+                assert!(
+                    app.dialog_z.contains(&Dialog::EditEntry(0)),
+                    "the editor slot vanished after a click at ({x}, {}) — y {}",
+                    pos.y + y,
+                    y
+                );
+            }
+            y += 4.0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod w56_ui_tests {
     use super::*;

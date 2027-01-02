@@ -192,6 +192,10 @@ fn write_entry(
 
     for f in fields {
         let fb = f;
+        // NOTE (audit W57-3): the FORMATTED value is exported, like in
+        // the C++ exporter — titles come out with the article moved to
+        // the end and capitalised («The X Window System» →
+        // «X Window System, The»); see TODO.md
         let value = e.formatted_field(fb);
         if value.is_empty() {
             continue;

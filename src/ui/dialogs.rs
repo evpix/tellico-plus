@@ -29,6 +29,20 @@ impl TellicoApp {
                 });
                 ui.separator();
                 let field_names: Vec<String> = self.doc.cur().field_names();
+                // W57-5: the combo shows the localized titles, the rule
+                // keeps the field NAME
+                let field_titles: std::collections::HashMap<String, String> = self
+                    .doc
+                    .cur()
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.borrow().name.clone(),
+                            crate::ui::field_title_ru_pub(&f.borrow().name, &f.borrow().title),
+                        )
+                    })
+                    .collect();
                 // W56-16: «−» удалял правило ПРЯМО внутри цикла по
                 // прежней длине списка — при удалении не последнего
                 // правила следующая итерация читала за концом списка и
@@ -44,12 +58,13 @@ impl TellicoApp {
                                 .selected_text(if rule.0.is_empty() {
                                     t("(любое поле)").to_string()
                                 } else {
-                                    rule.0.clone()
+                                    field_titles.get(&rule.0).cloned().unwrap_or_else(|| rule.0.clone())
                                 })
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(&mut rule.0, String::new(), t("(любое поле)"));
                                     for n in &field_names {
-                                        ui.selectable_value(&mut rule.0, n.clone(), n.clone());
+                                        let shown = field_titles.get(n).cloned().unwrap_or_else(|| n.clone());
+                                        ui.selectable_value(&mut rule.0, n.clone(), shown);
                                     }
                                 });
                             // function
@@ -319,7 +334,7 @@ impl TellicoApp {
         }
         if do_render {
             self.report_rendered = true;
-            self.status = format!("Chart rendered: {}", self.report_kind.title());
+            self.status = t("Диаграмма построена.");
         }
     }
 
@@ -437,11 +452,15 @@ impl TellicoApp {
     // ---------- Merge dialog (entrymerger) ----------
 
     pub(crate) fn dialog_merge(&mut self, ctx: &egui::Context) {
-        let open = true;
         let mut do_merge = false;
-        egui::Window::new("Merge Entries")
+        let mut open = true;
+        // W57-5: a localised title and a working close button (the
+        // window had neither)
+        egui::Window::new(t("Объединение записей"))
+            .id(egui::Id::unique("merge-dialog"))
             .default_pos(self.dialog_pos_lt(200.0, 80.0))
                 .pivot(egui::Align2::LEFT_TOP)
+            .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(tf("Объединить {} выбранных записей в первую?", &[&self.selected.len()]));
                 ui.label(t("Пустые поля заполняются из остальных; многозначные поля объединяются; конфликтующие значения берутся из первой записи."));
@@ -456,6 +475,10 @@ impl TellicoApp {
                 });
             });
         if !open {
+            self.close_dialog_now(&Dialog::Merge);
+        }
+        if !open {
+            // W57-5: the [x] button closes the window
             self.close_dialog_now(&Dialog::Merge);
         }
         if do_merge {

@@ -4,7 +4,6 @@
 //! csvparser.cpp, field mapping by title or name).
 
 use std::collections::HashMap;
-use std::io::BufRead;
 
 use crate::data::collection::Collection;
 use crate::data::entry::Entry;
@@ -40,10 +39,10 @@ pub fn parse_line(line: &str) -> Vec<String> {
 /// field titles first, then names). Returns the number of entries added.
 #[allow(dead_code)]
 pub fn import_csv_advanced(coll: &mut Collection, path: &std::path::Path) -> Result<usize, String> {
-    let file = std::fs::File::open(path)
-        .map_err(|e| format!("could not open {}: {}", path.display(), e))?;
-    let reader = std::io::BufReader::new(file);
-    let mut lines = reader.lines().map_while(Result::ok);
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("could not read {}: {}", path.display(), e))?;
+    // W57-3: records with line breaks inside quotes stay together
+    let mut lines = crate::exporters::csv::split_records(&text).into_iter();
 
     let header: Vec<String> = match lines.next() {
         Some(l) => parse_line(&l),
@@ -104,9 +103,10 @@ pub fn import_csv_advanced(coll: &mut Collection, path: &std::path::Path) -> Res
 
 /// Import CSV text directly (for tests and fetch results).
 pub fn import_csv_text(coll: &mut Collection, text: &str) -> Result<usize, String> {
-    let mut lines = text.lines();
+    // W57-3: records with line breaks inside quotes stay together
+    let mut lines = crate::exporters::csv::split_records(text).into_iter();
     let header: Vec<String> = match lines.next() {
-        Some(l) => parse_line(l),
+        Some(l) => parse_line(&l),
         None => return Err("empty CSV text".into()),
     };
     let mapping: Vec<Option<String>> = header
@@ -130,7 +130,7 @@ pub fn import_csv_text(coll: &mut Collection, text: &str) -> Result<usize, Strin
         if line.trim().is_empty() {
             continue;
         }
-        let values = parse_line(line);
+        let values = parse_line(&line);
         if values.iter().all(|v| v.trim().is_empty()) {
             continue;
         }

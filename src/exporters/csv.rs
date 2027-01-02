@@ -2,7 +2,7 @@
 //! CSV export/import — port of src/translators/csvexporter.cpp /
 //! csvimporter.cpp (the simple variant).
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 
 use crate::app::TellicoApp;
 use crate::data::document::Document;
@@ -82,16 +82,42 @@ fn parse_line(line: &str) -> Vec<String> {
     fields
 }
 
+/// W57-3: split CSV text into logical records. A quoted value may
+/// contain line breaks (the exporter quotes such values), so a record
+/// ends only at a line break OUTSIDE quotes — the line-by-line
+/// importers used to turn every paragraph of a note into a bogus entry.
+pub fn split_records(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in text.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                cur.push(ch);
+            }
+            '\n' if !in_quotes => out.push(std::mem::take(&mut cur)),
+            '\r' if !in_quotes => {}
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 #[allow(dead_code)]
 /// Import CSV into the current collection: the first line is the header
 /// with field titles; values are added as new entries. Returns count.
 pub fn import_csv(app: &mut TellicoApp, path: &std::path::Path) -> usize {
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
+    // W57-3: the whole file at once — records with line breaks inside
+    // quotes stay together, and a non-UTF-8 file is not imported halfway
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
         Err(_) => return 0,
     };
-    let reader = BufReader::new(file);
-    let mut lines = reader.lines().map_while(Result::ok);
+    let mut lines = split_records(&text).into_iter();
     let header: Vec<String> = match lines.next() {
         Some(l) => parse_line(&l),
         None => return 0,
@@ -134,4 +160,41 @@ pub fn import_csv(app: &mut TellicoApp, path: &std::path::Path) -> usize {
         app.doc.dirty = true;
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// W57-3: a value with paragraphs stays ONE record — the
+    /// line-by-line importers used to turn every paragraph into a
+    /// bogus entry.
+    #[test]
+    fn multi_line_values_round_trip() {
+        let mut doc = crate::data::document::Document::new_named(
+            crate::data::collection::CollectionType::Book,
+            "Books",
+        );
+        let id = doc.alloc_entry_id();
+        let mut e = crate::data::entry::Entry::new(id);
+        e.set_field("title", "Книга", true);
+        e.set_field("comments", "Первая строка\n\nВторая, строка", false);
+        doc.cur_mut().add_entry(e);
+        let dir = std::env::temp_dir().join(format!("csv-ml-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.csv");
+        export_csv(&doc, &path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut coll = crate::data::collection::Collection::new(
+            crate::data::collection::CollectionType::Book,
+        );
+        crate::collections::add_default_fields(&mut coll);
+        let n = crate::translators::csv_import::import_csv_text(&mut coll, &text).unwrap();
+        assert_eq!(n, 1, "one record, not three");
+        assert_eq!(
+            coll.entries[0].borrow().field("comments"),
+            "Первая строка\n\nВторая, строка"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

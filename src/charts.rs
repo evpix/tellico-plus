@@ -53,6 +53,11 @@ pub fn compute(doc: &Document, report: ReportType, field: &str) -> Vec<Bar> {
                     value: entries.len() as i64,
                 })
                 .collect();
+            // W57-4: the LARGEST groups are shown — the list was
+            // sorted by name, so «top 5» were simply the first five
+            // alphabetically and the biggest group could end up in
+            // «Other»
+            bars.sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.label.cmp(&b.label)));
             if bars.len() > 5 {
                 let rest: i64 = bars[5..].iter().map(|b| b.value).sum();
                 let label = format!("Other ({} groups)", bars.len() - 5);

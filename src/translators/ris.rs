@@ -117,7 +117,9 @@ pub fn import_ris(text: &str) -> Result<Collection, String> {
             continue;
         }
         let tag: String = line.chars().take(2).collect();
-        if !tag.chars().all(|c| c.is_alphanumeric()) {
+        // W57-3: ASCII tags only — a line starting with a multi-byte
+        // letter used to panic on the byte slice below
+        if tag.len() != 2 || !tag.chars().all(|c| c.is_ascii_alphanumeric()) {
             continue;
         }
         let rest = &line[2..];

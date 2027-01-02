@@ -235,7 +235,10 @@ impl Document {
                 let remapped: Vec<i64> = raw
                     .split(';')
                     .filter_map(|x| x.trim().parse::<i64>().ok())
-                    .map(|old| *map.get(&old).unwrap_or(&old))
+                    // W57-3: an id unknown to the map is a dangling
+                    // reference from the file — kept verbatim it could
+                    // hit an unrelated entry of the target document
+                    .filter_map(|old| map.get(&old).copied())
                     .collect();
                 if !remapped.is_empty() {
                     eb.set_link_ids(lf, &remapped);
@@ -438,11 +441,11 @@ impl Document {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
         if ext == "tp" {
+            // the Tellico+ file is a zip archive (like a `.tc`): the XML
+            // is deflate-compressed — covers and long texts shrink many
+            // times over against the plain XML of the previous versions
             let xml = crate::xml::tp::write_tp(self)?;
-            save_atomically(path, |tmp| {
-                std::fs::write(tmp, xml.as_bytes())
-                    .map_err(|e| format!("could not write {}: {}", tmp.display(), e))
-            })?;
+            save_atomically(path, |tmp| crate::xml::zip::write_tp(tmp, &xml))?;
         } else {
             // a legacy `.tc`/`.xml` file holds ONE collection only:
             // saving a multi-collection document there used to
@@ -471,10 +474,13 @@ impl Document {
         Ok(())
     }
 
-    /// Load a file, dispatching by content and extension: a `.tp`
-    /// file (the Tellico+ multi-collection format), or a legacy
-    /// `.tc`/`.xml` Tellico file (a zip archive is detected by the
-    /// magic bytes, not by the extension).
+    /// Load a file, dispatching by CONTENT first and by extension
+    /// second. A zip archive (the `PK` magic bytes) holds either the
+    /// Tellico+ XML — the `.tp` format, a packed archive since stage 57
+    /// like the `.tc` it imports — or the legacy `tellico.xml` of a
+    /// `.tc` file; a plain XML document is a Tellico+ file written by an
+    /// older version or a legacy Tellico XML. Files saved by the previous
+    /// versions (plain-XML `.tp`) keep opening unchanged.
     pub fn load(path: &std::path::Path) -> Result<Document, String> {
         let bytes = std::fs::read(path)
             .map_err(|e| format!("could not read {}: {}", path.display(), e))?;
@@ -483,34 +489,55 @@ impl Document {
             .and_then(|e| e.to_str())
             .map(|e| e.eq_ignore_ascii_case("tp"))
             .unwrap_or(false);
-        if is_tp || bytes.starts_with(b"<") {
-            let xml = String::from_utf8(bytes).map_err(|e| {
+        let mut zip_images: Vec<crate::data::image::Image> = Vec::new();
+        let xml = if bytes.starts_with(b"PK") {
+            // a zip archive: .tp (Tellico+) or .tc (legacy) — the
+            // root element below tells them apart
+            let xml = crate::xml::zip::read_tc(path)?;
+            // W57-3: covers kept as separate `images/…` entries
+            zip_images = crate::xml::zip::read_tc_images(path);
+            xml
+        } else if bytes.starts_with(b"<")
+            // W57-3: a BOM or leading blank lines are not an error
+            || bytes.starts_with(b"\xef\xbb\xbf")
+            || bytes.iter().take_while(|b| b.is_ascii_whitespace()).count() > 0
+        {
+            let text = String::from_utf8(bytes).map_err(|e| {
                 format!("{} is not UTF-8 XML: {}", path.display(), e)
             })?;
-            if xml.contains("<tellico-plus") {
-                let mut doc = crate::xml::tp::read_tp(&xml)?;
-                doc.filename = Some(path.to_path_buf());
-                doc.imported = false;
-                return Ok(doc);
-            }
-            if !is_tp {
-                // plain Tellico XML — fall through to the legacy import
-                return Self::load_legacy(path, &xml);
-            }
+            text.trim_start_matches('\u{feff}').trim_start().to_string()
+        } else {
+            return Err(format!(
+                "{} is neither a Tellico+ file, nor a zip archive, nor UTF-8 XML",
+                path.display()
+            ));
+        };
+        if xml.contains("<tellico-plus") {
+            let mut doc = crate::xml::tp::read_tp(&xml)?;
+            Self::merge_zip_images(&mut doc, zip_images);
+            doc.filename = Some(path.to_path_buf());
+            doc.imported = false;
+            return Ok(doc);
+        }
+        if is_tp {
             return Err(format!(
                 "{} is not a Tellico+ (.tp) file: no <tellico-plus> root element",
                 path.display()
             ));
         }
-        if bytes.starts_with(b"PK") {
-            // zip archive — a legacy Tellico .tc
-            let xml = crate::xml::zip::read_tc(path)?;
-            Self::load_legacy(path, &xml)
-        } else {
-            Err(format!(
-                "{} is neither a Tellico+ file, nor a zip archive, nor UTF-8 XML",
-                path.display()
-            ))
+        // plain legacy Tellico XML — the single-collection import
+        let mut doc = Self::load_legacy(path, &xml)?;
+        Self::merge_zip_images(&mut doc, zip_images);
+        Ok(doc)
+    }
+
+    /// Add covers read from `images/…` zip entries (W57-3); an image
+    /// already present inline wins.
+    fn merge_zip_images(doc: &mut Document, images: Vec<crate::data::image::Image>) {
+        for img in images {
+            if doc.images.get(&img.id).is_none() {
+                doc.images.insert(img);
+            }
         }
     }
 
@@ -600,6 +627,40 @@ mod tests {
             back.cur().entries[0].borrow().field("title"),
             "Тёмная башня"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The `.tp` file is saved as a ZIP archive (like the imported
+    /// `.tc`); plain-XML `.tp` files of the earlier versions still open
+    /// and are re-saved as archives.
+    #[test]
+    fn tp_file_is_a_zip_archive_and_plain_tp_still_opens() {
+        let dir = std::env::temp_dir().join(format!("tpzip{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = Document::new_named(CollectionType::Book, "Книги");
+        let id = doc.alloc_entry_id();
+        let mut e = super::super::entry::Entry::new(id);
+        e.set_field("title", "Тёмная башня", true);
+        doc.cur_mut().add_entry(e);
+
+        let tp = dir.join("new.tp");
+        doc.save(&tp).unwrap();
+        let bytes = std::fs::read(&tp).unwrap();
+        assert!(bytes.starts_with(b"PK"), "the .tp file is a zip archive");
+        let back = Document::load(&tp).unwrap();
+        assert!(!back.imported);
+        assert_eq!(back.cur().entries.len(), 1);
+        assert_eq!(back.cur().entries[0].borrow().field("title"), "Тёмная башня");
+
+        // a plain-XML .tp written by an earlier version
+        let xml = crate::xml::tp::write_tp(&doc).unwrap();
+        let old = dir.join("old.tp");
+        std::fs::write(&old, xml.as_bytes()).unwrap();
+        let mut back2 = Document::load(&old).unwrap();
+        assert_eq!(back2.cur().entries.len(), 1, "the old plain .tp still opens");
+        back2.save(&old).unwrap();
+        assert!(std::fs::read(&old).unwrap().starts_with(b"PK"), "re-saved as an archive");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -710,6 +771,89 @@ mod tests {
         doc.save(&out).unwrap();
         let back = Document::load(&out).unwrap();
         assert_eq!(back.cur().entry_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
+    }
+
+    /// W57-3: loans and saved filters used to vanish from `.tp` files
+    /// (the writer never emitted them).
+    #[test]
+    fn tp_roundtrip_keeps_loans_and_filters() {
+        let mut doc = Document::new_named(crate::data::collection::CollectionType::Book, "Книги");
+        let id = doc.alloc_entry_id();
+        let mut e = crate::data::entry::Entry::new(id);
+        e.set_field("title", "A", true);
+        doc.cur_mut().add_entry(e);
+        doc.cur_mut().borrowers.push(crate::data::loan::Borrower {
+            name: "Иван".into(),
+            uid: "u1".into(),
+            loans: vec![crate::data::loan::Loan {
+                uid: "u1".into(),
+                entry_id: id,
+                loan_date: "2027-01-02".into(),
+                due_date: "2027-02-01".into(),
+            }],
+        });
+        doc.cur_mut().filters.push(crate::data::filter::Filter {
+            name: "Мои".into(),
+            match_all: true,
+            rules: vec![],
+        });
+        let dir = std::env::temp_dir().join(format!("tp-loans-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let out = dir.join("loans.tp");
+        doc.save(&out).unwrap();
+        let back = Document::load(&out).unwrap();
+        assert_eq!(back.cur().borrowers.len(), 1);
+        assert_eq!(back.cur().borrowers[0].loans[0].entry_id, id);
+        assert_eq!(back.cur().filters.len(), 1);
+        assert_eq!(back.cur().filters[0].name, "Мои");
+        // the legacy single-collection export keeps them too
+        let xml = crate::xml::write::write_document(&doc).unwrap();
+        assert!(xml.contains("<borrowers>") && xml.contains("<filters>"));
+        let (coll, _i, _g, _n) = crate::xml::read::read_document(&xml).unwrap();
+        assert_eq!(coll.borrowers.len(), 1);
+        assert_eq!(coll.filters.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// W57-3: the original Tellico fixtures — separate `images/`
+    /// covers and table tracks must come through.
+    #[test]
+    fn legacy_fixtures_load_covers_and_tables() {
+        let doc = Document::load(&fixture("with-image.tc")).unwrap();
+        assert!(
+            doc.images.iter().any(|i| i.id.starts_with("images/")),
+            "cover from the images/ entry: {:?}",
+            doc.images.iter().map(|i| i.id.clone()).collect::<Vec<_>>()
+        );
+        let doc = Document::load(&fixture("album-multi-disc.tc")).unwrap();
+        let e = doc.cur().entries[0].borrow();
+        // the album field is named `track` (type 8); the rows come
+        // from <tracks><track><column>…
+        assert!(
+            e.field("track").contains("::") && e.field("track").contains('\u{2028}'),
+            "tracks table reassembled: {:?}",
+            e.field("track")
+        );
+        assert!(e.field("column").is_empty());
+        // two identical labels collapse into one value
+        assert_eq!(e.field("label"), "Concord Records");
+    }
+
+    /// W57-3: a BOM or blank lines before the root element are fine.
+    #[test]
+    fn legacy_xml_with_bom_opens() {
+        let dir = std::env::temp_dir().join(format!("tp-bom-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let out = dir.join("bom.xml");
+        let xml = "\u{feff}\n\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tellico syntaxVersion=\"11\"><collection type=\"2\" title=\"B\"><fields><field name=\"title\" title=\"Title\" type=\"1\"/></fields><entry id=\"1\"><title>T &amp; U</title></entry></collection></tellico>";
+        std::fs::write(&out, xml).unwrap();
+        let doc = Document::load(&out).unwrap();
+        assert_eq!(doc.cur().entries[0].borrow().field("title"), "T & U");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

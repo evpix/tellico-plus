@@ -14,9 +14,15 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 
 /// Set the interface language ("ru" | "en").
 pub fn set_lang(lang: &str) {
+    set_lang_runtime(lang);
+    crate::config::set("lang", if is_english() { "en" } else { "ru" });
+}
+
+/// Switch the language for this run only (W57-4: test/screenshot
+/// modes must not overwrite the saved setting).
+pub fn set_lang_runtime(lang: &str) {
     let en = lang.eq_ignore_ascii_case("en") || lang.eq_ignore_ascii_case("english");
     ENGLISH.store(en, Ordering::Relaxed);
-    crate::config::set("lang", if en { "en" } else { "ru" });
 }
 
 /// True when the English UI is active.
@@ -37,12 +43,41 @@ pub fn lang() -> &'static str {
 /// (format! requires a literal, so translated templates go through
 /// this helper instead).
 pub fn tf(template: &str, args: &[&dyn std::fmt::Display]) -> String {
-    let mut out = t(template);
-    for a in args {
-        out = out.replacen("{}", &a.to_string(), 1);
+    // W57-5: the template is split on its placeholders — the former
+    // whole-string `replacen` swallowed the NEXT placeholder when an
+    // argument itself contained "{}" (a file path, an entry title)
+    let template = t(template);
+    let mut parts = template.split("{}");
+    let mut out = String::new();
+    if let Some(first) = parts.next() {
+        out.push_str(first);
+    }
+    for (i, part) in parts.enumerate() {
+        if let Some(a) = args.get(i) {
+            out.push_str(&a.to_string());
+        } else {
+            out.push_str("{}");
+        }
+        out.push_str(part);
     }
     out
 }
+
+/// W57-5: translate an ENGLISH source literal (the C++ port kept a
+/// few: "Books", "New Field", "General"…). In the Russian UI it is
+/// looked up by its English value in the dictionary; the English UI
+/// shows it as is.
+pub fn te(s: &str) -> String {
+    if is_english() {
+        return s.to_string();
+    }
+    dict()
+        .iter()
+        .find(|(_, en)| **en == s)
+        .map(|(ru, _)| (*ru).to_string())
+        .unwrap_or_else(|| s.to_string())
+}
+
 
 /// Translate a UI string. RU: the source text as is. EN: the
 /// dictionary translation (falls back to the source text when a

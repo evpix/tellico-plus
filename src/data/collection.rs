@@ -71,6 +71,11 @@ impl CollectionType {
             CollectionType::Custom(n) => n,
         }
     }
+    /// W57-5: the type name in the current UI language.
+    pub fn title_i18n(self) -> String {
+        crate::i18n::te(self.title())
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             CollectionType::Base => "Collection",
@@ -220,7 +225,13 @@ impl Collection {
         let mut c = Collection::new(self.coll_type);
         c.title = self.title.clone();
         c.entry_title = self.entry_title.clone();
-        c.fields = self.fields.clone();
+        // W57-3: DEEP copy — the shared Rc<Field>s made an imported
+        // collection change whenever a field of its source was edited
+        c.fields = self
+            .fields
+            .iter()
+            .map(|f| Rc::new(RefCell::new(f.borrow().clone())))
+            .collect();
         c.next_id = 1;
         c.bibtex_preamble = self.bibtex_preamble.clone();
         c.macros = self.macros.clone();
@@ -233,6 +244,11 @@ impl Collection {
     /// Returns sorted group names and entries per group.
     pub fn group_by_field(&self, field_name: &str) -> Vec<(String, Vec<Rc<RefCell<Entry>>>)> {
         let mut groups: Vec<(String, Vec<Rc<RefCell<Entry>>>)> = Vec::new();
+        // W57-3: the groups are indexed by name — the linear scan
+        // cost entries × groups on EVERY frame (the group panel is
+        // redrawn continuously)
+        let mut index: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         let empty_marker = "(empty)";
         for e in &self.entries {
             let values: Vec<String> = {
@@ -252,10 +268,12 @@ impl Collection {
                 }
             };
             for v in values {
-                if let Some(g) = groups.iter_mut().find(|(n, _)| *n == v) {
-                    g.1.push(e.clone());
-                } else {
-                    groups.push((v, vec![e.clone()]));
+                match index.get(&v) {
+                    Some(&i) => groups[i].1.push(e.clone()),
+                    None => {
+                        index.insert(v.clone(), groups.len());
+                        groups.push((v, vec![e.clone()]));
+                    }
                 }
             }
         }

@@ -325,6 +325,11 @@ pub fn isbn13(isbn10: &str) -> String {
 /// Validate an ISBN value (10 or 13, with hyphens).
 pub fn is_valid(input: &str) -> bool {
     let s = input.replace('-', "");
+    // W57-3: a non-ASCII "ISBN" is simply invalid (the byte slices
+    // below used to panic on one)
+    if !s.is_ascii() {
+        return false;
+    }
     if s.len() == 10 {
         if !s[..9].chars().all(|c| c.is_ascii_digit()) {
             return false;

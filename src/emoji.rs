@@ -27,6 +27,22 @@ use swash::FontRef;
 /// through fontconfig (`fc-match emoji`), with a couple of common
 /// paths as a fallback when the fc-match binary is missing.
 pub fn emoji_font_path() -> Option<PathBuf> {
+    // W57-4: the well-known paths first — this runs before the first
+    // frame (TellicoApp::new), and `fc-match` blocks until fontconfig
+    // answers; on a cold or hung fontconfig the window did not appear
+    for p in [
+        "/usr/share/fonts/truetype/emoji/NotoColorEmoji.ttf",
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/TwitterColorEmoji/SVGinOT.ttf",
+        "/usr/share/fonts/truetype/twemoji/TwitterColorEmoji.ttf",
+        "/usr/share/fonts/ttf-emoji/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto-color-emoji/NotoColorEmoji.ttf",
+    ] {
+        let pb = PathBuf::from(p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
     if let Ok(out) = std::process::Command::new("fc-match")
         .args(["-f", "%{file}", "emoji"])
         .output()
@@ -39,19 +55,6 @@ pub fn emoji_font_path() -> Option<PathBuf> {
                     return Some(pb);
                 }
             }
-        }
-    }
-    for p in [
-        "/usr/share/fonts/truetype/emoji/NotoColorEmoji.ttf",
-        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
-        "/usr/share/fonts/TwitterColorEmoji/SVGinOT.ttf",
-        "/usr/share/fonts/truetype/twemoji/TwitterColorEmoji.ttf",
-        "/usr/share/fonts/ttf-emoji/NotoColorEmoji.ttf",
-        "/usr/share/fonts/noto-color-emoji/NotoColorEmoji.ttf",
-    ] {
-        let pb = PathBuf::from(p);
-        if pb.exists() {
-            return Some(pb);
         }
     }
     None

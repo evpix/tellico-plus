@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The `.tp` (Tellico Plus) file format —
-//! our own, independent of the original Tellico file format: one
-//! plain-XML file holds SEVERAL named collections, the file-level
+//! our own, independent of the original Tellico file format: one XML
+//! document holds SEVERAL named collections, the file-level
 //! link groups (a group may join entries of DIFFERENT collections)
 //! and the image store. The field/entry XML inside a `<collection>`
 //! is the same serialization the legacy writer produces, but the
@@ -22,7 +22,12 @@
 //!  <images>…</images>
 //! </tellico-plus>
 //! ```
-
+//!
+//! Since stage 57 the `.tp` FILE is a zip archive holding this XML as
+//! the entry `tellico-plus.xml` (deflate-compressed — the same kind of
+//! container as the `.tc` files the program imports; see
+//! `xml::zip::write_tp`). Plain-XML `.tp` files written by the earlier
+//! versions are still opened: `Document::load` dispatches by content.
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::fmt::Write as _;
@@ -100,7 +105,10 @@ pub fn write_tp(doc: &Document) -> Result<String, String> {
 /// may have slipped in, exactly like the legacy reader does.
 pub fn read_tp(xml: &str) -> Result<Document, String> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    // W57-3: NO trimming of text events — with it quick-xml also
+    // strips the spaces next to an entity reference (`Tom &amp; Jerry`
+    // came back as `Tom&Jerry`); the consumers trim where needed
+    reader.config_mut().trim_text(false);
 
     let mut collections: Vec<Collection> = Vec::new();
     let mut groups_st = State::new();
@@ -196,6 +204,17 @@ pub fn read_tp(xml: &str) -> Result<Document, String> {
                 let t = e.as_ref().to_string();
                 if let Some(st) = coll_st.as_mut() {
                     st.text(&t);
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                // W57-3: `&amp;`, `&lt;`, … are separate events (see read.rs)
+                let t = super::read::resolve_general_ref(e.as_ref());
+                if let Some(st) = coll_st.as_mut() {
+                    st.text(&t);
+                } else if in_group {
+                    groups_st.text(&t);
+                } else if in_image {
+                    images_st.text(&t);
                 }
             }
             Ok(Event::Eof) => break,

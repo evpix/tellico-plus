@@ -67,13 +67,16 @@ pub fn export_bibtexml(doc: &Document) -> Result<String, String> {
         }
         used_keys.push(key.clone());
 
-        let _ = writeln!(w, r#" <entry id="{}">"#, esc(&key));
         let etype = eb.field(&type_field);
         if etype.is_empty() {
+            // W57-3: an entry without a type is skipped BEFORE its
+            // opening tag — the old order left an unclosed <entry>
             continue;
         }
+        let _ = writeln!(w, r#" <entry id="{}">"#, esc(&key));
         let _ = writeln!(w, "  <{}>", esc(&etype));
         for f in &fields {
+            // NOTE (audit W57-3): formatted like bibtex_export.rs
             let value = eb.formatted_field(f);
             if value.is_empty() {
                 continue;
